@@ -44,8 +44,10 @@
 //!    as in TS `map.size`); `get`/`has`/`compose` filter markers out.
 //! 3. `Document` additionally carries `name` and `palette_tab` (both in the
 //!    schema, needed for a faithful round-trip). The file's `active` layer
-//!    is runtime-only: the schema has no such field, so saves omit it and
-//!    loads reset it to the top layer.
+//!    is runtime-only: the schema's `activeLayer` field round-trips it, so
+//!    saves write it and loads preserve it (clamped to the top layer when
+//!    out of range, defaulting to the top layer when absent). `name` is
+//!    sanitized on load/save (see [`sanitize_doc_name`]).
 //! 4. `Widget` keeps schema-faithful `kind`/`label`/`style` strings instead
 //!    of strict `WidgetKind`/`WidgetStyle`/`WidgetState` enums (the schema's
 //!    `style` values such as `"checked"` are state, not a border style, so
@@ -79,12 +81,23 @@ use unicode_width::UnicodeWidthStr;
 /// practice; Rust truncates to 50 on every push to the undo stack.
 pub const MAX_UNDO: usize = 50;
 
-/// Soft grid caps (plan §3.2). Files beyond these load fine; the viewport
-/// clips at render time.
+/// Soft grid caps (plan §3.2). Advisory only — never enforced by the
+/// loader or the model: files beyond these load fine and the viewport
+/// clips at render time. Kept as named constants so tools can warn
+/// (see [`exceeds_soft_grid_cap`]); do not treat them as limits.
 pub const MAX_GRID_W: u32 = 500;
-/// Soft grid caps (plan §3.2). Files beyond these load fine; the viewport
-/// clips at render time.
+/// Soft grid caps (plan §3.2). Advisory only — never enforced by the
+/// loader or the model: files beyond these load fine and the viewport
+/// clips at render time. Kept as named constants so tools can warn
+/// (see [`exceeds_soft_grid_cap`]); do not treat them as limits.
 pub const MAX_GRID_H: u32 = 200;
+
+/// True when `w`×`h` exceeds the advisory soft caps ([`MAX_GRID_W`] /
+/// [`MAX_GRID_H`]). The loader accepts such files; callers may use this
+/// to warn instead of failing.
+pub fn exceeds_soft_grid_cap(w: u32, h: u32) -> bool {
+    w > MAX_GRID_W || h > MAX_GRID_H
+}
 
 /// File extension for wireframe documents (hard cutover: the loader
 /// refuses anything else).
@@ -231,25 +244,16 @@ impl PaintColor {
     /// (`\x1b[…m`, empty for `None`). Legacy ANSI slots keep classic
     /// symbolic codes so pasted output adapts to the viewer's terminal;
     /// theme variables and frozen RGB concretize to `38;2`/`48;2`.
+    /// Prefer [`push_cell_escape`](push_cell_escape) in hot
+    /// loops to avoid one `String` per color run.
     pub fn cell_escape(
         fg: &PaintColor,
         bg: &Option<PaintColor>,
         theme: &crate::theme::Theme,
     ) -> String {
-        let fg_code = match fg {
-            PaintColor::Ansi(i) => slot_sgr_fg(*i),
-            other => rgb_sgr_fg(crate::theme::resolve_rgb(other, theme)),
-        };
-        match bg {
-            None => format!("\x1b[{fg_code}m"),
-            Some(PaintColor::Ansi(i)) => {
-                format!("\x1b[{fg_code};{}m", slot_sgr_bg(*i))
-            }
-            Some(other) => format!(
-                "\x1b[{fg_code};{}m",
-                rgb_sgr_bg(crate::theme::resolve_rgb(other, theme))
-            ),
-        }
+        let mut buf = String::with_capacity(24);
+        push_cell_escape(&mut buf, fg, bg, theme);
+        buf
     }
 }
 
@@ -307,6 +311,8 @@ impl Cell {
     /// Boundary check: colors in range, `ch` at most one spacing character
     /// (a lone base char, a wide char, or base + one combining mark).
     /// Transparent and zero-width cells are valid (they canonicalize away).
+    /// Control characters (`\x1b`, `\x07`, `\n`, `\r`, …) are rejected —
+    /// they would inject terminal escapes or break line-oriented exports.
     pub fn validate(&self) -> Result<(), ModelError> {
         if let PaintColor::Ansi(i) = self.fg {
             if i > 15 {
@@ -318,11 +324,7 @@ impl Cell {
                 return Err(ModelError::BadColor(format!("bg index {i}")));
             }
         }
-        let nchars = self.ch.chars().count();
-        if nchars > 2 || (nchars == 2 && width_of(&self.ch) > 1) {
-            return Err(ModelError::BadChar(self.ch.clone()));
-        }
-        Ok(())
+        validate_cell_shape(&self.ch)
     }
 }
 
@@ -480,8 +482,12 @@ impl Layer {
         let mut order: Vec<(i32, i32)> = patch.cells.keys().copied().collect();
         order.sort_unstable_by_key(|(x, y)| (*y, *x));
         for (x, y) in order {
-            // `set` stored the patch verbatim, so the value is present.
-            let c = patch.cells.get(&(x, y)).expect("patch key vanished");
+            // `set` stored the patch verbatim, so the value is normally
+            // present; skip defensively instead of panicking if a patch
+            // was mutated mid-commit.
+            let Some(c) = patch.cells.get(&(x, y)) else {
+                continue;
+            };
             self.paint_one(x, y, c);
         }
 
@@ -599,8 +605,9 @@ pub struct Document {
     /// Layer stack, index 0 = bottom. Defaults: `["Background", "Frames",
     /// "Text"]` (structure goes on Frames, labels on Text).
     pub layers: Vec<NamedLayer>,
-    /// Index of the layer tools paint into. Runtime-only: not serialized
-    /// (the schema has no such field); loads reset it to the top layer.
+    /// Index of the layer tools paint into. Serialized as the schema's
+    /// `activeLayer`: saves write it, loads preserve it (clamped to the top
+    /// layer when out of range, defaulting to the top when absent).
     pub active: usize,
     /// Parametric widget stamps (stored, not rendered by the model).
     pub widgets: Vec<Widget>,
@@ -643,15 +650,33 @@ impl Document {
     }
 
     /// The layer tools paint into (panics if the `layers`/`active`
-    /// invariant was broken by direct field mutation).
+    /// invariant was broken by direct field mutation; see
+    /// [`Document::try_active_layer`] for the non-panicking form).
     pub fn active_layer(&self) -> &Layer {
-        &self.layers[self.active].layer
+        self.try_active_layer().expect("Document::active out of range")
     }
 
     /// Mutable access to the layer tools paint into (same invariant as
-    /// [`Document::active_layer`]).
+    /// [`Document::active_layer`]; see [`Document::try_active_layer_mut`]
+    /// for the non-panicking form).
     pub fn active_layer_mut(&mut self) -> &mut Layer {
-        &mut self.layers[self.active].layer
+        self.try_active_layer_mut()
+            .expect("Document::active out of range")
+    }
+
+    /// Non-panicking form of [`Document::active_layer`]: `None` when the
+    /// `layers`/`active` invariant was broken by direct field mutation
+    /// (`layers` empty or `active >= layers.len()`). Prefer this in new
+    /// code; the public `layers`/`active` fields stay public only for
+    /// backward compatibility.
+    pub fn try_active_layer(&self) -> Option<&Layer> {
+        self.layers.get(self.active).map(|nl| &nl.layer)
+    }
+
+    /// Non-panicking form of [`Document::active_layer_mut`] (see
+    /// [`Document::try_active_layer`]).
+    pub fn try_active_layer_mut(&mut self) -> Option<&mut Layer> {
+        self.layers.get_mut(self.active).map(|nl| &mut nl.layer)
     }
 
     /// Select the active layer. Returns false and keeps the old layer when
@@ -708,23 +733,30 @@ impl Document {
         matches!(self.committed(x - 1, y), Some(c) if c.width() >= 2)
     }
 
-    /// Move the cursor one cell horizontally, skipping continuation guards:
-    /// `dir > 0` steps right (landing on a guard jumps one further),
-    /// `dir < 0` steps left (landing on a guard jumps back to its anchor),
-    /// `dir == 0` stays. The result is clamped to `>= 0`; the TUI clamps
-    /// the upper end to its viewport.
+    /// Move the cursor horizontally, skipping continuation guards.
+    ///
+    /// `dir` is a signed step count, not just a direction: the cursor
+    /// advances one cell at a time, `|dir|` times, and each single step
+    /// that lands on a continuation guard jumps one further (right steps)
+    /// or back to the anchor (left steps, handled by the guard check on
+    /// the landing cell). `dir == 0` stays. This keeps multi-cell jumps
+    /// (e.g. `move_cursor(dx, dy)` with `|dx| > 1`) guard-correct, and
+    /// `|dir| == 1` behaves exactly as before. The result is clamped to
+    /// `>= 0`; the TUI clamps the upper end to its viewport. i64 math
+    /// keeps extreme coords panic-free.
     pub fn cursor_step_x(&self, x: i32, y: i32, dir: i32) -> i32 {
-        let mut nx = if dir > 0 {
-            x + 1
-        } else if dir < 0 {
-            x - 1
-        } else {
-            x
-        };
-        if dir != 0 && self.is_continuation(nx, y) {
-            nx += dir.signum();
+        if dir == 0 {
+            return x.max(0);
         }
-        nx.max(0)
+        let step = dir.signum() as i64;
+        let mut nx = x as i64;
+        for _ in 0..dir.unsigned_abs() {
+            nx += step;
+            if self.is_continuation(nx.clamp(i32::MIN as i64, i32::MAX as i64) as i32, y) {
+                nx += step;
+            }
+        }
+        nx.clamp(0, i32::MAX as i64) as i32
     }
 }
 
@@ -1047,12 +1079,51 @@ struct FileDoc {
     active_layer: Option<usize>,
 }
 
-fn check_cell_shape(ch: &str) -> Result<(), ModelError> {
+/// Single shared cell-shape validator used by [`Cell::validate`], the
+/// file loader ([`file_cell_to_validated`]) and the saver
+/// ([`document_to_file_doc`]).
+///
+/// Accepts: empty (erased), `" "`, `"\0"` (transparent spellings that
+/// canonicalize away), one spacing character (width 0–2, so zero-width
+/// marks are tolerated here and dropped by the caller), or a base char
+/// plus one combining mark. Rejects everything else, **including control
+/// characters** (`ch.is_control()`: `\x1b`, `\x07`, `\n`, `\r`, …), so
+/// neither the loader nor direct construction can smuggle terminal
+/// escapes into cells.
+pub fn validate_cell_shape(ch: &str) -> Result<(), ModelError> {
+    // Transparent spellings canonicalize away; never reject them here.
+    if is_transparent_ch(ch) {
+        return Ok(());
+    }
+    if ch.chars().any(|c| c.is_control()) {
+        return Err(ModelError::BadChar(ch.to_string()));
+    }
     let nchars = ch.chars().count();
     if nchars > 2 || (nchars == 2 && width_of(ch) > 1) {
         return Err(ModelError::BadChar(ch.to_string()));
     }
     Ok(())
+}
+
+/// Sanitize a document name for load/save/export: newlines and other
+/// control characters would break line-oriented formats, and backticks
+/// would break out of the ```` ```text ```` fence in [`export_md`].
+/// Maps `\n`/`\r` to spaces, `` ` `` to `'`, and drops any remaining
+/// control characters. Idempotent.
+pub fn sanitize_doc_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c == '`' {
+            out.push('\'');
+        } else if c == '\n' || c == '\r' {
+            out.push(' ');
+        } else if c.is_control() {
+            continue;
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// A theme variable name: lowercase `key` spelling (`[a-z][a-z0-9_]*`,
@@ -1125,7 +1196,7 @@ fn paint_bg_to_file(bg: &Option<PaintColor>) -> FileColor {
 fn file_cell_to_validated(fc: &FileCell) -> Result<Option<Cell>, ModelError> {
     let fg = file_fg_to_paint(&fc.fg)?;
     let bg = file_bg_to_paint(&fc.bg)?;
-    check_cell_shape(&fc.ch)?;
+    validate_cell_shape(&fc.ch)?;
     // Canonicalize: transparent and zero-width entries compose identically
     // to absent, so the sparse layer simply omits them.
     if is_transparent_ch(&fc.ch) || width_of(&fc.ch) == 0 {
@@ -1183,7 +1254,7 @@ fn file_doc_to_document(fd: FileDoc) -> Result<Document, ModelError> {
     let top = layers.len().saturating_sub(1);
     let active = fd.active_layer.map(|a| a.min(top)).unwrap_or(top);
     Ok(Document {
-        name: fd.name,
+        name: sanitize_doc_name(&fd.name),
         grid: (fd.grid.w, fd.grid.h),
         layers,
         active,
@@ -1245,7 +1316,7 @@ fn document_to_file_doc(doc: &Document) -> Result<FileDoc, ModelError> {
         .collect();
     Ok(FileDoc {
         version: FILE_VERSION,
-        name: doc.name.clone(),
+        name: sanitize_doc_name(&doc.name),
         grid: FileGrid {
             w: doc.grid.0,
             h: doc.grid.1,
@@ -1359,7 +1430,9 @@ pub fn content_bounds(doc: &Document) -> Option<Rect> {
             continue;
         }
         for ((x, y), c) in nl.layer.entries() {
-            if c.is_transparent() {
+            // Transparent and zero-width entries compose identically to
+            // absent, so they never extend the bounds.
+            if c.is_transparent() || c.width() == 0 {
                 continue;
             }
             min_x = min_x.min(x);
@@ -1421,41 +1494,108 @@ pub fn render_to_text(doc: &Document) -> String {
     export_txt(doc)
 }
 
-/// One ANSI-export segment: text plus its (fg, bg) paint colors.
-type ColorSeg = (String, Option<(PaintColor, Option<PaintColor>)>);
+use std::fmt::Write as _FmtWrite;
 
-/// Classic SGR foreground code for a legacy ANSI slot (`30–37`/`90–97`).
-/// Slots intentionally stay symbolic so pasted output adapts to the
-/// viewer's own terminal palette.
-fn slot_sgr_fg(i: u8) -> String {
-    if i < 8 {
-        format!("{}", 30 + i as i32)
-    } else {
-        format!("{}", 90 + (i as i32 - 8))
+/// Classic SGR foreground code for a legacy ANSI slot (`30–37`/`90–97`)
+/// as a `&'static str` — no allocation. Slots intentionally stay symbolic
+/// so pasted output adapts to the viewer's own terminal palette.
+fn slot_sgr_fg(i: u8) -> &'static str {
+    match i {
+        0 => "30",
+        1 => "31",
+        2 => "32",
+        3 => "33",
+        4 => "34",
+        5 => "35",
+        6 => "36",
+        7 => "37",
+        8 => "90",
+        9 => "91",
+        10 => "92",
+        11 => "93",
+        12 => "94",
+        13 => "95",
+        14 => "96",
+        15 => "97",
+        // Validated colors never reach here (`Cell::validate` caps at 15).
+        _ => "39",
     }
 }
 
 /// Classic SGR background code for a legacy ANSI slot, or `None` for
 /// transparent.
-fn slot_sgr_bg(i: u8) -> String {
-    if i < 8 {
-        format!("{}", 40 + i as i32)
-    } else {
-        format!("{}", 100 + (i as i32 - 8))
+fn slot_sgr_bg(i: u8) -> &'static str {
+    match i {
+        0 => "40",
+        1 => "41",
+        2 => "42",
+        3 => "43",
+        4 => "44",
+        5 => "45",
+        6 => "46",
+        7 => "47",
+        8 => "100",
+        9 => "101",
+        10 => "102",
+        11 => "103",
+        12 => "104",
+        13 => "105",
+        14 => "106",
+        15 => "107",
+        _ => "49",
     }
 }
 
-fn rgb_sgr_fg((r, g, b): (u8, u8, u8)) -> String {
-    format!("38;2;{r};{g};{b}")
+/// Append one truecolor foreground code (`38;2;r;g;b`) to `buf` without
+/// an intermediate `String`.
+fn push_rgb_fg(buf: &mut String, (r, g, b): (u8, u8, u8)) {
+    let _ = write!(buf, "38;2;{r};{g};{b}");
 }
 
-fn rgb_sgr_bg((r, g, b): (u8, u8, u8)) -> String {
-    format!("48;2;{r};{g};{b}")
+/// Append one truecolor background code (`48;2;r;g;b`) to `buf` without
+/// an intermediate `String`.
+fn push_rgb_bg(buf: &mut String, (r, g, b): (u8, u8, u8)) {
+    let _ = write!(buf, "48;2;{r};{g};{b}");
 }
 
-/// `.md` export: `# name` title plus a fenced `text` block.
+/// Append one full SGR escape for a colored cell to `buf` (`\x1b[…m`),
+/// writing codes directly instead of building intermediate `String`s per
+/// cell. This is the allocation-free core behind
+/// [`PaintColor::cell_escape`].
+pub fn push_cell_escape(
+    buf: &mut String,
+    fg: &PaintColor,
+    bg: &Option<PaintColor>,
+    theme: &crate::theme::Theme,
+) {
+    buf.push_str("\x1b[");
+    match fg {
+        PaintColor::Ansi(i) => buf.push_str(slot_sgr_fg(*i)),
+        other => push_rgb_fg(buf, crate::theme::resolve_rgb(other, theme)),
+    }
+    match bg {
+        None => {}
+        Some(PaintColor::Ansi(i)) => {
+            buf.push(';');
+            buf.push_str(slot_sgr_bg(*i));
+        }
+        Some(other) => {
+            buf.push(';');
+            push_rgb_bg(buf, crate::theme::resolve_rgb(other, theme));
+        }
+    }
+    buf.push('m');
+}
+
+/// `.md` export: `# name` title plus a fenced `text` block. The name is
+/// sanitized (see [`sanitize_doc_name`]) so neither newlines nor backticks
+/// can break out of the ```` ```text ```` fence.
 pub fn export_md(doc: &Document) -> String {
-    format!("# {}\n```text\n{}```\n", doc.name, export_txt(doc))
+    format!(
+        "# {}\n```text\n{}```\n",
+        sanitize_doc_name(&doc.name),
+        export_txt(doc)
+    )
 }
 
 /// `.txt+ansi` export: like [`export_txt`] but non-transparent cells carry
@@ -1466,45 +1606,72 @@ pub fn export_md(doc: &Document) -> String {
 /// Lines are reset with `\x1b[0m` after their last colored cell.
 pub fn export_ansi(doc: &Document, theme: &crate::theme::Theme) -> String {
     let (fx, fy, fw, fh) = export_frame(doc);
-    let x_end = (fx as i64 + fw as i64).min(i32::MAX as i64);
-    let y_end = (fy as i64 + fh as i64).min(i32::MAX as i64);
+    export_ansi_in_rect(doc, &Rect::new(fx, fy, fw, fh), theme)
+}
+
+/// `.txt+ansi` export clipped to `rect` (unbounded like the infinite
+/// canvas: no grid clip; same row rules as [`export_ansi`]). Theme
+/// variables concretize against `theme`. This is the model-owned
+/// implementation the CLI `--selection … --export ansi` path should call,
+/// so the duplicate in `src/bin/omaframe.rs` can be deleted. Empty rects
+/// export empty.
+pub fn export_ansi_in_rect(
+    doc: &Document,
+    rect: &Rect,
+    theme: &crate::theme::Theme,
+) -> String {
+    if rect.is_empty() {
+        return String::new();
+    }
+    let x_end = (rect.x as i64 + rect.w as i64).min(i32::MAX as i64);
+    let y_end = (rect.y as i64 + rect.h as i64).min(i32::MAX as i64);
     let mut lines = Vec::new();
-    for y in fy..y_end as i32 {
-        // (text, color) segments so trailing spaces can be trimmed before
-        // any escape is emitted.
-        let mut segs: Vec<ColorSeg> = Vec::new();
-        for x in fx..x_end as i32 {
+    // Reused across rows: one Vec of cells per row (clones from `cell()`
+    // are unavoidable) but no `String` per cell and no SGR `String` per
+    // color run — escapes go straight into the line buffer.
+    let mut row: Vec<Option<Cell>> = Vec::new();
+    for y in rect.y..y_end as i32 {
+        row.clear();
+        for x in rect.x..x_end as i32 {
+            // Continuation guards emit nothing: the wide anchor already
+            // occupies both terminal columns.
             if doc.is_continuation(x, y) {
                 continue;
             }
-            match doc.cell(x, y) {
-                Some(c) => segs.push((c.ch.clone(), Some((c.fg, c.bg)))),
-                None => segs.push((" ".to_string(), None)),
-            }
+            row.push(doc.cell(x, y));
         }
-        while segs.last().is_some_and(|(s, col)| col.is_none() && s == " ") {
-            segs.pop();
+        // Trim trailing transparent cells and empty (zero-width) tails
+        // before any escape is emitted, mirroring `export_rows`.
+        while row.last().is_some_and(|c| match c {
+            None => true,
+            Some(cell) => cell.ch.is_empty(),
+        }) {
+            row.pop();
         }
-        while segs.last().is_some_and(|(s, _)| s.is_empty()) {
-            segs.pop();
-        }
-        if segs.is_empty() {
+        if row.is_empty() {
             lines.push(String::new());
             continue;
         }
         let mut line = String::new();
         let mut cur: Option<(PaintColor, Option<PaintColor>)> = None;
-        for (s, col) in segs {
-            if col != cur {
-                match &col {
-                    None => line.push_str("\x1b[0m"),
-                    Some((fg, bg)) => {
-                        line.push_str(&PaintColor::cell_escape(fg, bg, theme))
+        for opt in row.drain(..) {
+            match opt {
+                None => {
+                    if cur.is_some() {
+                        line.push_str("\x1b[0m");
+                        cur = None;
                     }
+                    line.push(' ');
                 }
-                cur = col;
+                Some(c) => {
+                    let col = (c.fg, c.bg);
+                    if Some(&col) != cur.as_ref() {
+                        push_cell_escape(&mut line, &col.0, &col.1, theme);
+                        cur = Some(col);
+                    }
+                    line.push_str(&c.ch);
+                }
             }
-            line.push_str(&s);
         }
         if cur.is_some() {
             line.push_str("\x1b[0m");
@@ -2045,5 +2212,202 @@ mod tests {
         assert!(!r.contains(1, 2));
         assert!(Rect::new(0, 0, 0, 3).is_empty());
         assert!(!r.is_empty());
+    }
+
+    #[test]
+    fn cursor_step_x_handles_multi_cell_jumps() {
+        let mut doc = Document::new("t", 10, 5);
+        let mut hist = History::new();
+        let mut p = Layer::new();
+        p.set(3, 1, cell("漢", 1, -1));
+        assert!(hist.commit(&mut doc, &p));
+        // Single steps behave as before.
+        assert_eq!(doc.cursor_step_x(2, 1, 1), 3);
+        assert_eq!(doc.cursor_step_x(3, 1, 1), 5);
+        assert_eq!(doc.cursor_step_x(5, 1, -1), 3);
+        // Multi-cell jumps skip the guard instead of landing on it.
+        assert_eq!(doc.cursor_step_x(2, 1, 2), 5);
+        assert_eq!(doc.cursor_step_x(2, 1, 3), 6);
+        assert_eq!(doc.cursor_step_x(6, 1, -2), 3);
+        assert_eq!(doc.cursor_step_x(6, 1, -3), 2);
+        // Zero stays; negative results clamp to 0.
+        assert_eq!(doc.cursor_step_x(4, 1, 0), 4);
+        assert_eq!(doc.cursor_step_x(1, 1, -5), 0);
+    }
+
+    #[test]
+    fn try_active_layer_returns_none_on_broken_invariant() {
+        let mut doc = Document::new("t", 10, 5);
+        assert!(doc.try_active_layer().is_some());
+        assert!(doc.try_active_layer_mut().is_some());
+        doc.active = 99;
+        assert!(doc.try_active_layer().is_none());
+        assert!(doc.try_active_layer_mut().is_none());
+        doc.active = 0;
+        doc.layers.clear();
+        assert!(doc.try_active_layer().is_none());
+    }
+
+    #[test]
+    fn active_layer_round_trips_and_clamps() {
+        let mut doc = Document::new("t", 10, 5);
+        assert!(doc.set_active(2));
+        let saved = save_json(&doc).expect("save");
+        assert!(saved.contains("\"activeLayer\""), "file:\n{saved}");
+        let back = load_json(&saved).expect("load");
+        assert_eq!(back.active, 2);
+        // Out-of-range values clamp to the top layer instead of failing.
+        let clamped = load_json(
+            r#"{"version":1,"name":"x","grid":{"w":5,"h":5},"layers":[{"name":"l","visible":true,"cells":[]}],"activeLayer":99}"#,
+        )
+        .expect("clamped load");
+        assert_eq!(clamped.active, 0);
+        // Absent field defaults to the top layer.
+        let absent = load_json(
+            r#"{"version":1,"name":"x","grid":{"w":5,"h":5},"layers":[{"name":"a","visible":true,"cells":[]},{"name":"b","visible":true,"cells":[]}]}"#,
+        )
+        .expect("absent load");
+        assert_eq!(absent.active, 1);
+    }
+
+    #[test]
+    fn content_bounds_ignores_zero_width_cells() {
+        let mut doc = Document::new("t", 80, 24);
+        // Zero-width mark stored directly: no bounds on its own.
+        doc.layers[0]
+            .layer
+            .set(10, 10, Cell::new("\u{301}", PaintColor::Ansi(1), None));
+        assert_eq!(content_bounds(&doc), None);
+        // …and it never extends real content bounds.
+        doc.active_layer_mut().set(2, 3, cell("x", 7, -1));
+        assert_eq!(
+            content_bounds(&doc),
+            Some(Rect::new(2, 3, 1, 1)),
+            "zero-width cell must not stretch bounds"
+        );
+    }
+
+    #[test]
+    fn control_chars_are_rejected() {
+        // Direct validation rejects ESC, BEL, newline, CR.
+        for bad in ["\x1b", "\x07", "\n", "\r", "a\x1b", "\x1b[31m"] {
+            assert!(
+                Cell::new(bad, PaintColor::Ansi(1), None).validate().is_err(),
+                "{bad:?} must fail validation"
+            );
+            assert!(
+                validate_cell_shape(bad).is_err(),
+                "{bad:?} must fail the shared validator"
+            );
+        }
+        // …and files carrying them fail loudly instead of loading.
+        let esc_json = "{\"version\":1,\"name\":\"x\",\"grid\":{\"w\":5,\"h\":5},\"layers\":[{\"name\":\"l\",\"visible\":true,\"cells\":[{\"x\":0,\"y\":0,\"ch\":\"\\u001b\",\"fg\":1,\"bg\":-1}]}]}";
+        assert!(matches!(
+            load_json(esc_json).expect_err("ESC cell must fail"),
+            ModelError::BadChar(_)
+        ));
+        // The transparent spellings still validate (they canonicalize away).
+        for ok in ["", " ", "\0"] {
+            assert!(validate_cell_shape(ok).is_ok(), "{ok:?} stays valid");
+            assert!(Cell::new(ok, PaintColor::Ansi(1), None).validate().is_ok());
+        }
+        // The shared validator is the single choke point: save rejects a
+        // control char smuggled in via direct `set`.
+        let mut doc = Document::new("t", 10, 5);
+        doc.layers[0]
+            .layer
+            .set(0, 0, Cell::new("\x07", PaintColor::Ansi(1), None));
+        assert!(save_json(&doc).is_err());
+    }
+
+    #[test]
+    fn doc_name_is_sanitized_on_load_and_export() {
+        let doc = load_json(
+            "{\"version\":1,\"name\":\"evil ```\\nname`\",\"grid\":{\"w\":5,\"h\":5},\"layers\":[{\"name\":\"l\",\"visible\":true,\"cells\":[]}]}",
+        )
+        .expect("load");
+        assert!(!doc.name.contains("```"), "got {:?}", doc.name);
+        assert!(!doc.name.contains('\n'), "got {:?}", doc.name);
+        // Sanitized names cannot break out of the md fence.
+        let md = export_md(&doc);
+        assert_eq!(md.matches("```").count(), 2, "fence intact: {md:?}");
+        assert!(md.starts_with("# "));
+        // Save path sanitizes too, and sanitize is idempotent.
+        let resaved = save_json(&doc).expect("save");
+        assert!(!resaved.contains("```"));
+        assert_eq!(sanitize_doc_name(&doc.name), doc.name);
+        assert_eq!(sanitize_doc_name("a`b\nc\rd\x01e"), "a'b c de");
+    }
+
+    #[test]
+    fn ansi_in_rect_matches_full_export_and_clips() {
+        let doc = load_json(include_str!("../testdata/demo.oframe")).expect("demo");
+        let theme = crate::theme::defaults();
+        // Full-frame rect export equals the existing whole-doc export.
+        let (fx, fy, fw, fh) = super::export_frame(&doc);
+        let full = export_ansi(&doc, &theme);
+        assert_eq!(
+            export_ansi_in_rect(&doc, &Rect::new(fx, fy, fw, fh), &theme),
+            full
+        );
+        // Selection rects match the CLI's former duplicate semantics: the
+        // title span exports bare, and stripping SGR yields plain text.
+        let rect = Rect::new(6, 0, 8, 1);
+        let ansi_sel = export_ansi_in_rect(&doc, &rect, &theme);
+        assert!(ansi_sel.contains("Settings"), "got {ansi_sel:?}");
+        let stripped: String = {
+            let mut out = String::new();
+            let mut chars = ansi_sel.chars();
+            while let Some(c) = chars.next() {
+                if c == '\x1b' {
+                    assert_eq!(chars.next(), Some('['));
+                    for c2 in chars.by_ref() {
+                        if c2 == 'm' {
+                            break;
+                        }
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        };
+        assert_eq!(stripped, export_selection(&doc, &rect));
+        // Empty rects export empty (mirrors the CLI guard).
+        assert_eq!(
+            export_ansi_in_rect(&doc, &Rect::new(0, 0, 0, 5), &theme),
+            ""
+        );
+    }
+
+    #[test]
+    fn sgr_helpers_emit_classic_codes_without_alloc_per_cell() {
+        assert_eq!(super::slot_sgr_fg(0), "30");
+        assert_eq!(super::slot_sgr_fg(7), "37");
+        assert_eq!(super::slot_sgr_fg(8), "90");
+        assert_eq!(super::slot_sgr_fg(15), "97");
+        assert_eq!(super::slot_sgr_bg(0), "40");
+        assert_eq!(super::slot_sgr_bg(15), "107");
+        // push_cell_escape matches cell_escape byte-for-byte.
+        let theme = crate::theme::defaults();
+        let fg = PaintColor::Ansi(9);
+        let bg = Some(PaintColor::Ansi(2));
+        let mut buf = String::new();
+        super::push_cell_escape(&mut buf, &fg, &bg, &theme);
+        assert_eq!(buf, PaintColor::cell_escape(&fg, &bg, &theme));
+        assert_eq!(buf, "\x1b[91;42m");
+    }
+
+    #[test]
+    fn soft_grid_cap_is_advisory_only() {
+        assert!(super::exceeds_soft_grid_cap(501, 24));
+        assert!(super::exceeds_soft_grid_cap(80, 201));
+        assert!(!super::exceeds_soft_grid_cap(80, 24));
+        // Oversized grids still load (viewport clips at render).
+        let big = load_json(
+            r#"{"version":1,"name":"x","grid":{"w":600,"h":300},"layers":[{"name":"l","visible":true,"cells":[]}]}"#,
+        )
+        .expect("oversized grid loads");
+        assert_eq!(big.grid, (600, 300));
     }
 }

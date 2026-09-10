@@ -3,14 +3,27 @@
 //! `Copy` button + `Ctrl-K → Copy selection as text` is the
 //! paste-into-agent flow. On Wayland/Omarchy [`copy_text`] prefers the
 //! native `wl-copy` binary; anywhere else (SSH, tmux without Wayland,
-//! missing `wl-copy`) it emits an OSC52 escape to stdout so a
-//! capable terminal still receives the text.
+//! missing `wl-copy`) it emits an OSC52 escape so a capable terminal still
+//! receives the text.
+//!
+//! The OSC52 sequence is written to **stderr**, never stdout: mid-TUI the
+//! alternate screen is owned by Ratatui (stdout frame bytes), and
+//! interleaving a raw escape there corrupts the current frame. Stderr
+//! reaches the same terminal without touching Ratatui's buffer.
+
+/// Maximum input accepted for the OSC52 fallback (~100KB of source text).
+///
+/// Terminals cap OSC sequences (often 100KB or less); beyond that the
+/// paste is truncated or dropped. Base64 inflates ~4/3 on top, so this
+/// bounds the *input*. Oversize input yields `Err` naming the cap (shown
+/// as a status warning) instead of a silently-truncated paste.
+pub const OSC52_MAX_BYTES: usize = 100 * 1024;
 
 /// Copy `s` to the clipboard.
 ///
 /// Tries `wl-copy` (stdin-piped) first; on any failure (binary missing,
 /// non-zero exit, IO error) falls back to writing an OSC52
-/// (`ESC ] 52 ; c ; <base64> BEL`) sequence to stdout.
+/// (`ESC ] 52 ; c ; <base64> BEL`) sequence to stderr.
 ///
 /// Returns `Ok` naming the method actually used (`"wl-copy"` or
 /// `"osc52"`), or `Err` describing the failure when both paths fail.
@@ -52,16 +65,33 @@ fn try_wl_copy(s: &str) -> Result<(), String> {
     }
 }
 
-/// Write an OSC52 clipboard escape to stdout.
+/// Write an OSC52 clipboard escape to stderr.
 ///
 /// `ESC ] 52 ; c ; <base64(text)> BEL` — understood by Ghostty,
 /// Kitty, Foot, WezTerm, and most modern terminals (also over SSH).
+/// Stderr (not stdout): Ratatui owns stdout mid-TUI; see module docs.
+/// Enforces [`OSC52_MAX_BYTES`].
 fn try_osc52(s: &str) -> Result<(), String> {
-    use std::io::Write;
+    let mut err = std::io::stderr().lock();
+    write_osc52(&mut err, s)
+}
 
+/// Encode + write the OSC52 sequence to any writer (the mock-friendly
+/// core: unit tests pass a `Vec<u8>` buffer, so no test ever touches a
+/// real terminal fd).
+fn write_osc52(out: &mut dyn std::io::Write, s: &str) -> Result<(), String> {
+    // No `use std::io::Write`: methods on `dyn Write` resolve without the
+    // trait in scope.
+    if s.len() > OSC52_MAX_BYTES {
+        return Err(format!(
+            "text too large for OSC52 ({} bytes > {} byte cap); \
+             narrow the selection or install wl-copy",
+            s.len(),
+            OSC52_MAX_BYTES
+        ));
+    }
     let b64 = base64_encode(s.as_bytes());
     let seq = format!("\x1b]52;c;{b64}\x07");
-    let mut out = std::io::stdout().lock();
     out.write_all(seq.as_bytes())
         .map_err(|e| e.to_string())?;
     out.flush().map_err(|e| e.to_string())?;
@@ -112,10 +142,38 @@ mod tests {
     }
 
     #[test]
+    fn osc52_writes_exact_escape_to_sink() {
+        // Mock writer: asserts the byte-exact sequence without touching
+        // any real fd (no stdout/stderr pollution from tests).
+        let mut buf: Vec<u8> = Vec::new();
+        write_osc52(&mut buf, "hello").unwrap();
+        assert_eq!(buf, b"\x1b]52;c;aGVsbG8=\x07");
+        // Empty input is a well-formed (clearing) sequence.
+        buf.clear();
+        write_osc52(&mut buf, "").unwrap();
+        assert_eq!(buf, b"\x1b]52;c;\x07");
+    }
+
+    #[test]
+    fn osc52_rejects_oversize_input() {
+        let big = "x".repeat(OSC52_MAX_BYTES + 1);
+        let mut buf: Vec<u8> = Vec::new();
+        let err = write_osc52(&mut buf, &big).unwrap_err();
+        assert!(
+            err.contains("too large for OSC52"),
+            "unexpected error: {err}"
+        );
+        assert!(buf.is_empty(), "rejected input must write nothing");
+        // Exactly at the cap still passes.
+        let edge = "y".repeat(OSC52_MAX_BYTES);
+        assert!(write_osc52(&mut Vec::new(), &edge).is_ok());
+    }
+
+    #[test]
     fn copy_text_reports_a_method() {
         // Either backend counts: wl-copy on Wayland/Omarchy, OSC52
-        // elsewhere (the fallback writes an escape to the captured test
-        // stdout, which is harmless). Must never panic.
+        // (stderr, captured by the test harness) elsewhere. Must never
+        // panic, and must never write to stdout mid-test.
         let method = copy_text("omaframe clipboard probe").expect("copy_text");
         assert!(
             method == "wl-copy" || method == "osc52",

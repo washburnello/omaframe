@@ -225,8 +225,13 @@ fn apply_kv(theme: &mut Theme, kv: &HashMap<String, String>) {
     // (`orange`/`brown` have no ANSI slot; they still theme nothing here.)
     for (name, slot) in SLOT_FOR_NAME {
         let explicit = format!("color{slot}");
-        if kv.get(&explicit).is_some() {
-            continue;
+        if let Some(v) = kv.get(&explicit) {
+            if let Some(c) = parse_hex_color(v) {
+                theme.ansi[slot as usize] = c;
+                continue;
+            }
+            // Explicit `colorN` present but malformed: fall through to the
+            // named fallback below instead of keeping the default.
         }
         if let Some(c) = kv.get(name).and_then(|v| parse_hex_color(v)) {
             theme.ansi[slot as usize] = c;
@@ -237,6 +242,14 @@ fn apply_kv(theme: &mut Theme, kv: &HashMap<String, String>) {
 /// Theme variable → live ANSI slot (inverse of the `apply_kv` fallback).
 /// Names without a slot (`orange`, `brown`, …) have no entry: they resolve
 /// purely through snapshots, else the foreground.
+///
+/// Coupling (must match `apply_kv`): `muted` fills slot 0 and `dim`, and
+/// `foreground` fills slot 7 — i.e. slot 0 tracks the muted role and slot 7
+/// tracks the foreground role, so re-tinting those roles re-tints the
+/// corresponding wireframe slots. Every other `(name, slot)` pair likewise
+/// mirrors the `apply_kv` named-fallback it inverts; keep both tables in
+/// sync. All slot bytes must be `< Theme::ansi.len()` (pinned by the
+/// `debug_assert` in [`color_groups`]).
 const SLOT_FOR_NAME: [(&str, u8); 16] = [
     ("muted", 0),
     ("red", 1),
@@ -303,8 +316,10 @@ fn find_theme_path(home: &std::path::Path) -> Option<PathBuf> {
             if let Ok(target) = std::fs::read_link(&cur) {
                 let abs = if target.is_absolute() {
                     target
+                } else if let Some(parent) = cur.parent() {
+                    parent.join(&target)
                 } else {
-                    cur.parent().unwrap_or(&base).join(&target)
+                    base.join(&target)
                 };
                 if abs.is_dir() {
                     let cand = abs.join("colors.toml");
@@ -513,16 +528,40 @@ pub fn theme_name(path: &std::path::Path) -> String {
 ///
 /// `fg` resolves against [`Theme::ansi`] via [`resolve`]; `bg == None`
 /// means transparent: the preview surface shows through (dark → theme
-/// bg, light → theme fg per `preview_dark`). Never panics.
+/// bg, light → the `light_foreground` snapshot when the theme defines one,
+/// else theme fg — see [`preview_light_bg`]). Never panics.
+///
+/// Contrast note: the light-preview background is a *foreground* role, so
+/// cells painted in `foreground`/slot 7 or slot 15 (`== fg` in the
+/// defaults) are inherently low-contrast on a light preview. That is
+/// by design (the preview shows the theme's own light color); paint an
+/// explicit background when legibility matters.
 pub fn cell_style(
     fg: PaintColor,
     bg: Option<PaintColor>,
     theme: &Theme,
     preview_dark: bool,
 ) -> Style {
-    let preview_bg = if preview_dark { theme.bg } else { theme.fg };
-    let bg_color = bg.map(|c| resolve(c, theme)).unwrap_or(preview_bg);
-    Style::default().fg(resolve(fg, theme)).bg(bg_color)
+    let preview_bg = if preview_dark {
+        theme.bg
+    } else {
+        preview_light_bg(theme)
+    };
+    let bg_color = bg
+        .as_ref()
+        .map(|c| resolve(c, theme))
+        .unwrap_or(preview_bg);
+    Style::default().fg(resolve(&fg, theme)).bg(bg_color)
+}
+
+/// Background color of the light preview surface: the theme's
+/// `light_foreground` snapshot when present (the lightest foreground role,
+/// the best light-mode canvas stand-in), else the plain foreground.
+pub fn preview_light_bg(theme: &Theme) -> Color {
+    if let Some(PaintColor::Rgb(r, g, b)) = theme.snapshots.get("light_foreground") {
+        return Color::Rgb(*r, *g, *b);
+    }
+    theme.fg
 }
 
 // ---------------------------------------------------------------------------
@@ -532,9 +571,18 @@ pub fn cell_style(
 /// Resolve a paint color against the theme: ANSI slots read the live
 /// [`Theme::ansi`] entry (out-of-range slots fall back to theme fg, never
 /// panic); RGB triples are frozen truecolor.
-pub fn resolve(p: PaintColor, theme: &Theme) -> Color {
+///
+/// Takes the color by reference: this sits on the per-cell-per-frame hot
+/// path (`ui.rs` renders every visible cell through [`cell_style`]), and
+/// `PaintColor::Theme(String)` is heap-allocated, so callers must pass
+/// `&fg`/`&bg` instead of cloning. Accepts `impl Borrow<PaintColor>` (not
+/// a bare `&PaintColor`) so existing owned-value call sites keep compiling
+/// while hot-path callers pass references with zero clone; WS5 may migrate
+/// `ui.rs:1014` (`c.fg.clone()`) and `ui.rs:1311` to borrow.
+pub fn resolve(p: impl std::borrow::Borrow<PaintColor>, theme: &Theme) -> Color {
+    let p: &PaintColor = p.borrow();
     match p {
-        PaintColor::Ansi(i) => theme.ansi.get(i as usize).copied().unwrap_or(theme.fg),
+        PaintColor::Ansi(i) => theme.ansi.get(*i as usize).copied().unwrap_or(theme.fg),
         // Live variable (btop `$name` discipline): current theme value,
         // else its ANSI slot, else the foreground. Re-resolves on every
         // render, so a theme switch re-tints without touching the file.
@@ -548,7 +596,7 @@ pub fn resolve(p: PaintColor, theme: &Theme) -> Color {
                 None => theme.fg,
             }
         }
-        PaintColor::Rgb(r, g, b) => Color::Rgb(r, g, b),
+        PaintColor::Rgb(r, g, b) => Color::Rgb(*r, *g, *b),
     }
 }
 
@@ -557,7 +605,7 @@ pub fn resolve(p: PaintColor, theme: &Theme) -> Color {
 /// directly. Non-RGB theme colors (never constructed today) fall back to
 /// white rather than crashing export.
 pub fn resolve_rgb(p: &PaintColor, theme: &Theme) -> (u8, u8, u8) {
-    match resolve(p.clone(), theme) {
+    match resolve(p, theme) {
         Color::Rgb(r, g, b) => (r, g, b),
         _ => (255, 255, 255),
     }
@@ -650,9 +698,18 @@ fn capture_snapshots(kv: &HashMap<String, String>) -> HashMap<String, PaintColor
 /// `$variable` discipline. (The Pico-8/Picotron bonus palettes were
 /// removed: fixed colors contradict theme-following.)
 pub fn color_groups(theme: &Theme) -> Vec<ColorGroup> {
-    // Silence the unused-theme lint while keeping the signature stable
-    // for future per-theme group shaping.
-    let _ = theme;
+    // Entries are live `PaintColor::Theme` variables, so construction needs
+    // no theme *data*; the parameter keeps construction coupled to the
+    // theme instance the rows will render with (see `color_rows`) and
+    // reserves per-theme group shaping without churning the `ui.rs` /
+    // `main.rs` call sites. It is genuinely used: pin the
+    // `SLOT_FOR_NAME` ↔ `ansi` coupling in debug builds.
+    debug_assert!(
+        SLOT_FOR_NAME
+            .iter()
+            .all(|(_, s)| (*s as usize) < theme.ansi.len()),
+        "SLOT_FOR_NAME slot out of range for theme.ansi"
+    );
     let backgrounds = ColorGroup {
         name: "Backgrounds".to_string(),
         entries: vec![
@@ -996,6 +1053,105 @@ color3 = "#008751" # trailing comment
             resolve(PaintColor::Theme("background".to_string()), &t3),
             t3.fg
         );
+    }
+
+    #[test]
+    fn malformed_explicit_color_falls_back_to_name() {
+        // Explicit `colorN` present but malformed: the named fallback still
+        // applies instead of keeping the default.
+        let t = from_toml_str("color1 = \"bogus\"\nred = \"#ff0000\"\n");
+        assert_eq!(t.ansi[1], Color::Rgb(0xff, 0, 0));
+        // Malformed explicit + missing/malformed name: default kept.
+        let d = defaults();
+        let t2 = from_toml_str("color2 = \"bogus\"\n");
+        assert_eq!(t2.ansi[2], d.ansi[2]);
+        // Well-formed explicit still wins over the name.
+        let t3 = from_toml_str("color1 = \"#00ff00\"\nred = \"#ff0000\"\n");
+        assert_eq!(t3.ansi[1], Color::Rgb(0, 0xff, 0));
+    }
+
+    #[test]
+    fn hash_in_value_handling() {
+        // `#` inside quotes is data, never a comment.
+        let kv = parse_toml_kv("k1 = \"a#b\"\nk2 = 'c#d'\n");
+        assert_eq!(kv.get("k1").map(String::as_str), Some("a#b"));
+        assert_eq!(kv.get("k2").map(String::as_str), Some("c#d"));
+        // Trailing comment after a quoted value is stripped with the quotes.
+        let kv = parse_toml_kv("color3 = \"#008751\" # trailing comment\n");
+        assert_eq!(kv.get("color3").map(String::as_str), Some("#008751"));
+        // Bare `#hex` values (no quotes) are kept whole.
+        let kv = parse_toml_kv("accent = #00a5a1\n");
+        assert_eq!(kv.get("accent").map(String::as_str), Some("#00a5a1"));
+        // Bare token with an inline `#comment` keeps the part before it.
+        let kv = parse_toml_kv("k = abc#def\n");
+        assert_eq!(kv.get("k").map(String::as_str), Some("abc"));
+        // Full-line `#` comments and `[sections]` still skipped.
+        let kv = parse_toml_kv("# comment\n[section]\nk = \"v\"\n");
+        assert_eq!(kv.len(), 1);
+    }
+
+    #[test]
+    fn resolve_accepts_references_without_cloning() {
+        // Hot-path form: borrow, no `clone()` of the (possibly
+        // heap-allocated `Theme(String)`) paint color.
+        let t = defaults();
+        let fg = PaintColor::Ansi(4);
+        assert_eq!(resolve(&fg, &t), t.ansi[4]);
+        let var = PaintColor::Theme("red".to_string());
+        assert_eq!(resolve(&var, &t), t.ansi[1]);
+        let rgb = PaintColor::Rgb(1, 2, 3);
+        assert_eq!(resolve(&rgb, &t), Color::Rgb(1, 2, 3));
+        // Owned values still compile (back-compat for existing call sites).
+        assert_eq!(resolve(PaintColor::Ansi(4), &t), t.ansi[4]);
+    }
+
+    #[test]
+    fn light_preview_bg_prefers_snapshot_then_contrast_sanity() {
+        fn luminance(c: Color) -> f32 {
+            match c {
+                Color::Rgb(r, g, b) => {
+                    let f = |v: u8| {
+                        let s = f32::from(v) / 255.0;
+                        if s <= 0.03928 {
+                            s / 12.92
+                        } else {
+                            ((s + 0.055) / 1.055).powf(2.4)
+                        }
+                    };
+                    0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+                }
+                _ => 0.0,
+            }
+        }
+        // No snapshot: falls back to the foreground.
+        let t = defaults();
+        assert!(!t.snapshots.contains_key("light_foreground"));
+        assert_eq!(preview_light_bg(&t), t.fg);
+        assert_eq!(
+            cell_style(PaintColor::Ansi(4), None, &t, false).bg,
+            Some(t.fg)
+        );
+        // Snapshot present: preferred.
+        let t2 = from_toml_str("light_foreground = \"#ffffff\"\n");
+        assert_eq!(
+            preview_light_bg(&t2),
+            Color::Rgb(0xff, 0xff, 0xff)
+        );
+        assert_eq!(
+            cell_style(PaintColor::Ansi(4), None, &t2, false).bg,
+            Some(Color::Rgb(0xff, 0xff, 0xff))
+        );
+        // Sanity: the light surface is actually light, the dark one dark.
+        assert!(luminance(preview_light_bg(&t)) > 0.3);
+        assert!(luminance(t.bg) < 0.05);
+        // Explicit bg overrides the preview surface in both modes.
+        let explicit = cell_style(
+            PaintColor::Ansi(1),
+            Some(PaintColor::Ansi(2)),
+            &t,
+            false,
+        );
+        assert_eq!(explicit.bg, Some(t.ansi[2]));
     }
 
     #[test]

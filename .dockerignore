@@ -1,0 +1,6 @@
+# Keep the build context small: never ship build outputs, VCS data,
+# Bazel symlinks, or dependency trees into the image.
+target/
+.git/
+bazel-*
+node_modules/

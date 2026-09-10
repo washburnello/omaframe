@@ -20,7 +20,9 @@ use std::time::SystemTime;
 
 use omaframe::chars;
 use omaframe::draw;
+use omaframe::entity;
 use omaframe::model::{Cell, Document, History, Layer, PaintColor, Rect, Widget};
+use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
 
 /// Cycle light → heavy → double → rounded → ascii (`L` key).
@@ -72,27 +74,43 @@ pub const PALETTE_TAB_IDS: [&str; 7] = [
 ];
 
 /// Map a stored `paletteTab` id (e.g. `"outlines"`) to a tab index.
+///
+/// Unknown ids fall back to the Outlines tab (index 3) for display, but the
+/// stored string itself is preserved on [`Document::palette_tab`] — callers
+/// must not overwrite it until the user explicitly picks a tab (see
+/// [`App::set_palette_tab`] / [`App::cycle_palette_tab`]). An unknown id
+/// emits an `eprintln!` warning so corrupt/forward-compat values are visible
+/// instead of silently clobbered.
 pub fn palette_tab_index(id: &str) -> usize {
     let lower = id.to_ascii_lowercase();
-    PALETTE_TAB_IDS
-        .iter()
-        .position(|t| *t == lower)
-        .unwrap_or(3)
-}
-
-fn nerd_glyphs() -> Vec<String> {
-    const NERD_SRC: &str = include_str!("../assets/nerd.txt");
-    let mut out = Vec::new();
-    for line in NERD_SRC.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some(first) = line.split_whitespace().next() {
-            out.push(first.to_string());
+    match PALETTE_TAB_IDS.iter().position(|t| *t == lower) {
+        Some(i) => i,
+        None => {
+            eprintln!("warning: unknown paletteTab '{id}', showing Outlines");
+            3
         }
     }
-    out
+}
+
+/// Parsed `assets/nerd.txt` glyph column, cached (same pattern as
+/// [`all_glyphs`]: the file is ~2k lines and `palette_visible` /
+/// `palette_total` / `scroll_palette` re-query it per call).
+fn nerd_glyphs() -> &'static Vec<String> {
+    static CACHE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        const NERD_SRC: &str = include_str!("../assets/nerd.txt");
+        let mut out = Vec::new();
+        for line in NERD_SRC.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(first) = line.split_whitespace().next() {
+                out.push(first.to_string());
+            }
+        }
+        out
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -175,7 +193,11 @@ pub fn all_glyphs() -> &'static Vec<Glyph> {
 /// multi-char stamp names). NOTE: tab 5 ignores category/search filters —
 /// UI code must use [`palette_visible`] instead.
 pub fn palette_chars(tab: usize) -> Vec<String> {
-    match tab % 7 {
+    debug_assert!(
+        tab < PALETTE_TABS.len(),
+        "palette_chars: tab {tab} out of range, falling back to Widgets"
+    );
+    match tab {
         0 => ('A'..='Z')
             .chain('a'..='z')
             .map(|c| c.to_string())
@@ -184,7 +206,7 @@ pub fn palette_chars(tab: usize) -> Vec<String> {
         2 => chars::symbols_tab(),
         3 => chars::outlines_tab(),
         4 => chars::blocks_tab(),
-        5 => nerd_glyphs(),
+        5 => nerd_glyphs().clone(),
         _ => [
             "button",
             "button-focused",
@@ -257,6 +279,19 @@ impl Handle {
     }
 
     /// All handle positions for `r`, deduped (corners first).
+    ///
+    /// Collapsed handles on degenerate rects (positions coincide, so only
+    /// the first-listed corner survives dedupe):
+    ///
+    /// - 1-wide (`w == 1`): N/S collapse onto the column; E/W coincide
+    ///   with the corners, so only 3 entries remain (e.g. a 1×5 column:
+    ///   NW top, E middle, SE bottom).
+    /// - 1-tall (`h == 1`): E/W collapse onto the row; N/S coincide with
+    ///   the corners (e.g. a 5×1 row: NW left, N middle, NE right).
+    /// - 1×1: a single entry (NW wins the only cell).
+    ///
+    /// Hit-testing ([`Handle::at`]) therefore prefers corners on thin
+    /// selections; edge-midpoint drags are unavailable there by design.
     pub fn all(r: &Rect) -> Vec<(Handle, (i32, i32))> {
         let mut out = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -325,9 +360,35 @@ pub enum SelectDrag {
         start: Rect,
     },
     /// Line-tip reshape: `tip` follows the cursor, redrawn from `anchor`.
+    /// `cells` is the stale segment (tip through the anchor, inclusive) to
+    /// erase; `arrow` re-points an arrowhead at the cursor, matching the
+    /// redrawn line's vertical-first approach.
     Tip {
         tip: (i32, i32),
         anchor: (i32, i32),
+        cells: Vec<(i32, i32)>,
+        arrow: bool,
+    },
+    /// Drawn-box entity move with attached-line reflow: `origin` is the
+    /// detected box rect, `attachments` traced at drag start.
+    MoveBox {
+        origin: Rect,
+        grab_dx: i32,
+        grab_dy: i32,
+        moved: bool,
+        attachments: Vec<entity::Attachment>,
+    },
+    /// Drawn-box resize: fixed `start` rect, dragged corner/edge handle,
+    /// rebaked in `style` on commit.
+    ResizeBox {
+        corner: Handle,
+        start: Rect,
+        style: draw::BoxStyle,
+    },
+    /// Line-run perpendicular slide (DrawMove port): `run` traced at press.
+    MoveLine {
+        run: entity::LineRun,
+        moved: bool,
     },
     /// Widget stamp placement of `kind`.
     Stamp {
@@ -590,7 +651,7 @@ impl FileDialog {
                             .map(rel_time)
                             .unwrap_or_default(),
                     });
-                } else if name.ends_with(".oframe") {
+                } else if name.to_ascii_lowercase().ends_with(".oframe") {
                     let (size, modified) = ent
                         .metadata()
                         .ok()
@@ -808,6 +869,19 @@ pub struct App {
     /// Live selection captured at press time (move-begin detection +
     /// opposite-corner rubber adjust).
     sel_at_press: Option<Rect>,
+}
+
+/// Eraser drag cap: each axis is clamped to `MAX_ERASE_SPAN` cells, so a
+/// runaway drag previews at most `MAX_ERASE_SPAN²` (128² = 16384) cells
+/// instead of allocating an unbounded scratch layer. The commit path
+/// (`end_stroke` → `history.commit`) writes exactly the previewed rect.
+pub const MAX_ERASE_SPAN: u32 = 128;
+
+/// Clamp an eraser drag rect toward its far corner with saturating
+/// arithmetic (no `r.y + r.h` wrap on extreme coords).
+fn capped_eraser_rect(a: (i32, i32), b: (i32, i32)) -> Rect {
+    let r = Rect::from_points(a.0, a.1, b.0, b.1);
+    Rect::new(r.x, r.y, r.w.min(MAX_ERASE_SPAN), r.h.min(MAX_ERASE_SPAN))
 }
 
 impl App {
@@ -1032,12 +1106,57 @@ impl App {
     }
 
     /// Unfiltered item count for the active tab (the `/m` in the search
-    /// row's `n/m` count).
+    /// row's `n/m` count). Both glyph sources are `OnceLock`-cached, so no
+    /// per-call reparse (tab 5 counts [`all_glyphs`], matching
+    /// [`palette_visible`]; the raw `nerd.txt` column behind
+    /// [`palette_chars`] tab 5 is cached separately in `nerd_glyphs`).
     pub fn palette_total(&self) -> usize {
         if self.palette_tab == 5 {
             all_glyphs().len()
         } else {
             palette_chars(self.palette_tab).len()
+        }
+    }
+
+    /// Length of [`App::palette_visible`] without building the display
+    /// `Vec` (used by [`App::scroll_palette`] so scrolling never clones
+    /// glyphs or re-parses anything — both sources are `OnceLock`-cached).
+    fn palette_visible_count(&self) -> usize {
+        if self.palette_tab == 5 {
+            let query = self.palette_search.to_lowercase();
+            all_glyphs()
+                .iter()
+                .filter(|g| {
+                    if self.glyph_category > 0 {
+                        let want = GLYPH_CATEGORIES
+                            .get(self.glyph_category)
+                            .copied()
+                            .unwrap_or("All");
+                        if g.category != want {
+                            return false;
+                        }
+                    }
+                    if !query.is_empty() {
+                        let q = query.as_str();
+                        if !g.name.to_lowercase().contains(q)
+                            && !g.ch.to_lowercase().contains(q)
+                        {
+                            return false;
+                        }
+                    }
+                    true
+                })
+                .count()
+        } else {
+            let query = self.palette_search.to_lowercase();
+            if query.is_empty() {
+                palette_chars(self.palette_tab).len()
+            } else {
+                palette_chars(self.palette_tab)
+                    .iter()
+                    .filter(|s| s.to_lowercase().contains(query.as_str()))
+                    .count()
+            }
         }
     }
 
@@ -1078,7 +1197,7 @@ impl App {
     /// on-screen grid (row count = ceil(items / cols)); the scroll clamps so
     /// the last content row stays reachable without scrolling into the void.
     pub fn scroll_palette(&mut self, dir: i32, cols: usize, visible: usize) {
-        let len = self.palette_visible().len();
+        let len = self.palette_visible_count();
         let total_rows = len.div_ceil(cols.max(1)).max(1);
         let max = total_rows.saturating_sub(visible.max(1));
         let next = self.palette_scroll as i32 + dir;
@@ -1271,9 +1390,15 @@ impl App {
     // --- menu file ops + file dialog ---
 
     /// Expand `~` and relative paths against the current directory.
+    /// Only a lone `~` or a `~/...` prefix expands to `$HOME`; other
+    /// `~user/...` forms are returned verbatim (no other-user lookup).
     pub fn expand_path(raw: &str) -> PathBuf {
         let s = raw.trim();
-        if let Some(rest) = s.strip_prefix("~/").or_else(|| s.strip_prefix("~")) {
+        if s == "~" {
+            if let Ok(home) = std::env::var("HOME") {
+                return PathBuf::from(home);
+            }
+        } else if let Some(rest) = s.strip_prefix("~/") {
             if let Ok(home) = std::env::var("HOME") {
                 return PathBuf::from(home).join(rest.trim_start_matches('/'));
             }
@@ -1635,14 +1760,15 @@ impl App {
     }
 
     /// Recolor a `draw_*` patch (placeholder `DRAW_FG` cells) to the fg/bg
-    /// pots; transparent markers pass through as erasures.
-    fn tint(&self, mut layer: Layer) -> Layer {
+    /// pots; transparent markers pass through as erasures. Takes the patch
+    /// by reference (hot path per gesture update; avoids moving the
+    /// caller's layer).
+    fn tint(&self, layer: &Layer) -> Layer {
         if layer.is_empty() {
-            return layer;
+            return Layer::new();
         }
         // Collect first (apply order is deterministic anyway).
         let entries: Vec<((i32, i32), Cell)> = layer.entries().collect();
-        layer.clear();
         let mut tinted = Layer::new();
         for ((x, y), c) in entries {
             if c.is_transparent() {
@@ -1773,10 +1899,45 @@ impl App {
         layer
     }
 
+    /// Outline style for resizing the live selection as a drawn box: the
+    /// detected box must equal `sel` and carry a known style (mixed-style
+    /// outlines fall back to rubber-adjust). Stateless re-detection, so
+    /// undo/redo can never strand a resize on a vanished box.
+    fn box_style_at(
+        &self,
+        layer_idx: usize,
+        sel: &Rect,
+        x: i32,
+        y: i32,
+    ) -> Option<draw::BoxStyle> {
+        let layer = &self.doc.layers.get(layer_idx)?.layer;
+        let hit = entity::find_box(layer, x, y)?;
+        if hit.rect == *sel {
+            hit.style
+        } else {
+            None
+        }
+    }
+
+    /// Tight bbox of a cell list (words are single-row runs; the rect is
+    /// what the selection layer stores).
+    fn cells_bbox(cells: &[(i32, i32)]) -> Rect {
+        let Some(first) = cells.first().copied() else {
+            return Rect::new(0, 0, 1, 1);
+        };
+        let (mut x0, mut y0, mut x1, mut y1) = (first.0, first.1, first.0, first.1);
+        for &(x, y) in &cells[1..] {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+        Rect::from_points(x0, y0, x1, y1)
+    }
+
     /// Preview layer for resizing widget `idx` to `r` (own colors, never
     /// the pots — resize must not recolor).
-    fn bake_widget_preview(&self, idx: usize, r: &Rect) -> Layer {
-        let (kind, label, style, fg, bg) = match self.doc.widgets.get(idx) {
+    fn bake_widget_preview(&self, idx: usize, r: &Rect) -> Layer {        let (kind, label, style, fg, bg) = match self.doc.widgets.get(idx) {
             Some(w) => {
                 let (fg, bg) = self.widget_colors(idx);
                 (w.kind.clone(), w.label.clone(), w.style.clone(), fg, bg)
@@ -1861,9 +2022,173 @@ impl App {
         self.clamp_cursor();
         match self.tool {
             Tool::Grab => {
-                self.grab_at(x, y);
+                // Entity manipulator: handle → line tip → word → box →
+                // line body → widget → eyedropper pick → rubber-band.
+                // Detection is stateless (re-run per press) so undo/redo
+                // can never leave a stale entity behind.
+                self.sel_at_press = self.history.selection();
+                self.selected_widget = self
+                    .sel_at_press
+                    .as_ref()
+                    .and_then(|r| self.selected_widget_for(r));
+                let layer_idx = self.doc.active;
+                if let Some(sel) = self.sel_at_press {
+                    if let Some(h) = Handle::at(&sel, x, y) {
+                        // Widget corner first (mirrors Select).
+                        if h.is_corner() {
+                            if let Some(idx) = self.selected_widget {
+                                if let Some(start) =
+                                    self.doc.widgets.get(idx).map(|w| w.rect)
+                                {
+                                    self.anchor = Some((x, y));
+                                    self.drawing = true;
+                                    self.scratch.clear();
+                                    self.select_drag = Some(SelectDrag::ResizeWidget {
+                                        idx,
+                                        corner: h,
+                                        start,
+                                    });
+                                    self.set_status("resize: drag a corner");
+                                    return;
+                                }
+                                self.selected_widget = None;
+                            }
+                        }
+                        // Detected-box corner/edge with a known outline
+                        // style: resize drag (re-baked on commit).
+                        if let Some(style) = self.box_style_at(layer_idx, &sel, x, y) {
+                            self.anchor = Some((x, y));
+                            self.drawing = true;
+                            self.scratch.clear();
+                            self.select_drag = Some(SelectDrag::ResizeBox {
+                                corner: h,
+                                start: sel,
+                                style,
+                            });
+                            self.set_status("resize: drag a handle");
+                            return;
+                        }
+                        self.selected_widget = None;
+                        let opp = h.opposite_corner(&sel);
+                        self.anchor = Some(opp);
+                        self.drawing = true;
+                        self.scratch.clear();
+                        return;
+                    }
+                    // Inside the live selection: pending move (confirmed
+                    // once the cursor leaves the press cell).
+                    if sel.contains(x, y) {
+                        self.anchor = Some((x, y));
+                        self.drawing = true;
+                        self.scratch.clear();
+                        return;
+                    }
+                }
+                // Line tip (arrows included): reshape from the traced anchor.
+                let tip_hit = {
+                    let layer = &self.doc.layers[layer_idx].layer;
+                    entity::detect_line_tip(layer, x, y).map(|hit| {
+                        let cells = entity::tip_cells(layer, x, y);
+                        (hit, cells)
+                    })
+                };
+                if let Some((hit, cells)) = tip_hit {
+                    self.anchor = Some((x, y));
+                    self.drawing = true;
+                    self.scratch.clear();
+                    self.select_drag = Some(SelectDrag::Tip {
+                        tip: hit.tip,
+                        anchor: hit.anchor,
+                        cells,
+                        arrow: hit.arrow.is_some(),
+                    });
+                    self.set_status("line tip: drag to reshape");
+                    return;
+                }
+                // Word of 2+ glyphs: select it, drag to move. A lone glyph
+                // falls through to the eyedropper pick below (Grab picks up
+                // single chars, moves words).
+                let word = {
+                    let layer = &self.doc.layers[layer_idx].layer;
+                    entity::detect_word(layer, x, y)
+                };
+                if let Some(cells) = word.filter(|c| c.len() >= 2) {
+                    let r = Self::cells_bbox(&cells);
+                    self.history.set_selection(Some(r));
+                    self.sel_at_press = Some(r);
+                    self.selected_widget = None;
+                    self.anchor = Some((x, y));
+                    self.drawing = true;
+                    self.scratch.clear();
+                    self.set_status("word: drag to move");
+                    return;
+                }
+                // Drawn box, border or (empty) interior: select the entity.
+                // A follow-up drag moves it with attached-line reflow.
+                let box_hit = {
+                    let layer = &self.doc.layers[layer_idx].layer;
+                    entity::find_box(layer, x, y)
+                };
+                if let Some(hit) = box_hit {
+                    self.history.set_selection(Some(hit.rect));
+                    self.sel_at_press = Some(hit.rect);
+                    self.selected_widget = None;
+                    self.anchor = Some((x, y));
+                    self.drawing = true;
+                    self.scratch.clear();
+                    self.set_status("box: drag to move, handles resize");
+                    return;
+                }
+                // Free line body: perpendicular slide (DrawMove port).
+                let run = {
+                    let layer = &self.doc.layers[layer_idx].layer;
+                    entity::trace_line_run(layer, x, y)
+                };
+                if let Some(run) = run {
+                    self.anchor = Some((x, y));
+                    self.drawing = true;
+                    self.scratch.clear();
+                    self.select_drag =
+                        Some(SelectDrag::MoveLine { run, moved: false });
+                    self.set_status("line: drag to slide");
+                    return;
+                }
+                // Widget body (mirror Select).
+                if let Some(idx) = self.widget_at(x, y) {
+                    let Some((rect, kind)) = self
+                        .doc
+                        .widgets
+                        .get(idx)
+                        .map(|w| (w.rect, w.kind.clone()))
+                    else {
+                        return;
+                    };
+                    self.history.set_selection(Some(rect));
+                    self.selected_widget = Some(idx);
+                    self.sel_at_press = Some(rect);
+                    self.anchor = Some((x, y));
+                    self.drawing = true;
+                    self.scratch.clear();
+                    self.set_status(format!(
+                        "widget '{kind}' selected: drag to move, corners resize"
+                    ));
+                    return;
+                }
+                // Plain content: eyedropper pick. Empty: rubber-band.
+                if self.doc.cell(x, y).is_some() {
+                    self.grab_at(x, y);
+                    return;
+                }
+                self.selected_widget = None;
+                self.sel_at_press = None;
+                self.anchor = Some((x, y));
+                self.drawing = true;
+                self.scratch.clear();
             }
             Tool::Text => {
+                // Commit any pending session first: a new click without
+                // Enter/Esc must not silently discard typed cells.
+                self.commit_text();
                 self.scratch.clear();
                 self.text_buffer.clear();
                 self.text_start = Some(self.cursor);
@@ -1884,18 +2209,24 @@ impl App {
                     // handles: rubber-adjust from the opposite corner.
                     if let Some(h) = Handle::at(&sel, x, y) {
                         if h.is_corner() {
+                            // `get`, never `widgets[idx]`: the entity may
+                            // have been undone since selection.
                             if let Some(idx) = self.selected_widget {
-                                self.anchor = Some((x, y));
-                                self.drawing = true;
-                                self.scratch.clear();
-                                let start = self.doc.widgets[idx].rect;
-                                self.select_drag = Some(SelectDrag::ResizeWidget {
-                                    idx,
-                                    corner: h,
-                                    start,
-                                });
-                                self.set_status("resize: drag a corner");
-                                return;
+                                if let Some(start) =
+                                    self.doc.widgets.get(idx).map(|w| w.rect)
+                                {
+                                    self.anchor = Some((x, y));
+                                    self.drawing = true;
+                                    self.scratch.clear();
+                                    self.select_drag = Some(SelectDrag::ResizeWidget {
+                                        idx,
+                                        corner: h,
+                                        start,
+                                    });
+                                    self.set_status("resize: drag a corner");
+                                    return;
+                                }
+                                self.selected_widget = None;
                             }
                         }
                         let opp = h.opposite_corner(&sel);
@@ -1930,14 +2261,30 @@ impl App {
                     self.anchor = Some((x, y));
                     self.drawing = true;
                     self.scratch.clear();
-                    self.select_drag = Some(SelectDrag::Tip { tip, anchor });
+                    // Neighbour-anchored tip: the stale segment is the tip
+                    // alone, never an arrow (line_endpoint is light-only).
+                    self.select_drag = Some(SelectDrag::Tip {
+                        tip,
+                        anchor,
+                        cells: vec![tip],
+                        arrow: false,
+                    });
                     self.set_status("line tip: drag to reshape");
                     return;
                 }
                 // Widget body: select it (a follow-up drag moves it via the
                 // inside-selection path above).
                 if let Some(idx) = self.widget_at(x, y) {
-                    let rect = self.doc.widgets[idx].rect;
+                    // `widget_at` just returned this index, but stay on
+                    // `get`: a stale id must never panic.
+                    let Some((rect, kind)) = self
+                        .doc
+                        .widgets
+                        .get(idx)
+                        .map(|w| (w.rect, w.kind.clone()))
+                    else {
+                        return;
+                    };
                     self.history.set_selection(Some(rect));
                     self.selected_widget = Some(idx);
                     self.sel_at_press = Some(rect);
@@ -1945,8 +2292,7 @@ impl App {
                     self.drawing = true;
                     self.scratch.clear();
                     self.set_status(format!(
-                        "widget '{}' selected: drag to move, corners resize",
-                        self.doc.widgets[idx].kind
+                        "widget '{kind}' selected: drag to move, corners resize"
                     ));
                     return;
                 }
@@ -2002,10 +2348,15 @@ impl App {
             }
             Tool::Eraser => {
                 // Filled-rect erase (tools-spec §7), rebuilt idempotently.
-                let r = Rect::from_points(a.0, a.1, x, y);
+                // Capped (see MAX_ERASE_*): a huge drag must not allocate an
+                // unbounded preview layer; the rect is clamped toward the
+                // far corner and expanded on commit via end_stroke's scratch.
+                let r = capped_eraser_rect(a, (x, y));
                 let mut patch = Layer::new();
-                for yy in r.y..r.y + r.h as i32 {
-                    for xx in r.x..r.x + r.w as i32 {
+                let x_end = r.x.saturating_add(r.w.min(i32::MAX as u32) as i32);
+                let y_end = r.y.saturating_add(r.h.min(i32::MAX as u32) as i32);
+                for yy in r.y..y_end {
+                    for xx in r.x..x_end {
                         patch.set(xx, yy, Cell::erased());
                     }
                 }
@@ -2018,7 +2369,7 @@ impl App {
                     (x, y)
                 };
                 let r = Rect::from_points(a.0, a.1, c.0, c.1);
-                let mut patch = self.tint(draw::draw_box(r, self.box_style));
+                let mut patch = self.tint(&draw::draw_box(r, self.box_style));
                 let idx = self.doc.active;
                 draw::snap_patch(&self.doc, idx, &mut patch);
                 self.scratch = patch;
@@ -2030,7 +2381,7 @@ impl App {
                     (x, y)
                 };
                 let r = Rect::from_points(a.0, a.1, c.0, c.1);
-                let mut patch = self.tint(draw::draw_box(r, draw::BoxStyle::Rounded));
+                let mut patch = self.tint(&draw::draw_box(r, draw::BoxStyle::Rounded));
                 let idx = self.doc.active;
                 draw::snap_patch(&self.doc, idx, &mut patch);
                 self.scratch = patch;
@@ -2045,7 +2396,7 @@ impl App {
                 // NOTE: full cellContext axis heuristic (tools-spec §3.2) is
                 // deferred; vertical-first default matches the no-context case.
                 let horizontal_first = false;
-                let mut patch = self.tint(draw::draw_line(a.0, a.1, c.0, c.1, horizontal_first));
+                let mut patch = self.tint(&draw::draw_line(a.0, a.1, c.0, c.1, horizontal_first));
                 if self.arrow {
                     let head = Self::arrowhead_for(a.0, a.1, c.0, c.1, horizontal_first);
                     patch.set(c.0, c.1, Cell::new(head, self.fg.clone(), self.bg.clone()));
@@ -2107,7 +2458,57 @@ impl App {
                 self.history.set_selection(Some(r));
                 self.set_status(format!("select {}x{}", r.w, r.h));
             }
-            Tool::Text | Tool::Grab | Tool::Pan => {}
+            Tool::Grab => {
+                // Active entity drag: update its preview.
+                if self.select_drag.is_some() {
+                    self.update_select_drag(x, y, shift);
+                    return;
+                }
+                // Fresh press inside a selection (entity click or
+                // inside-selection press): leaving the press cell begins
+                // a move — a reflow move when the press re-detects the
+                // selected box, a plain block move otherwise.
+                if let Some(origin) = self.sel_at_press {
+                    if let Some(a) = self.anchor {
+                        if (x, y) != a && origin.contains(a.0, a.1) {
+                            let layer_idx = self.doc.active;
+                            let box_hit = {
+                                let layer = &self.doc.layers[layer_idx].layer;
+                                entity::find_box(layer, a.0, a.1)
+                            };
+                            if box_hit.is_some_and(|hit| hit.rect == origin) {
+                                let attachments = {
+                                    let layer =
+                                        &self.doc.layers[layer_idx].layer;
+                                    entity::trace_box_attachments(layer, &origin)
+                                };
+                                self.select_drag = Some(SelectDrag::MoveBox {
+                                    origin,
+                                    grab_dx: a.0 - origin.x,
+                                    grab_dy: a.1 - origin.y,
+                                    moved: false,
+                                    attachments,
+                                });
+                            } else {
+                                let widget = self.selected_widget;
+                                self.select_drag = Some(SelectDrag::Move {
+                                    origin,
+                                    grab_dx: a.0 - origin.x,
+                                    grab_dy: a.1 - origin.y,
+                                    moved: false,
+                                    widget,
+                                });
+                            }
+                            self.update_select_drag(x, y, shift);
+                            return;
+                        }
+                    }
+                }
+                let r = Rect::from_points(a.0, a.1, x, y);
+                self.history.set_selection(Some(r));
+                self.set_status(format!("grab {}x{}", r.w, r.h));
+            }
+            Tool::Text | Tool::Pan => {}
         }
     }
 
@@ -2170,19 +2571,113 @@ impl App {
                 self.scratch = self.bake_widget_preview(idx, &r);
                 self.set_status(format!("resize {}x{}", r.w, r.h));
             }
-            SelectDrag::Tip { tip, anchor } => {
-                let mut patch = self.tint(draw::draw_line(
+            SelectDrag::Tip {
+                tip,
+                anchor,
+                cells,
+                arrow,
+            } => {
+                let mut patch = self.tint(&draw::draw_line(
                     anchor.0,
                     anchor.1,
                     x,
                     y,
                     false,
                 ));
+                if arrow {
+                    // Head matches the redrawn line's vertical-first
+                    // approach (not the tip's original axis).
+                    let head =
+                        Self::arrowhead_for(anchor.0, anchor.1, x, y, false);
+                    patch.set(
+                        x,
+                        y,
+                        Cell::new(head, self.fg.clone(), self.bg.clone()),
+                    );
+                }
                 let layer_idx = self.doc.active;
                 draw::snap_patch(&self.doc, layer_idx, &mut patch);
                 self.scratch = patch;
-                let _ = tip;
+                let _ = (tip, cells);
                 self.set_status("line tip: release to commit");
+            }
+            SelectDrag::MoveBox {
+                origin,
+                grab_dx,
+                grab_dy,
+                moved: _,
+                attachments,
+            } => {
+                let dx = x - (origin.x + grab_dx);
+                let dy = y - (origin.y + grab_dy);
+                let moved = dx != 0 || dy != 0;
+                self.select_drag = Some(SelectDrag::MoveBox {
+                    origin,
+                    grab_dx,
+                    grab_dy,
+                    moved,
+                    attachments: attachments.clone(),
+                });
+                if !moved {
+                    self.scratch.clear();
+                    return;
+                }
+                // Ghost preview: moved box content + reflowed connectors
+                // (paint cells only — the origin stays visible until drop,
+                // mirroring the plain Move preview).
+                let idx = self.doc.active;
+                let (box_part, conn_part) = entity::move_box_parts(
+                    &self.doc.layers[idx].layer,
+                    &origin,
+                    &attachments,
+                    dx,
+                    dy,
+                );
+                let mut preview = Layer::new();
+                for ((cx, cy), cell) in
+                    box_part.entries().chain(conn_part.entries())
+                {
+                    if !cell.is_transparent() {
+                        preview.set(cx, cy, cell);
+                    }
+                }
+                self.scratch = preview;
+                self.set_status(format!("move box {dx:+},{dy:+} · release to drop"));
+            }
+            SelectDrag::ResizeBox { corner, start, style } => {
+                let r = Self::box_resize_rect(&start, corner, (x, y), shift);
+                let idx = self.doc.active;
+                let mut patch = self.box_outline_patch(&start, style, &r);
+                draw::snap_patch(&self.doc, idx, &mut patch);
+                self.scratch = patch;
+                self.set_status(format!("resize {}x{}", r.w, r.h));
+            }
+            SelectDrag::MoveLine { run, moved: _ } => {
+                let (dir, units) = entity::line_drag_delta(&run, (x, y));
+                let moved = units != 0;
+                self.select_drag = Some(SelectDrag::MoveLine {
+                    run: run.clone(),
+                    moved,
+                });
+                if !moved {
+                    self.scratch.clear();
+                    return;
+                }
+                let idx = self.doc.active;
+                let patch = entity::move_line_patch(
+                    &self.doc.layers[idx].layer,
+                    &run,
+                    dir,
+                    units,
+                );
+                let mut preview = Layer::new();
+                for ((cx, cy), cell) in patch.entries() {
+                    if !cell.is_transparent() {
+                        preview.set(cx, cy, cell);
+                    }
+                }
+                self.scratch = preview;
+                self.set_status(format!("slide line {units} · release to drop"));
             }
             SelectDrag::Stamp { .. } => {
                 self.update_stamp(x, y);
@@ -2220,18 +2715,35 @@ impl App {
                 let r = Self::normalize_widget_rect(idx, &self.doc, r);
                 self.commit_widget_resize(idx, r);
             }
-            SelectDrag::Tip { tip, anchor } => {
+            SelectDrag::Tip {
+                tip,
+                anchor,
+                cells,
+                arrow,
+            } => {
                 let (cx, cy) = (self.cursor.0, self.cursor.1);
                 if (cx, cy) == tip {
                     self.set_status("line tip: unchanged");
                     return;
                 }
-                let mut patch = self.tint(draw::draw_line(
+                let mut patch = self.tint(&draw::draw_line(
                     anchor.0, anchor.1, cx, cy, false,
                 ));
-                // Erase the stale tip unless the new line covers it.
-                if patch.get(tip.0, tip.1).is_none() {
-                    patch.set(tip.0, tip.1, Cell::erased());
+                // Erase the stale segment unless the new line covers it.
+                for (sx, sy) in &cells {
+                    if patch.get(*sx, *sy).is_none() {
+                        patch.set(*sx, *sy, Cell::erased());
+                    }
+                }
+                if arrow {
+                    let head = Self::arrowhead_for(
+                        anchor.0, anchor.1, cx, cy, false,
+                    );
+                    patch.set(
+                        cx,
+                        cy,
+                        Cell::new(head, self.fg.clone(), self.bg.clone()),
+                    );
                 }
                 let layer_idx = self.doc.active;
                 draw::snap_patch(&self.doc, layer_idx, &mut patch);
@@ -2241,6 +2753,71 @@ impl App {
                 self.history.clear_selection();
                 self.selected_widget = None;
                 self.set_status("line reshaped");
+            }
+            SelectDrag::MoveBox {
+                origin,
+                grab_dx,
+                grab_dy,
+                moved,
+                attachments,
+            } => {
+                if !moved {
+                    // Click without drag: keep the selection.
+                    self.set_status("grab: kept");
+                    return;
+                }
+                let dx = self.cursor.0 - (origin.x + grab_dx);
+                let dy = self.cursor.1 - (origin.y + grab_dy);
+                self.commit_move_box(&origin, &attachments, dx, dy);
+            }
+            SelectDrag::ResizeBox { corner, start, style } => {
+                let r = Self::box_resize_rect(
+                    &start,
+                    corner,
+                    (self.cursor.0, self.cursor.1),
+                    false,
+                );
+                self.commit_box_resize(&start, style, &r);
+            }
+            SelectDrag::MoveLine { run, moved } => {
+                if !moved {
+                    self.set_status("grab: kept");
+                    return;
+                }
+                let (dir, units) = entity::line_drag_delta(
+                    &run,
+                    (self.cursor.0, self.cursor.1),
+                );
+                if units == 0 {
+                    self.set_status("grab: kept");
+                    return;
+                }
+                let idx = self.doc.active;
+                let mut patch = entity::move_line_patch(
+                    &self.doc.layers[idx].layer,
+                    &run,
+                    dir,
+                    units,
+                );
+                draw::snap_patch(&self.doc, idx, &mut patch);
+                if self.history.commit(&mut self.doc, &patch) {
+                    self.dirty = true;
+                }
+                // Selection follows the run to its new home.
+                let (mut x0, mut y0, mut x1, mut y1) =
+                    (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+                for pos in &run.positions {
+                    let nx = pos.0.saturating_add(dir.0.saturating_mul(units));
+                    let ny = pos.1.saturating_add(dir.1.saturating_mul(units));
+                    x0 = x0.min(nx);
+                    y0 = y0.min(ny);
+                    x1 = x1.max(nx);
+                    y1 = y1.max(ny);
+                }
+                if x0 <= x1 && y0 <= y1 {
+                    self.history.set_selection(Some(Rect::from_points(x0, y0, x1, y1)));
+                }
+                self.set_status(format!("line slid {units}"));
             }
             SelectDrag::Stamp { kind } => {
                 let Some(a) = self.anchor else { return };
@@ -2254,6 +2831,146 @@ impl App {
                 self.commit_stamp(kind, r);
             }
         }
+    }
+
+    /// Resize rect for a drawn-box handle drag: corners resize both axes
+    /// (shift constrains to square, like widgets); edge handles resize one
+    /// axis and keep the other at `start`. Minimum 2×2 (smaller rects have
+    /// no corners to re-bake).
+    fn box_resize_rect(
+        start: &Rect,
+        corner: Handle,
+        cursor: (i32, i32),
+        square: bool,
+    ) -> Rect {
+        let (mut nx, mut ny) = cursor;
+        if square {
+            let (sx, sy) = Self::square_from_corner(start, corner, cursor);
+            nx = sx;
+            ny = sy;
+        }
+        let (fx, fy) = corner.opposite_corner(start);
+        let mut r = Rect::from_points(fx, fy, nx, ny);
+        if !corner.is_corner() {
+            match corner {
+                Handle::N | Handle::S => {
+                    r.x = start.x;
+                    r.w = start.w;
+                }
+                _ => {
+                    r.y = start.y;
+                    r.h = start.h;
+                }
+            }
+        }
+        r.w = r.w.max(2);
+        r.h = r.h.max(2);
+        r
+    }
+
+    /// Outline patch for resizing the drawn box `start` to `r`: erase the
+    /// old perimeter border glyphs (interior text is never touched) and
+    /// paint the new outline. The new outline takes the top-left border
+    /// cell's colors, so uniform boxes rebake exactly; mixed-color outlines
+    /// normalize to that cell (documented in tools-spec §9).
+    fn box_outline_patch(
+        &self,
+        start: &Rect,
+        style: draw::BoxStyle,
+        r: &Rect,
+    ) -> Layer {
+        let idx = self.doc.active;
+        let committed = &self.doc.layers[idx].layer;
+        let (fg, bg) = committed
+            .get(start.x, start.y)
+            .map(|c| (c.fg, c.bg))
+            .unwrap_or((PaintColor::Ansi(7), None));
+        let mut patch = Layer::new();
+        let x1 = start.x as i64 + start.w as i64 - 1;
+        let y1 = start.y as i64 + start.h as i64 - 1;
+        for x in start.x as i64..=x1.min(i32::MAX as i64) {
+            for &y in &[start.y as i64, y1] {
+                if y > i32::MAX as i64 {
+                    continue;
+                }
+                if committed
+                    .get(x as i32, y as i32)
+                    .is_some_and(|c| entity::is_border_glyph(&c.ch))
+                {
+                    patch.set(x as i32, y as i32, Cell::erased());
+                }
+            }
+        }
+        for y in start.y as i64..=y1.min(i32::MAX as i64) {
+            for &x in &[start.x as i64, x1] {
+                if x > i32::MAX as i64 {
+                    continue;
+                }
+                if committed
+                    .get(x as i32, y as i32)
+                    .is_some_and(|c| entity::is_border_glyph(&c.ch))
+                {
+                    patch.set(x as i32, y as i32, Cell::erased());
+                }
+            }
+        }
+        for ((dx, dy), cell) in draw::draw_box(*r, style).entries() {
+            patch.set(dx, dy, Cell::new(cell.ch, fg.clone(), bg.clone()));
+        }
+        patch
+    }
+
+    /// Commit a drawn-box move: box cells + reflowed connectors in one undo
+    /// entry. Only the connector layer is snapped (the moved box cells are
+    /// the `protect` set, mirroring `snap(..., protect)` in entity.ts).
+    fn commit_move_box(
+        &mut self,
+        origin: &Rect,
+        attachments: &[entity::Attachment],
+        dx: i32,
+        dy: i32,
+    ) {
+        let idx = self.doc.active;
+        let (box_part, conn_part) = entity::move_box_parts(
+            &self.doc.layers[idx].layer,
+            origin,
+            attachments,
+            dx,
+            dy,
+        );
+        let mut conn_part = conn_part;
+        draw::snap_patch(&self.doc, idx, &mut conn_part);
+        let mut patch = box_part;
+        patch.set_from(&conn_part);
+        if self.history.commit(&mut self.doc, &patch) {
+            self.dirty = true;
+        }
+        let new_sel = Rect::new(
+            origin.x.saturating_add(dx),
+            origin.y.saturating_add(dy),
+            origin.w,
+            origin.h,
+        );
+        self.history.set_selection(Some(new_sel));
+        self.set_status(format!("moved box {dx:+},{dy:+}"));
+    }
+
+    /// Commit a drawn-box resize: rebaked outline in one undo entry, with
+    /// the selection following the new rect.
+    fn commit_box_resize(
+        &mut self,
+        start: &Rect,
+        style: draw::BoxStyle,
+        r: &Rect,
+    ) {
+        let idx = self.doc.active;
+        let mut patch = self.box_outline_patch(start, style, r);
+        draw::snap_patch(&self.doc, idx, &mut patch);
+        if self.history.commit(&mut self.doc, &patch) {
+            self.dirty = true;
+        }
+        self.history.set_selection(Some(*r));
+        self.set_status(format!("resized {}x{}", r.w, r.h));
     }
 
     /// Commit a block move: erase the origin cells, paint them translated.
@@ -2365,7 +3082,11 @@ impl App {
         ) {
             self.dirty = true;
         }
-        let rect = self.doc.widgets[idx].rect;
+        // The widget may have been undone (Ctrl-Z) mid-drag: use `get`,
+        // never `widgets[idx]`, so a stale drag id cleanly no-ops.
+        let Some(rect) = self.doc.widgets.get(idx).map(|w| w.rect) else {
+            return;
+        };
         self.history.set_selection(Some(rect));
         self.selected_widget = Some(idx);
         self.set_status(format!("resized {}x{}", rect.w, rect.h));
@@ -2416,7 +3137,23 @@ impl App {
                 self.drawing = false;
                 self.sel_at_press = None;
             }
-            Tool::Text | Tool::Grab | Tool::Pan => {
+            Tool::Grab => {
+                // Same click-clears rule as Select (entity presses set
+                // sel_at_press, so they keep the selection).
+                if self.sel_at_press.is_some() {
+                    // kept
+                } else if let Some(a) = self.anchor {
+                    if a == self.cursor {
+                        self.history.clear_selection();
+                        self.selected_widget = None;
+                        self.set_status("grab: cleared");
+                    }
+                }
+                self.anchor = None;
+                self.drawing = false;
+                self.sel_at_press = None;
+            }
+            Tool::Text | Tool::Pan => {
                 self.anchor = None;
                 self.drawing = false;
             }
@@ -2529,12 +3266,39 @@ impl App {
         self.text_buffer.push('\n');
     }
 
-    /// Backspace clamps at the session left edge and never eats
-    /// pre-existing drawing (decisions.md Q5).
+    /// Backspace erases one cell left of the cursor and clamps at the
+    /// session origin. Cross-line aware: at column `start.0` on a later row
+    /// (reached via [`App::text_newline`]) it pops the pending `'\n'` and
+    /// rejoins the previous line instead of refusing. Only session-typed
+    /// cells are erased; pre-existing drawing under the cursor is never
+    /// touched beyond the session's own scratch (decisions.md Q5).
     pub fn text_backspace(&mut self) {
         let Some(start) = self.text_start else {
             return;
         };
+        // At the left edge of a continuation line: rejoin the previous
+        // line (pop the '\n' pushed by text_newline). The previous line's
+        // end column is the start column plus the display width of the
+        // buffer's last line.
+        if self.cursor.0 <= start.0 && self.cursor.1 > start.1 {
+            if self.text_buffer.ends_with('\n') {
+                self.text_buffer.pop();
+            } else if self.text_buffer.is_empty() {
+                self.set_status("text: at session start");
+                return;
+            }
+            // Width of the (new) last buffer line, in display columns.
+            let last_line = self
+                .text_buffer
+                .rsplit('\n')
+                .next()
+                .unwrap_or("");
+            let w: usize = last_line.chars().map(|c| c.width().unwrap_or(0)).sum();
+            self.cursor.1 -= 1;
+            self.cursor.0 = start.0 + w as i32;
+            self.clamp_cursor();
+            return;
+        }
         if self.cursor.0 <= start.0 {
             self.set_status("text: at session start");
             return;
@@ -2587,8 +3351,12 @@ impl App {
         }
         if let Some(r) = self.history.selection() {
             let mut patch = Layer::new();
-            for y in r.y..r.y + r.h as i32 {
-                for x in r.x..r.x + r.w as i32 {
+            // Saturating ends: a huge/degenerate selection rect must not
+            // wrap `r.y + r.h` around i32.
+            let x_end = r.x.saturating_add(r.w.min(i32::MAX as u32) as i32);
+            let y_end = r.y.saturating_add(r.h.min(i32::MAX as u32) as i32);
+            for y in r.y..y_end {
+                for x in r.x..x_end {
                     patch.set(x, y, Cell::erased());
                 }
             }
@@ -2837,7 +3605,7 @@ mod tests {
         let mut raw = Layer::new();
         raw.set(0, 0, Cell::new("─", draw::DRAW_FG, None));
         raw.set(1, 0, Cell::erased());
-        let tinted = app.tint(raw);
+        let tinted = app.tint(&raw);
         assert_eq!(
             tinted.get(0, 0),
             Some(Cell::new(
@@ -3512,6 +4280,219 @@ mod tests {
         assert_eq!(app.doc.cell(4, 3), None);
     }
 
+    // --- Grab tool: detected-shape manipulation (entity parity) ---
+
+    fn draw_test_box(app: &mut App) {
+        // Light box (1,1)-(5,3).
+        app.set_tool(Tool::Box);
+        app.start_stroke(1, 1, false);
+        app.update_stroke(5, 3, false);
+        app.end_stroke();
+        assert_eq!(app.doc.cell(1, 1).unwrap().ch, "┌");
+    }
+
+    #[test]
+    fn grab_box_border_selects_entity() {
+        let mut app = App::new(test_doc(), None);
+        draw_test_box(&mut app);
+        app.set_tool(Tool::Grab);
+        // Border click (not just interior) grabs the rect.
+        app.start_stroke(1, 2, false);
+        app.end_stroke();
+        assert_eq!(
+            app.history.selection(),
+            Some(Rect::new(1, 1, 5, 3)),
+            "border selects the box"
+        );
+    }
+
+    #[test]
+    fn grab_box_interior_moves_with_attached_line_reflow() {
+        let mut app = App::new(test_doc(), None);
+        draw_test_box(&mut app);
+        // Attached line from the right-edge middle to (9,2).
+        app.set_tool(Tool::Line);
+        app.start_stroke(5, 2, false);
+        app.update_stroke(9, 2, false);
+        app.end_stroke();
+        assert_eq!(app.doc.cell(9, 2).unwrap().ch, "─");
+        // Grab the interior and drag +2 x.
+        app.set_tool(Tool::Grab);
+        app.start_stroke(3, 2, false);
+        assert_eq!(
+            app.history.selection(),
+            Some(Rect::new(1, 1, 5, 3)),
+            "interior selects the box"
+        );
+        app.update_stroke(5, 2, false);
+        let undo_before = app.history.undo_len();
+        app.end_stroke();
+        assert_eq!(app.history.undo_len(), undo_before + 1, "single entry");
+        assert_eq!(app.doc.cell(3, 1).unwrap().ch, "┌", "box moved");
+        assert_eq!(app.doc.cell(1, 1), None, "old corner erased");
+        assert_eq!(app.doc.cell(9, 2).unwrap().ch, "─", "far end kept");
+        assert_eq!(
+            app.history.selection(),
+            Some(Rect::new(3, 1, 5, 3)),
+            "selection follows"
+        );
+        app.undo();
+        assert_eq!(app.doc.cell(1, 1).unwrap().ch, "┌", "undo restores");
+        assert_eq!(app.doc.cell(3, 1).unwrap().ch, "─", "top edge restored");
+        assert_eq!(app.doc.cell(9, 2).unwrap().ch, "─", "line restored");
+    }
+
+    #[test]
+    fn grab_box_corner_resizes_outline() {
+        let mut app = App::new(test_doc(), None);
+        draw_test_box(&mut app);
+        app.set_tool(Tool::Grab);
+        app.start_stroke(3, 2, false);
+        app.end_stroke();
+        assert_eq!(app.history.selection(), Some(Rect::new(1, 1, 5, 3)));
+        // SE corner handle (5,3) drags to (7,4).
+        app.start_stroke(5, 3, false);
+        app.update_stroke(7, 4, false);
+        let undo_before = app.history.undo_len();
+        app.end_stroke();
+        assert_eq!(app.history.undo_len(), undo_before + 1, "single entry");
+        assert_eq!(app.history.selection(), Some(Rect::new(1, 1, 7, 4)));
+        assert_eq!(app.doc.cell(1, 1).unwrap().ch, "┌");
+        assert_eq!(app.doc.cell(7, 1).unwrap().ch, "┐");
+        assert_eq!(app.doc.cell(7, 4).unwrap().ch, "┘", "rebaked corner");
+        assert_eq!(app.doc.cell(5, 3), None, "old corner erased");
+        app.undo();
+        assert_eq!(app.doc.cell(5, 3).unwrap().ch, "┘", "undo restores");
+        assert_eq!(app.doc.cell(7, 4), None);
+    }
+
+    #[test]
+    fn grab_rrect_detects_rounded_style_and_resizes() {
+        let mut app = App::new(test_doc(), None);
+        app.set_tool(Tool::RoundedRect);
+        app.start_stroke(2, 2, false);
+        app.update_stroke(8, 5, false);
+        app.end_stroke();
+        assert_eq!(app.doc.cell(2, 2).unwrap().ch, "╭");
+        app.set_tool(Tool::Grab);
+        app.start_stroke(2, 3, false);
+        app.end_stroke();
+        assert_eq!(
+            app.history.selection(),
+            Some(Rect::new(2, 2, 7, 4)),
+            "rrect border selects"
+        );
+        // SE handle (8,5) grows to (9,6), keeping rounded corners.
+        app.start_stroke(8, 5, false);
+        app.update_stroke(9, 6, false);
+        app.end_stroke();
+        assert_eq!(app.history.selection(), Some(Rect::new(2, 2, 8, 5)));
+        assert_eq!(app.doc.cell(2, 2).unwrap().ch, "╭");
+        assert_eq!(app.doc.cell(9, 6).unwrap().ch, "╯", "rounded rebake");
+    }
+
+    #[test]
+    fn grab_word_selects_and_moves() {
+        let mut app = App::new(test_doc(), None);
+        app.set_tool(Tool::Text);
+        app.start_stroke(0, 5, false);
+        app.type_char('h');
+        app.type_char('i');
+        app.commit_text();
+        assert_eq!(app.doc.cell(0, 5).unwrap().ch, "h");
+        app.set_tool(Tool::Grab);
+        app.start_stroke(0, 5, false);
+        assert_eq!(
+            app.history.selection(),
+            Some(Rect::new(0, 5, 2, 1)),
+            "word selected"
+        );
+        app.update_stroke(0, 7, false);
+        let undo_before = app.history.undo_len();
+        app.end_stroke();
+        assert_eq!(app.history.undo_len(), undo_before + 1, "single entry");
+        assert_eq!(app.doc.cell(0, 7).unwrap().ch, "h", "word moved");
+        assert_eq!(app.doc.cell(1, 7).unwrap().ch, "i");
+        assert_eq!(app.doc.cell(0, 5), None);
+        app.undo();
+        assert_eq!(app.doc.cell(0, 5).unwrap().ch, "h", "undo restores");
+    }
+
+    #[test]
+    fn grab_line_body_slides_perpendicular() {
+        let mut app = App::new(test_doc(), None);
+        app.set_tool(Tool::Line);
+        app.start_stroke(0, 0, false);
+        app.update_stroke(4, 0, false);
+        app.end_stroke();
+        app.set_tool(Tool::Grab);
+        // Middle of the run: not a tip, not a box, a line body.
+        app.start_stroke(2, 0, false);
+        app.update_stroke(2, 2, false);
+        let undo_before = app.history.undo_len();
+        app.end_stroke();
+        assert_eq!(app.history.undo_len(), undo_before + 1, "single entry");
+        for x in 0..=4 {
+            assert_eq!(app.doc.cell(x, 2).unwrap().ch, "─", "run slid to y=2");
+            assert_eq!(app.doc.cell(x, 0), None, "old run erased");
+        }
+        app.undo();
+        assert_eq!(app.doc.cell(2, 0).unwrap().ch, "─", "undo restores");
+    }
+
+    #[test]
+    fn grab_arrow_tip_reshapes() {
+        let mut app = App::new(test_doc(), None);
+        app.arrow = true;
+        app.set_tool(Tool::Line);
+        app.start_stroke(0, 0, false);
+        app.update_stroke(3, 0, false);
+        app.end_stroke();
+        assert_eq!(app.doc.cell(3, 0).unwrap().ch, "►", "arrow drawn");
+        app.set_tool(Tool::Grab);
+        app.start_stroke(3, 0, false);
+        app.update_stroke(3, 2, false);
+        let undo_before = app.history.undo_len();
+        app.end_stroke();
+        assert_eq!(app.history.undo_len(), undo_before + 1, "single entry");
+        assert_eq!(app.doc.cell(3, 2).unwrap().ch, "►", "head re-pointed");
+        app.undo();
+        assert_eq!(app.doc.cell(3, 0).unwrap().ch, "►", "undo restores");
+    }
+
+    #[test]
+    fn grab_plain_glyph_still_picks_eyedropper() {
+        let mut app = App::new(test_doc(), None);
+        app.ch = "█".to_string();
+        app.set_tool(Tool::Pencil);
+        app.start_stroke(5, 5, false);
+        app.end_stroke();
+        app.ch = "x".to_string();
+        app.set_tool(Tool::Grab);
+        app.start_stroke(5, 5, false);
+        app.end_stroke();
+        assert_eq!(app.tool, Tool::Pencil, "pick switches to pencil");
+        assert_eq!(app.ch, "█", "picked the block");
+    }
+
+    #[test]
+    fn grab_empty_rubber_bands_and_click_clears() {
+        let mut app = App::new(test_doc(), None);
+        app.set_tool(Tool::Grab);
+        app.start_stroke(40, 20, false);
+        app.update_stroke(42, 21, false);
+        app.end_stroke();
+        assert_eq!(
+            app.history.selection(),
+            Some(Rect::new(40, 20, 3, 2)),
+            "rubber selection kept"
+        );
+        // Click elsewhere without dragging clears.
+        app.start_stroke(60, 30, false);
+        app.end_stroke();
+        assert_eq!(app.history.selection(), None);
+    }
+
     #[test]
     fn widget_resize_rebakes_and_moves_track_rect() {
         let mut app = App::new(test_doc(), None);
@@ -3564,5 +4545,232 @@ mod tests {
         app.arm_widget("close");
         app.cancel_stroke();
         assert_eq!(app.pending_widget, None);
+    }
+
+    // --- WS2 regression tests ---
+
+    #[test]
+    fn nerd_glyphs_cached_and_palette_tab_no_silent_wrap() {
+        // OnceLock: repeated calls share one allocation (no reparse).
+        let a = nerd_glyphs() as *const Vec<String>;
+        let b = nerd_glyphs() as *const Vec<String>;
+        assert_eq!(a, b, "nerd_glyphs must be cached");
+        assert!(!nerd_glyphs().is_empty());
+        // palette_chars(5) mirrors the cache.
+        assert_eq!(palette_chars(5), *nerd_glyphs());
+        // Out-of-range tabs fall back to Widgets (default), never wrap to
+        // Letters via `tab % 7` (debug builds assert; see
+        // `palette_chars_out_of_range_debug_asserts`).
+        let widgets = palette_chars(6);
+        assert!(widgets.contains(&"button".to_string()));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "out of range")]
+    fn palette_chars_out_of_range_debug_asserts() {
+        let _ = palette_chars(7);
+    }
+
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn palette_chars_out_of_range_falls_back_to_widgets() {
+        assert_eq!(palette_chars(7), palette_chars(6));
+        assert_ne!(palette_chars(7), palette_chars(0), "no silent wrap");
+    }
+
+    #[test]
+    fn move_cursor_multi_step_and_palette_scroll_count_agrees() {
+        let mut app = App::new(test_doc(), None);
+        // Multi-step moves land exactly (no single-step clamping loss).
+        app.cursor = (0, 0);
+        app.move_cursor(5, 3);
+        assert_eq!(app.cursor, (5, 3));
+        app.move_cursor(-2, -1);
+        assert_eq!(app.cursor, (3, 2));
+        app.move_cursor(0, 10);
+        assert_eq!(app.cursor, (3, 12));
+        // scroll math agrees with the visible vec without cloning it.
+        app.set_palette_tab(0);
+        app.palette_search.clear();
+        assert_eq!(app.palette_visible_count(), app.palette_visible().len());
+        app.palette_search = "a".to_string();
+        assert_eq!(app.palette_visible_count(), app.palette_visible().len());
+        app.set_palette_tab(5);
+        app.palette_search.clear();
+        assert_eq!(app.palette_visible_count(), app.palette_visible().len());
+        app.palette_search = "arrow".to_string();
+        assert_eq!(app.palette_visible_count(), app.palette_visible().len());
+        // Scrolling clamps on the counted length.
+        app.palette_search.clear();
+        app.scroll_palette(9999, 8, 4);
+        app.scroll_palette(-9999, 8, 4);
+        assert_eq!(app.palette_scroll, 0);
+    }
+
+    #[test]
+    fn text_click_commits_pending_session_without_loss() {
+        let mut app = App::new(test_doc(), None);
+        app.set_tool(Tool::Text);
+        app.start_stroke(2, 2, false);
+        app.type_char('h');
+        app.type_char('i');
+        assert!(!app.scratch.is_empty());
+        let undo_before = app.history.undo_len();
+        // A fresh click commits the pending session instead of discarding it.
+        app.start_stroke(10, 10, false);
+        assert!(app.history.undo_len() >= undo_before);
+        assert!(app.doc.cell(2, 2).is_some(), "first session committed");
+        assert_eq!(app.doc.cell(2, 2).unwrap().ch, "h");
+        // New session is armed at the click point.
+        assert_eq!(app.text_start, Some((10, 10)));
+        app.type_char('z');
+        app.commit_text();
+        assert_eq!(app.doc.cell(10, 10).unwrap().ch, "z");
+    }
+
+    #[test]
+    fn text_backspace_crosses_newline() {
+        let mut app = App::new(test_doc(), None);
+        app.set_tool(Tool::Text);
+        app.start_stroke(5, 5, false);
+        app.type_char('h');
+        app.type_char('i');
+        app.text_newline();
+        app.type_char('a');
+        assert_eq!(app.cursor, (6, 6));
+        assert_eq!(app.text_buffer, "hi\na");
+        // Erase 'a', then rejoin the previous line.
+        app.text_backspace();
+        assert_eq!(app.cursor, (5, 6));
+        app.text_backspace();
+        assert_eq!(app.cursor, (7, 5), "rejoins end of previous line");
+        assert_eq!(app.text_buffer, "hi");
+        // Same-line backspace still works after the rejoin.
+        app.text_backspace();
+        assert_eq!(app.cursor, (6, 5));
+        // Multiline commit keeps every row.
+        app.commit_text();
+        assert_eq!(app.doc.cell(5, 5).unwrap().ch, "h");
+        // 'i' was backspaced in-session, so it commits as an erasure.
+        assert_eq!(app.doc.cell(6, 5), None);
+    }
+
+    #[test]
+    fn dialog_lists_oframe_case_insensitively() {
+        let root = tempdir("dlg-ci");
+        std::fs::write(root.join("lower.oframe"), "{}").unwrap();
+        std::fs::write(
+            root.join("upper.OFRAME"),
+            r#"{"version":1,"name":"x","grid":{"w":5,"h":5},"layers":[{"name":"l","visible":true,"cells":[]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("mixed.OfRaMe"), "{}").unwrap();
+        std::fs::write(root.join("notes.txt"), "x").unwrap();
+        let d = FileDialog::new(DialogMode::Open, DialogPurpose::Load, root.clone());
+        let names: Vec<&str> = d.entries.iter().map(|e| e.name.as_str()).collect();
+        assert!(names.contains(&"lower.oframe"));
+        assert!(names.contains(&"upper.OFRAME"), "case-insensitive suffix");
+        assert!(names.contains(&"mixed.OfRaMe"), "case-insensitive suffix");
+        assert!(!names.contains(&"notes.txt"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn expand_path_only_tilde_prefix() {
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(
+            App::expand_path("~/x/y.json"),
+            std::path::PathBuf::from(&home).join("x/y.json")
+        );
+        assert_eq!(App::expand_path("~"), std::path::PathBuf::from(&home));
+        // `~other/...` is NOT expanded against $HOME.
+        assert_eq!(
+            App::expand_path("~other/x"),
+            std::path::PathBuf::from("~other/x")
+        );
+        assert_eq!(
+            App::expand_path("~bob"),
+            std::path::PathBuf::from("~bob")
+        );
+        assert_eq!(
+            App::expand_path("rel/path"),
+            std::path::PathBuf::from("rel/path")
+        );
+    }
+
+    #[test]
+    fn widget_resize_after_undo_is_noop_not_panic() {
+        let mut app = App::new(test_doc(), None);
+        app.set_tool(Tool::Select);
+        app.arm_widget("button");
+        app.start_stamp(0, 0, false);
+        app.end_stroke();
+        assert_eq!(app.doc.widgets.len(), 1);
+        // Undo removes the widget entity while id 0 is still "live" in a
+        // hypothetical in-flight drag: commit must no-op, not index-panic.
+        app.undo();
+        assert!(app.doc.widgets.is_empty());
+        app.commit_widget_resize(0, Rect::new(0, 0, 12, 1));
+        assert!(app.doc.widgets.is_empty());
+        app.commit_widget_resize(99, Rect::new(0, 0, 12, 1));
+    }
+
+    #[test]
+    fn eraser_drag_is_capped_and_saturating() {
+        // Unit shape of the cap.
+        let r = capped_eraser_rect((0, 0), (10_000, 10_000));
+        assert!(r.w <= MAX_ERASE_SPAN && r.h <= MAX_ERASE_SPAN);
+        // Live drag: huge motion previews a bounded layer, never hangs.
+        let mut app = App::new(test_doc(), None);
+        app.set_tool(Tool::Eraser);
+        app.start_stroke(0, 0, false);
+        app.update_stroke(10_000, 10_000, false);
+        assert!((app.scratch.keys().count() as u64) <= MAX_ERASE_SPAN as u64 * MAX_ERASE_SPAN as u64);
+        app.end_stroke();
+        // Extreme coords near i32::MAX: saturating ends, no wrap/panic.
+        let mut app2 = App::new(test_doc(), None);
+        app2.set_tool(Tool::Eraser);
+        app2.start_stroke(i32::MAX - 2, i32::MAX - 2, false);
+        app2.update_stroke(i32::MAX, i32::MAX, false);
+        app2.end_stroke();
+        // delete_at_cursor on a huge selection: saturating, no panic.
+        let mut app3 = App::new(test_doc(), None);
+        app3.history.set_selection(Some(Rect::new(
+            i32::MAX - 5,
+            i32::MAX - 5,
+            u32::MAX,
+            u32::MAX,
+        )));
+        app3.delete_at_cursor();
+    }
+
+    #[test]
+    fn unknown_palette_tab_warns_and_preserves_string() {
+        // Unknown id displays Outlines but the stored string is untouched.
+        assert_eq!(palette_tab_index("bogus-tab"), 3);
+        assert_eq!(palette_tab_index("OUTLINES"), 3);
+        assert_eq!(palette_tab_index("Nerds"), 5);
+        let mut doc = test_doc();
+        doc.palette_tab = "future-tab".to_string();
+        let app = App::new(doc, None);
+        assert_eq!(app.palette_tab, 3, "display falls back to Outlines");
+        assert_eq!(app.doc.palette_tab, "future-tab", "stored id preserved");
+    }
+
+    #[test]
+    fn handle_all_collapsed_counts_documented() {
+        // 1-wide column: NW top, E middle, SE bottom (3 entries).
+        let col = Handle::all(&Rect::new(0, 0, 1, 5));
+        assert_eq!(col.len(), 3);
+        // 1-tall row: NW left, N middle, NE right (3 entries).
+        let row = Handle::all(&Rect::new(0, 0, 5, 1));
+        assert_eq!(row.len(), 3);
+        // 1×1: single NW entry.
+        let one = Handle::all(&Rect::new(4, 4, 1, 1));
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].0, Handle::NW);
+        // Full rect unaffected.
+        assert_eq!(Handle::all(&Rect::new(2, 3, 5, 4)).len(), 8);
     }
 }

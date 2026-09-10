@@ -27,7 +27,13 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use crate::model::{Cell, PaintColor};
+use crate::model::{Cell, PaintColor, width_of};
+
+/// Maximum bake dimension (cells). `bake` clamps `w`/`h` here so a hostile
+/// or runaway resize (or a malicious `default_w/h` in the catalog) can never
+/// allocate a `256×256`-plus cell vec; every per-kind loop below is bounded
+/// by this clamp at the single `bake` entry point.
+pub const MAX_BAKE_DIM: u32 = 256;
 
 /// One catalog entry: identity + defaults + style templates.
 #[derive(Clone, Debug)]
@@ -132,6 +138,10 @@ fn parse_catalog(src: &str) -> Vec<WidgetSpec> {
         }
         if val.starts_with('[') {
             // String list: collect quoted items (single-line in practice).
+            // Naive `split('"')` reader: backslash-escaped quotes inside an
+            // item (e.g. `"a\"b"`) split the item — the catalog format has
+            // no escapes, so such input degrades to extra items rather than
+            // failing (see the escaped-quote test below).
             let items: Vec<String> = val
                 .split('"')
                 .skip(1)
@@ -162,6 +172,9 @@ fn get_list(map: &HashMap<String, String>, key: &str) -> Vec<String> {
 fn get_u32(map: &HashMap<String, String>, key: &str, fallback: u32) -> u32 {
     map.get(key)
         .and_then(|s| s.parse::<u32>().ok())
+        // Clamp hostile catalog values (e.g. default_w = 999999999) so
+        // callers sizing from spec defaults stay within bake bounds.
+        .map(|n| n.min(MAX_BAKE_DIM))
         .filter(|n| *n > 0)
         .unwrap_or(fallback)
 }
@@ -199,6 +212,10 @@ fn is_rule(ch: char) -> bool {
 /// when empty and the template needs one) in style `style`. Returns
 /// relative `(x, y, ch)` cells, or `None` for unknown kinds. Colors come
 /// from the caller (`fg`, `bg`).
+///
+/// `w`/`h` are clamped to `1..=MAX_BAKE_DIM` (256), so `bake_divider`'s
+/// `w×h` fill and `bake_generic`'s line-repeat loop are always bounded
+/// (≤ 64K cells) no matter what the caller passes.
 pub fn bake(
     kind: &str,
     w: u32,
@@ -209,8 +226,8 @@ pub fn bake(
     bg: Option<PaintColor>,
 ) -> Option<Vec<((i32, i32), Cell)>> {
     let spec = spec(kind)?;
-    let w = w.max(1) as usize;
-    let h = h.max(1) as usize;
+    let w = w.clamp(1, MAX_BAKE_DIM) as usize;
+    let h = h.clamp(1, MAX_BAKE_DIM) as usize;
     let label = if label.is_empty() {
         spec.label.as_str()
     } else {
@@ -241,17 +258,39 @@ fn with_label(template: &str, label: &str) -> String {
     template.replace("{label}", label)
 }
 
-/// Fit one template line to `w`: extend the LAST horizontal-rule run when
-/// the line is short, else pad with spaces; truncate when long.
+/// Fit one template line to display width `w`: extend the LAST
+/// horizontal-rule run when the line is short, else pad with spaces;
+/// truncate when long.
+///
+/// All measuring uses terminal display width (`unicode-width`), not
+/// `chars().count()`, so CJK (width 2) lines wrap/pad correctly. Truncation
+/// never splits a wide char — a char that would overflow is dropped whole.
+/// Rule-run extension and space padding are width-1, so `need` extra cells
+/// is exactly `need` chars.
 fn fit_line(line: &str, w: usize) -> String {
-    let mut chars: Vec<char> = line.chars().collect();
-    if chars.len() > w {
-        chars.truncate(w);
-        return chars.into_iter().collect();
+    /// Display width of one char without allocating.
+    fn char_width(ch: char) -> usize {
+        let mut buf = [0u8; 4];
+        width_of(ch.encode_utf8(&mut buf))
     }
-    if chars.len() == w {
+    let dw = width_of(line);
+    if dw > w {
+        let mut out = String::new();
+        let mut acc = 0;
+        for ch in line.chars() {
+            let cw = char_width(ch);
+            if acc + cw > w {
+                break;
+            }
+            out.push(ch);
+            acc += cw;
+        }
+        return out;
+    }
+    if dw == w {
         return line.to_string();
     }
+    let chars: Vec<char> = line.chars().collect();
     // Find the last rule run and extend it.
     let mut run_start: Option<usize> = None;
     let mut run_end = 0;
@@ -269,7 +308,7 @@ fn fit_line(line: &str, w: usize) -> String {
         }
     }
     if let Some(s) = run_start {
-        let need = w - chars.len();
+        let need = w - dw;
         let fill = chars[s];
         let mut out = Vec::with_capacity(w);
         out.extend_from_slice(&chars[..run_end]);
@@ -278,15 +317,29 @@ fn fit_line(line: &str, w: usize) -> String {
         out.into_iter().collect()
     } else {
         let mut s = line.to_string();
-        while s.chars().count() < w {
+        while width_of(&s) < w {
             s.push(' ');
         }
         s
     }
 }
 
+/// Emit one fitted row as `(x, y, ch)` cells, advancing `x` by display
+/// width so wide (CJK) chars don't overlap their neighbour's guard cell.
+fn push_row(out: &mut Vec<(usize, usize, String)>, line: &str, y: usize) {
+    let mut x = 0;
+    for ch in line.chars() {
+        if ch != ' ' {
+            out.push((x, y, ch.to_string()));
+        }
+        let mut buf = [0u8; 4];
+        x += width_of(ch.encode_utf8(&mut buf));
+    }
+}
+
 /// Generic bake: substitute the label, fit every line to `w`, repeat the
-/// last line while short, truncate while tall.
+/// last line while short, truncate while tall. Line count is bounded by the
+/// `bake` entry clamp (`h ≤ MAX_BAKE_DIM`).
 fn bake_generic(
     spec: &WidgetSpec,
     style: &str,
@@ -305,13 +358,46 @@ fn bake_generic(
     lines.truncate(h);
     let mut out = Vec::new();
     for (y, line) in lines.iter().enumerate() {
-        for (x, ch) in line.chars().enumerate() {
-            if ch != ' ' {
-                out.push((x, y, ch.to_string()));
-            }
-        }
+        push_row(&mut out, line, y);
     }
     out
+}
+
+/// Build the panel title row (`╭─ {label} ──[X]─╮`) as exactly `w` chars:
+/// leading `tl`, label core, `[X]` closer, `horiz` fill, trailing `tr`.
+/// Long labels trim their fill (never the corners); short labels pad with
+/// double-`horiz` steps. Always returns exactly `w` chars for `w >= 2`.
+fn panel_title_row(tl: char, tr: char, horiz: char, w: usize, label: &str) -> Vec<char> {
+    debug_assert!(w >= 2);
+    let title_core = format!("{tl}─ {label} ");
+    let close = "[X]";
+    let mut top: Vec<char> = title_core.chars().collect();
+    // Fill with horiz until the close box + corner fit.
+    while top.len() + close.chars().count() + 2 < w {
+        top.push(horiz);
+        top.push(horiz);
+    }
+    // Trim the fill if the label overflows.
+    while top.len() + close.chars().count() + 1 > w && top.len() > 2 {
+        top.pop();
+    }
+    top.extend(close.chars());
+    while top.len() < w.saturating_sub(1) {
+        top.push(horiz);
+    }
+    top.push(tr);
+    // Enforce exact width while keeping BOTH corners: drop middle chars
+    // (close-box tail, fill, label tail — in that order), never the ends.
+    while top.len() > w {
+        let idx = top.len() - 2;
+        if idx == 0 {
+            break;
+        }
+        top.remove(idx);
+    }
+    top.truncate(w);
+    debug_assert_eq!(top.len(), w);
+    top
 }
 
 /// Panel: rebuilt border box (`╭─ {label} ──[X]─╮` / style set) with
@@ -337,27 +423,8 @@ fn bake_panel(
         }
         return out;
     }
-    // Title row: `╭─ {label} ──[X]─╮` fitted to w.
-    let title_core = format!("{tl}─ {label} ");
-    let close = "[X]";
-    let mut top: Vec<char> = title_core.chars().collect();
-    // Fill with horiz until the close box + corner fit.
-    while top.len() + close.chars().count() + 2 < w {
-        top.push(horiz);
-        top.push(horiz);
-    }
-    // Trim the fill if the label overflows.
-    while top.len() + close.chars().count() + 1 > w && top.len() > 2 {
-        top.pop();
-    }
-    top.extend(close.chars());
-    while top.len() < w.saturating_sub(1) {
-        top.push(horiz);
-    }
-    top.push(tr);
-    while top.len() > w {
-        top.pop();
-    }
+    // Title row via the shared helper (exactly w chars, corners intact).
+    let top = panel_title_row(tl, tr, horiz, w, label);
     for (x, ch) in top.into_iter().enumerate() {
         out.push((x, 0, ch.to_string()));
     }
@@ -415,7 +482,9 @@ fn bake_scrollbar(
         if glyphs.is_empty() {
             glyphs = vec!['▲', '█', '░', '▼'];
         }
-        let (top, bottom) = (glyphs[0], *glyphs.last().unwrap_or(&'▼'));
+        // Never index: empty glyphs fall back to the default arrowheads.
+        let top = glyphs.first().copied().unwrap_or('▲');
+        let bottom = glyphs.last().copied().unwrap_or('▼');
         let mid: Vec<char> = if glyphs.len() > 2 {
             glyphs[1..glyphs.len() - 1].to_vec()
         } else {
@@ -431,14 +500,18 @@ fn bake_scrollbar(
             col.push(bottom);
         }
         col.truncate(h);
+        // Honor w: center the 1-wide track in wider bakes (was: always x=0,
+        // ignoring w entirely).
+        let x = if w > 1 { w / 2 } else { 0 };
         col.into_iter()
             .enumerate()
-            .map(|(y, ch)| (0, y, ch.to_string()))
+            .map(|(y, ch)| (x, y, ch.to_string()))
             .collect()
     }
 }
 
 /// Divider: the template's first rule char repeated across `w` (× `h`).
+/// Loop is bounded by the `bake` entry clamp (`w,h ≤ MAX_BAKE_DIM`).
 fn bake_divider(
     spec: &WidgetSpec,
     style: &str,
@@ -488,18 +561,10 @@ fn bake_progress(
     row.push_str(&label_part);
     let row = fit_line(&row, w);
     let mut out = Vec::new();
-    for (x, ch) in row.chars().enumerate() {
-        if ch != ' ' {
-            out.push((x, 0, ch.to_string()));
-        }
-    }
+    push_row(&mut out, &row, 0);
     // Taller than one row: repeat the bar row (progress is 1-D).
     for y in 1..h {
-        for (x, ch) in row.chars().enumerate() {
-            if ch != ' ' {
-                out.push((x, y, ch.to_string()));
-            }
-        }
+        push_row(&mut out, &row, y);
     }
     out
 }
@@ -594,6 +659,140 @@ mod tests {
         let cells = bake("divider", 20, 1, "", "light", fg, None).unwrap();
         assert_eq!(cells.len(), 20);
         assert!(cells.iter().all(|(_, c)| c.ch == "─"));
+    }
+
+    #[test]
+    fn parse_catalog_escaped_quote_never_panics() {
+        // The subset list reader is a naive split('"'): a backslash-escaped
+        // quote inside an item degrades to extra items instead of failing.
+        let src = "[[widget]]\nkind = \"x\"\nlabel = \"L\"\ndefault_w = \"8\"\ndefault_h = \"1\"\nstyles = [\"a\\\"b\", \"c\"]\ntemplate_light = \"\"\"hi\"\"\"\n";
+        let specs = parse_catalog(src);
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].kind, "x");
+        assert!(
+            !specs[0].styles.iter().any(|s| s == "a\"b"),
+            "escaped quotes split naively: {:?}",
+            specs[0].styles
+        );
+        // Fuzz: hostile fragments must never panic, with or without widgets.
+        for frag in [
+            "[[widget]]\nstyles = [\"unterminated\n",
+            "[[widget]]\nkey = \"\"\"never closed\nline2\n",
+            "[[widget]]\ntemplate_a = \"\"\"x\"\"\"extra\"\"\"\nkind=\"k\"\n",
+            "not a widget at all \"\"\" [\n",
+            "",
+            "[[widget]]\n[[widget]]\nkind=\"k\"\n",
+            "[[widget]]\nstyles = []\nkind = \"k\"\ntemplate_s = \"t\"\n",
+        ] {
+            let _ = parse_catalog(frag);
+        }
+    }
+
+    #[test]
+    fn fit_line_uses_display_width() {
+        // 漢 is width 2: padding and truncation measure cells, not chars.
+        assert_eq!(fit_line("漢", 4), "漢  ");
+        assert_eq!(width_of(&fit_line("漢", 4)), 4);
+        assert_eq!(fit_line("漢漢漢", 4), "漢漢");
+        // Truncation never splits a wide char: a漢b is 1+2+1 wide; width 3
+        // keeps a漢 and drops b whole.
+        assert_eq!(fit_line("a漢b", 3), "a漢");
+        // Rule extension still counts display width.
+        assert_eq!(fit_line("[ OK ]", 8), "[ OK ]  ");
+        assert_eq!(fit_line("─", 3), "───");
+    }
+
+    #[test]
+    fn bake_scrollbar_vertical_honors_w() {
+        let fg = PaintColor::Ansi(7);
+        // Narrow: single column at x=0.
+        let cells = bake("scrollbar", 1, 8, "", "vertical", fg.clone(), None).unwrap();
+        assert_eq!(cells.len(), 8);
+        assert!(cells.iter().all(|((x, _), _)| *x == 0));
+        assert_eq!(cells[0].1.ch, "▲");
+        assert_eq!(cells[7].1.ch, "▼");
+        // Wide: track centered at w/2 with every row present.
+        let cells = bake("scrollbar", 3, 8, "", "vertical", fg.clone(), None).unwrap();
+        assert_eq!(cells.len(), 8);
+        assert!(
+            cells.iter().all(|((x, _), _)| *x == 1),
+            "centered: {:?}",
+            cells.iter().map(|((x, _), _)| x).collect::<Vec<_>>()
+        );
+        for y in 0..8 {
+            assert!(cells.iter().any(|((_, cy), _)| *cy == y), "row {y}");
+        }
+        assert_eq!(cells[0].1.ch, "▲");
+        assert_eq!(cells[7].1.ch, "▼");
+        // Even width centers at w/2 as well.
+        let cells = bake("scrollbar", 4, 6, "", "vertical", fg, None).unwrap();
+        assert_eq!(cells.len(), 6);
+        assert!(cells.iter().all(|((x, _), _)| *x == 2));
+    }
+
+    #[test]
+    fn get_u32_clamps_hostile_values() {
+        let mut map = HashMap::new();
+        map.insert("default_w".to_string(), "999999999".to_string());
+        assert_eq!(get_u32(&map, "default_w", 8), MAX_BAKE_DIM);
+        map.insert("zero".to_string(), "0".to_string());
+        assert_eq!(get_u32(&map, "zero", 8), 8, "zero falls back");
+        assert_eq!(get_u32(&map, "missing", 8), 8);
+        map.insert("bad".to_string(), "abc".to_string());
+        assert_eq!(get_u32(&map, "bad", 8), 8);
+    }
+
+    #[test]
+    fn bake_clamps_huge_dims() {
+        let fg = PaintColor::Ansi(7);
+        // u32::MAX dims clamp to 256×256: bounded, terminating, in range.
+        let cells = bake("divider", u32::MAX, u32::MAX, "", "light", fg.clone(), None).unwrap();
+        assert_eq!(cells.len(), 256 * 256);
+        let cells = bake("panel", 10000, 10000, "T", "light", fg.clone(), None).unwrap();
+        assert!(cells.len() <= 256 * 256);
+        assert!(
+            cells
+                .iter()
+                .all(|((x, y), _)| (0..256).contains(x) && (0..256).contains(y))
+        );
+        let cells = bake("button", 0, 0, "OK", "light", fg, None).unwrap();
+        assert!(!cells.is_empty(), "zero dims clamp to 1, not empty");
+    }
+
+    #[test]
+    fn panel_title_row_property() {
+        // Title helper: exactly w chars with both corners intact for every
+        // width 2..40, every style, short and overflowing labels.
+        let styles: &[(&str, char, char, char)] = &[
+            ("double", '╔', '╗', '═'),
+            ("ascii", '+', '+', '-'),
+            ("light", '┌', '┐', '─'),
+            ("rounded", '╭', '╮', '─'),
+        ];
+        for (style, tl, tr, horiz) in styles {
+            for w in 2..40usize {
+                for label in ["", "T", "Title", "a very long label that overflows"] {
+                    let row = panel_title_row(*tl, *tr, *horiz, w, label);
+                    assert_eq!(row.len(), w, "width {style} w={w} {label:?}");
+                    assert_eq!(row[0], *tl, "TL {style} w={w} {label:?}");
+                    assert_eq!(row[w - 1], *tr, "TR {style} w={w} {label:?}");
+                }
+            }
+        }
+        // Full bake keeps 4 corners across the range too.
+        let fg = PaintColor::Ansi(7);
+        for w in [2u32, 3, 4, 10, 39] {
+            let cells = bake("panel", w, 3, "Title", "rounded", fg.clone(), None).unwrap();
+            assert!(
+                cells.iter().all(|((x, _), _)| (*x as u32) < w),
+                "w={w}"
+            );
+            let corners = cells
+                .iter()
+                .filter(|(_, c)| matches!(c.ch.as_str(), "╭" | "╮" | "╰" | "╯"))
+                .count();
+            assert_eq!(corners, 4, "4 corners w={w}");
+        }
     }
 
     #[test]

@@ -1,7 +1,15 @@
 [package]
 name = "omaframe"
 version = "0.1.0"
+# Decided: stay on edition 2021 (see docs/decisions.md "Edition 2021 vs 2024").
+# Edition 2024 buys this crate nothing and would churn every src/*.rs file
+# owned by other workstreams (WS2-WS7).
 edition = "2021"
+# MSRV driven by ratatui 0.30 (rust-version 1.88). Keep in sync on upgrades.
+rust-version = "1.88"
+description = "Native terminal TUI for sketching TUI wireframes with real terminal characters and ANSI-16 colors"
+license = "MIT"
+repository = "https://github.com/washburnello/omaframe"
 autobins = false
 
 [[bin]]
@@ -18,3 +26,12 @@ crossterm = "0.29"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-width = "0.2"
+
+[lints.clippy]
+# CI enforces `-D warnings`; keep the tree warning-free locally too.
+all = "warn"
+
+[profile.release]
+# Single static binary for AUR / omarchy-install distribution (plan.md §8).
+lto = true
+strip = true

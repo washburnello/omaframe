@@ -1,83 +1,129 @@
-# ASCIIFlow
+# omaframe
 
-ASCII diagram drawing web app (asciiflow.com). Client-side only, also runs as Electron desktop app.
+Native terminal TUI app for sketching TUI wireframes — with real terminal
+characters, real ANSI colors, and real terminal constraints (fixed cell grid,
+monospace, Nerd Font glyphs). Omarchy-first. Mouse-friendly. No vim bindings.
+
+> Fork of [lewish/asciiflow](https://github.com/lewish/asciiflow),
+> reimagined from a web app as a native terminal wireframing tool.
+> See [`plan.md`](./plan.md) for the full vision, architecture, and phased
+> build plan. `plan.md` is the source of truth for scope and phases.
 
 ## Stack
 
-- **Language:** TypeScript 5.8
-- **UI:** React 16.14.0 + Material-UI 4.12.4
-- **Routing:** React Router DOM 5.3.4
-- **Build:** Bazel 8 (via Bazelisk) + esbuild (via aspect_rules_esbuild)
-- **Tests:** Mocha + Chai + Sinon (unit), Playwright (e2e)
-- **Desktop:** Electron 29.0.1
+- **Language:** Rust (edition 2021, MSRV 1.88 — see `Cargo.toml`)
+- **TUI:** Ratatui 0.30 + crossterm 0.29 (mouse drag/scroll, keys, resize;
+  no vim bindings, command palette on `Ctrl-K`)
+- **Files:** `.oframe` JSON wireframes (schema:
+  `skills/omaframe/schema.json`); text export via `omaframe-export`
+- **Legacy web only:** TypeScript + Bazel 8 (via Bazelisk) + Electron —
+  see "Legacy `client/`" below
 
-## Build & Dev
+## Build & Dev (primary: Cargo)
 
 ```bash
-bazel build client:bundle      # Production build (esbuild)
-bazel build client:site         # Full site with static assets
-bazel test //common:all         # Common tests only
-bazel test //client:all         # Client tests only
-bazel test //e2e:all            # Playwright e2e tests
+cargo test                          # Rust unit + snapshot tests (lib + bins)
+cargo clippy --all-targets -- -D warnings   # must stay clean
+cargo build                         # debug build
+cargo run --bin omaframe            # TUI (needs a TTY)
+cargo run --bin omaframe-export -- --open testdata/demo.oframe --export txt
 ```
 
-Requires Node 22.x (managed by Bazel toolchain) and Bazel 8.x (via Bazelisk).
+Bazel targets below are **legacy web only** (`bazel test //client:all` etc.).
 
 ## Project Structure
 
 ```
-client/                # Main frontend app
-  store/               # State management (Zustand)
-    index.ts           # Store singleton, ToolMode enum, tool instances
-    canvas.ts          # Per-drawing state (layers, undo/redo, zoom)
-    drawing_stringifier.ts  # Compress/share drawings via URL
-  draw/                # Drawing tool implementations (IDrawFunction interface)
-    box.ts, line.ts, text.ts, select.ts, freeform.ts, erase.ts, move.ts
-  components/          # Reusable React components
-  app.tsx              # React entry point with router
-  controller.ts        # Input event handling (desktop + touch)
-  view.tsx             # Canvas rendering (HTML5 canvas)
-  layer.ts             # Sparse grid data model (Vector → char)
-  vector.ts            # 2D vector math
-  constants.ts         # Character sets, grid dimensions, input config
-  drawer.tsx           # Sidebar UI (tools, file management, export)
-  export.tsx           # Export (SVG, HTML, PNG, Markdown, JSON)
-common/                # Shared utilities
-  stringifiers.ts      # Serialization interfaces
-testing/               # Test infrastructure
-  test_setup.ts        # localStorage/window shim for Node.js tests
-bazel/                 # Bazel build infrastructure
-  playwright.bzl       # playwright_test() rule for e2e tests
-  playwright-runner.mjs # Playwright test runner with static server
-  resolve-extensions-loader.mjs # ESM loader for .ts extension resolution
-e2e/                   # Playwright e2e tests
-  app.spec.js          # Application e2e tests
-  playwright.config.mjs # Playwright configuration
-electron/              # Electron desktop wrapper
-site/                  # Static site assets
+src/                   # Rust TUI (primary code)
+  main.rs              # `omaframe` binary: TUI event loop + Ratatui rendering
+  bin/omaframe.rs      # `omaframe-export` binary: headless --export/--import CLI
+  lib.rs               # library root (re-exports modules for tests)
+  model.rs             # document model: grid + sparse layers + undo + export
+  app.rs               # app state, tools, gestures, file dialogs
+  ui.rs                # layout + rendering (toolbar, canvas, palette, dialogs)
+  draw.rs              # rasterization: boxes, lines, ellipses, snap/junction
+  widgets.rs           # parametric widget stamps (bake to cells)
+  chars.rs             # palette character sets
+  theme.rs             # Omarchy colors.toml theme provider
+  clipboard.rs         # wl-copy + OSC52 clipboard
+testdata/              # `*.oframe` fixtures + `expected/*.txt` golden snapshots
+assets/                # glyphs.txt (palette data), nerd.txt, widgets.toml
+skills/omaframe/       # agent skill: SKILL.md + schema.json for .oframe files
+docs/                  # model-api.md, tools-spec.md, palette-spec.md, decisions.md
+client/                # LEGACY asciiflow web app (Bazel; untouched by rewrite)
 ```
+
+`.oframe` files live anywhere on disk (explicit Save/Save As, no autosave);
+`testdata/` holds the fixtures. New files default to an 80×24 grid with
+`Background`/`Frames`/`Text` layers; `testdata/demo.oframe` is an older
+two-layer (`wireframe`/`labels`) fixture kept for the golden export test.
 
 ## Architecture
 
-- **State:** Zustand store (`client/store/index.ts`). `Store` is a singleton. React components subscribe via Zustand's `useStore()` hook with selectors.
-- **Drawing:** Command pattern — Controller dispatches input to the active `IDrawFunction` tool. Tools write to a scratch `Layer`, which is applied on commit.
-- **Layers:** Sparse grid (`Map<string, string>` keyed by Vector). `LayerView` composes multiple layers for rendering.
-- **Persistence:** Direct `localStorage.getItem`/`setItem` with `IStringifier` serialization (in store/index.ts and store/canvas.ts).
-- **Sharing:** Drawing → JSON → pako deflate → base64 → URL param at `/share/:encoded`.
-- **Routes:** `/` (new), `/local/:id` (saved), `/share/:encoded` (shared read-only).
+- **State:** `App` (`src/app.rs`) owns the `Document`, scratch layer,
+  selection, undo `History`, and dialogs. Tools rebuild a scratch preview
+  on every `move()` and commit at most one undo entry per gesture.
+- **Model:** sparse layers (`HashMap<(x,y), Cell>`, top-wins compose),
+  diff-stack undo (cap 50), `Cell{ch,fg,bg}` with ANSI slots / theme
+  variables / frozen RGB. Details: `docs/model-api.md`; known spec deltas
+  are listed in the `DIVERGENCES` header of `src/model.rs`.
+- **Rendering:** Ratatui `Buffer`, one cell per grid position; canvas cells
+  resolve wireframe colors, chrome follows the live Omarchy theme.
+- **Persistence:** explicit-save `.oframe` JSON only (no autosave, no
+  localStorage, no share URLs).
+- **Agents:** `skills/omaframe/SKILL.md` reads/writes the same schema —
+  no parallel format.
 
 ## Conventions
 
-- TypeScript with strict type checking
-- React functional components with hooks
-- Bazel BUILD files per directory
-- Unit tests use `.spec.ts` suffix alongside source files
-- E2e tests use `.spec.js` in `e2e/` directory
-- Path alias: `#asciiflow/*` maps to repo root
-- CSS modules for component styling
-- Drawing tools implement `IDrawFunction` with: `start()`, `move()`, `end()`, `handleKey()`, `getCursor()`
+- Rust with clippy-clean code (`cargo clippy --all-targets -- -D warnings`)
+- Every fix gets a unit/regression test where feasible
+- Snapshot tests: `testdata/*.oframe → expected/*.txt` golden files
+- File-disjoint workstreams (see `todo.md`): don't edit another WS's files
+- Workflow per workstream: **Assess > Fix > Test > Repeat**
 
-## Issue Priority List
+## Docs map
+
+- `plan.md` — vision, architecture, UX, phased build (source of truth)
+- `todo.md` — per-workstream fix checklists + ownership
+- `docs/model-api.md` — model API proposal + conformance notes vs `model.rs`
+- `docs/tools-spec.md` — all 9 tools (ported behavior + NEW algorithms)
+- `docs/palette-spec.md` — palette tabs/pots/test-page spec
+- `docs/decisions.md` — manager decisions resolving spec open questions
+- `skills/omaframe/SKILL.md` — agent guide to reading/patching `.oframe`
+
+## Legacy `client/` (web app — untouched, Bazel only)
+
+`client/` is the original asciiflow React/TypeScript app, kept for reference.
+The Rust rewrite does not use it, and TUI work must not modify it.
+
+```bash
+bazel build client:bundle      # Legacy production build (esbuild)
+bazel build client:site         # Legacy full site with static assets
+bazel test //common:all         # Legacy common tests only
+bazel test //client:all         # Legacy client tests only
+bazel test //e2e:all            # Legacy Playwright e2e tests
+```
+
+Requires Node 22.x (managed by Bazel toolchain) and Bazel 8.x (via Bazelisk).
+
+### Legacy layout (reference only)
+
+```
+client/                # Legacy frontend app (Zustand, React, HTML5 canvas)
+common/                # Legacy shared utilities
+testing/               # Legacy test infrastructure (localStorage/window shim)
+bazel/                 # Bazel build infrastructure
+e2e/                   # Legacy Playwright e2e tests
+electron/              # Legacy Electron desktop wrapper
+site/                  # Legacy static site assets
+```
+
+## Issue Priority List (WEB-ONLY archive)
+
+The table below is the **legacy web app's** triage (asciiflow.com, July 2026).
+It tracks TypeScript/`client/` issues and does **not** apply to the Rust TUI.
+TUI work is tracked in `todo.md` + `plan.md` instead.
 
 Re-triaged July 13, 2026 after the v1.1.0 production release and the merge of PR #368. See GitHub issues for full details.
 

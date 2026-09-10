@@ -327,24 +327,48 @@ TS source: `client/draw/erase.ts:10-33`.
   (space/null transparent). Erasing on the top layer over a lower-layer char
   reveals the lower char — demo this in the new-file template (plan §4.5).
 
-## 8. Grab (eyedropper) **[NEW]**
+## 8. Grab (entity manipulator + eyedropper) **[NEW]**
 
-Playscii convention (plan §2.2, §3.4). No TS source.
+Playscii name, asciiflow entity brain. No TS source for the tool itself;
+detection/geometry is a faithful port of `entity.ts` + `move.ts` in
+`src/entity.rs` (Rust port notes in §9.8).
 
-- Click: read `compose(pos)` (topmost visible non-transparent cell):
-  - Hit (ch + fg + bg): set pencil `activeCh = ch`, fg pot = fg, bg pot = bg.
-  - Miss (transparent all the way down): change nothing (status bar shows
-    `empty` flash; no error, no undo entry).
-- No drag, no scratch, no undo entry, no selection change. `G` or
-  middle-click also grabs regardless of active tool (plan §3.4); `Esc`/tool
-  switch is a no-op.
-- Wide-char continuation cell: resolve to the anchor cell first.
+Press dispatch (stateless — re-detected per press, so undo/redo can never
+strand an entity):
+
+1. Handle on the live selection → corner on a widget: widget resize;
+   corner/edge on a detected box with a known outline style: box resize
+   (re-baked on commit, §9.8); other handles: rubber-adjust from the
+   opposite corner.
+2. Inside the live selection → pending move (box → reflow move, else
+   plain block move; confirmed once the cursor leaves the press cell).
+3. Line tip, arrows included (`entity::detect_line_tip`, anchor traced to
+   the first bend) → tip reshape (§9.3, shared `SelectDrag::Tip` path).
+4. Word of 2+ glyphs → select run, drag to move (§9.4).
+5. Drawn box, border or empty interior (`entity::find_box`: light, heavy,
+   double, rounded, ascii) → select entity; drag moves it with
+   attached-line reflow (§9.5).
+6. Free line body (`─`/`│` run) → perpendicular slide (§9.6 port).
+7. Widget body → select entity (mirrors Select).
+8. Other plain content (single glyphs, blocks, symbols, Nerd icons):
+   eyedropper pick into the pencil (ch+fg+bg, verbatim) — the old Grab
+   behaviour, kept as the fallback. This is why words start at length 2:
+   Grab picks up single chars and moves runs.
+9. Empty → rubber-band select (kept, commits nothing; click elsewhere
+   without dragging clears).
+
+Right-click (`main.rs`) still calls `grab_at` directly under any tool, so
+the eyedropper is always one click away. `G` selects the Grab tool;
+middle-click behaviour is unchanged (plan §3.4).
 
 ## 9. Select / Move (entity-aware)
 
 TS sources: `client/draw/select.ts` (priority dispatch, drags),
 `client/draw/entity.ts` (detection + reflow math),
 `client/draw/move.ts` (legacy line-slide sub-tool).
+Rust port: `src/entity.rs` (pure detection/geometry, all five outline
+styles) consumed by the Grab tool (§8); Select keeps its Phase-3
+behaviour (widgets + light-only tips + block moves) untouched.
 
 ### 9.1 Dispatch — `start(pos, mods)` priority (normative order)
 
@@ -453,10 +477,12 @@ tip→`crosshair`, word→`move`, box-drawing→DrawMove cursor (`─`→`ns-res
   Non-box drags translate `selectedCells` and re-set the bbox
   (`keepScratch=true` — scratch already shows the result; do not clear it).
 
-### 9.6 Legacy line-slide (`DrawMove`, `client/draw/move.ts`)
+### 9.6 Line slide (`DrawMove`, `client/draw/move.ts`)
 
-Reached only via §9.1 rule 5, and only **starts** on `─`/`│` (other
-box-drawing → `trace` stays null → `move` no-ops, `move.ts:13-24`).
+Reached in legacy only via §9.1 rule 5, and only **starts** on `─`/`│`
+(other box-drawing → `trace` stays null → `move` no-ops, `move.ts:13-24`).
+Rust port (`entity::trace_line_run` / `line_drag_delta` / `move_line_patch`)
+is reached from Grab on any free-line body:
 
 - `traceLine`: walk the axis while mutual `connects` hold (both sides agree);
   collect `positions`. Perpendicular `connects` (+ arrow-behind-line case)
@@ -466,8 +492,36 @@ box-drawing → `trace` stays null → `move` no-ops, `move.ts:13-24`).
   past what it's attached to); slide the whole run **perpendicular** by
   `moveUnits`; clear attachments on the push side, extend them on the trail
   side (`move.ts:32-106`). Arrows in the trail path are a known TODO
-  (`move.ts:95`) — port the TODO, don't fix it.
-- `end()` → `commitScratch()`.
+  (`move.ts:95`) — ported as-is (extension cells are plain `─`/`│`).
+- Port difference: the Rust commit runs `snap_patch` over the slide patch
+  (legacy `DrawMove` never snaps), so the run re-junctions at its new home
+  and the old neighbours unsnap. `end()` → one undo entry; unmoved → 0.
+
+### 9.8 Rust port notes (Grab/entity parity)
+
+- Extended box set: detection perimeters accept light + heavy + double +
+  rounded + ascii (`entity::is_border_glyph`); junctions on a light
+  perimeter still verify (attached lines don't break detection).
+  `§9.2`'s forced decision is implemented: words stop at all of them.
+- Box border click selects the entity (legacy edge-drags via `DrawMove`;
+  edge resize is covered by selection handles instead).
+- Words are runs of 2+ glyphs on Grab; lone glyphs fall through to the
+  eyedropper (§8 rule 8).
+- No persistent `activeBox`: Grab re-detects per press/drag-start, so the
+  entity always reflects the live canvas (undo-safe by construction).
+  Rubber-band selections move as plain blocks (legacy `finishSelect`
+  reflow for raw rects is not ported).
+- Tip redraw is always vertical-first (§3.2 default; the `cellContext`
+  heuristic is still deferred) and an arrowhead is re-pointed to match
+  the drawn line's actual approach — not the tip's original axis.
+  The stale reshape segment (tip through pivot, `entity::tip_cells`) is
+  erased, so no stray run survives a bend-anchored reshape.
+- Box resize rebakes the outline in the old top-left border cell's colors
+  (uniform boxes round-trip exactly; mixed-color outlines normalize to
+  that cell); interior text is never erased; minimum 2×2; mixed-style
+  outlines (unknown `BoxStyle`) fall back to rubber-adjust.
+- Shift-click entity-union (`select.ts:90-98`) is not ported: both tools
+  ignore shift at press (shift-snap table §10 documents tool+shift only).
 
 ### 9.7 Rubber-band
 
@@ -493,7 +547,6 @@ box-drawing → `trace` stays null → `move` no-ops, `move.ts:13-24`).
 | Line/arrow | flip bend axis (XOR, §3.2); tip-reshape turns (§9.3) | `⇄ flip axis` |
 | Line/arrow + Alt | straight-only, dominant axis (§3.5) | `━ straight` |
 | Text Enter | newline instead of commit | `⏎ newline` |
-| Select + click | add entity to selection | `＋ add to selection` |
 
 Show the hint in the status bar whenever the modifier is held with the
 corresponding tool active (plan §4.2).
@@ -510,7 +563,8 @@ for text/select-keys). `move()`/`handleKey()`-typing never push.**
 | Line / arrow drag (incl. mid-drag axis flips) | 1 |
 | Text session (click … Enter / tool-switch / Esc) | 1 |
 | Eraser drag (rect) | 1 |
-| Grab | 0 (read-only) |
+| Grab pick / rubber-band alone | 0 (no commit) |
+| Grab: box/word/line move, box resize, tip reshape (moved) | 1; unmoved → 0 |
 | Select: box/word/block drag | 1 |
 | Select: tip reshape (moved) | 1; unmoved → 0 |
 | Select: rubber-band alone (no drag) | 0 (selection only) |

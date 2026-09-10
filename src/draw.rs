@@ -33,7 +33,7 @@
 
 use std::collections::HashSet;
 
-use crate::model::{Cell, Document, Layer, PaintColor, Rect};
+use crate::model::{Cell, Document, Layer, PaintColor, Rect, is_transparent_ch, width_of};
 
 /// Default foreground for `draw_*` builders (neutral light-gray).
 pub const DRAW_FG: PaintColor = PaintColor::Ansi(7);
@@ -60,6 +60,19 @@ fn box_chars(style: BoxStyle) -> (&'static str, &'static str, [&'static str; 4])
     }
 }
 
+/// Inclusive far edge of a rect side (`origin + size - 1`) saturated to the
+/// `i32` range.
+///
+/// `Rect` origins are `i32` (always in range); only `origin + size` can
+/// overflow, so the saturated edge never inverts the range by itself.
+/// Callers iterate in `i64` and cast back — every yielded coordinate is a
+/// valid `i32`, never a wrapped value. Rects pinned at `i32::MAX` with a
+/// huge size simply clamp to the boundary instead of wrapping around the
+/// grid.
+fn saturated_far(origin: i32, size: u32) -> i32 {
+    (origin as i64 + size as i64 - 1).clamp(i32::MIN as i64, i32::MAX as i64) as i32
+}
+
 /// Draw a box outline patch for a normalized [`Rect`].
 ///
 /// Mirrors `client/draw/box.ts`: horizontal edges when `w > 1`, vertical
@@ -80,11 +93,12 @@ pub fn draw_box(r: Rect, style: BoxStyle) -> Layer {
         return out;
     }
     let (hch, vch, corners) = box_chars(style);
-    // Use i64 to avoid overflow on extreme coords; cast back (grids are small).
+    // i64 iteration with a saturated far edge: extreme coords clamp to the
+    // i32 range instead of wrapping; every emitted coordinate fits in i32.
     let left = r.x as i64;
     let top = r.y as i64;
-    let right = r.x as i64 + r.w as i64 - 1;
-    let bottom = r.y as i64 + r.h as i64 - 1;
+    let right = saturated_far(r.x, r.w) as i64;
+    let bottom = saturated_far(r.y, r.h) as i64;
     if r.w > 1 {
         for x in left..=right {
             out.set(x as i32, top as i32, Cell::new(hch, DRAW_FG, None));
@@ -239,8 +253,8 @@ pub fn rect_cells(r: Rect) -> Vec<(i32, i32)> {
     }
     let left = r.x as i64;
     let top = r.y as i64;
-    let right = r.x as i64 + r.w as i64 - 1;
-    let bottom = r.y as i64 + r.h as i64 - 1;
+    let right = saturated_far(r.x, r.w) as i64;
+    let bottom = saturated_far(r.y, r.h) as i64;
     let mut pts: HashSet<(i32, i32)> = HashSet::new();
     if r.w > 1 {
         for x in left..=right {
@@ -279,8 +293,9 @@ pub fn ellipse_cells(r: Rect) -> Vec<(i32, i32)> {
     }
     let left = r.x;
     let top = r.y;
-    let right = r.x + r.w as i32 - 1;
-    let bottom = r.y + r.h as i32 - 1;
+    // Saturated (no i32 wrap on huge rects; see `saturated_far`).
+    let right = saturated_far(r.x, r.w);
+    let bottom = saturated_far(r.y, r.h);
     if r.w == 1 && r.h == 1 {
         return vec![(left, top)];
     }
@@ -319,10 +334,11 @@ pub fn ellipse_cells(r: Rect) -> Vec<(i32, i32)> {
         pts.insert((round_half_up(cx + dx), y));
     }
     // 3) Dense parametric sampling (fills 45° corners on small ovals,
-    // e.g. 3×3 needs all 8 border cells).
-    let w = r.w as i32;
-    let h = r.h as i32;
-    let steps = (128).max(8 * (w + h));
+    // e.g. 3×3 needs all 8 border cells). Bounded: at least 128 samples,
+    // 8 per cell of rect extent, at most 4096 — huge rects stay cheap.
+    // u64 math throughout so `u32::MAX` dimensions cannot overflow.
+    let steps: usize = (8u64.saturating_mul(r.w as u64 + r.h as u64))
+        .clamp(128, 4096) as usize;
     for i in 0..steps {
         let theta = 2.0 * std::f64::consts::PI * (i as f64) / (steps as f64);
         let fx = cx + rx * theta.cos();
@@ -333,12 +349,16 @@ pub fn ellipse_cells(r: Rect) -> Vec<(i32, i32)> {
         ));
     }
 
-    // 4) Explicit mirror closure for exact symmetry.
+    // 4) Explicit mirror closure for exact symmetry (i64 math: `left +
+    // right` can overflow i32 near the coordinate extremes; the mirrored
+    // result always lands inside [left, right] so the cast back is exact).
     let seed: Vec<(i32, i32)> = pts.iter().copied().collect();
     for (x, y) in seed {
-        pts.insert((left + right - x, y));
-        pts.insert((x, top + bottom - y));
-        pts.insert((left + right - x, top + bottom - y));
+        let mx = (left as i64 + right as i64 - x as i64) as i32;
+        let my = (top as i64 + bottom as i64 - y as i64) as i32;
+        pts.insert((mx, y));
+        pts.insert((x, my));
+        pts.insert((mx, my));
     }
 
     let mut out: Vec<(i32, i32)> = pts.into_iter().collect();
@@ -369,22 +389,24 @@ pub fn draw_ellipse(r: Rect) -> Layer {
         return out;
     }
     if r.w == 1 {
-        for y in r.y..=r.y + r.h as i32 - 1 {
-            out.set(r.x, y, Cell::new("│", DRAW_FG, None));
+        let bottom = saturated_far(r.y, r.h) as i64;
+        for y in r.y as i64..=bottom {
+            out.set(r.x, y as i32, Cell::new("│", DRAW_FG, None));
         }
         return out;
     }
     if r.h == 1 {
-        for x in r.x..=r.x + r.w as i32 - 1 {
-            out.set(x, r.y, Cell::new("─", DRAW_FG, None));
+        let right = saturated_far(r.x, r.w) as i64;
+        for x in r.x as i64..=right {
+            out.set(x as i32, r.y, Cell::new("─", DRAW_FG, None));
         }
         return out;
     }
 
     let left = r.x;
     let top = r.y;
-    let right = r.x + r.w as i32 - 1;
-    let bottom = r.y + r.h as i32 - 1;
+    let right = saturated_far(r.x, r.w);
+    let bottom = saturated_far(r.y, r.h);
     let cx = (left as f64 + right as f64) / 2.0;
     let cy = (top as f64 + bottom as f64) / 2.0;
     let rx = (right as f64 - left as f64) / 2.0;
@@ -411,7 +433,9 @@ pub fn draw_ellipse(r: Rect) -> Layer {
 ///
 /// Raw semantics (decisions Q7): no junction pass, no normalization — even
 /// box-drawing chars are stored verbatim. Transparent spellings (`""`,
-/// `" "`, `"\0"`) become [`Cell::erased`] (eraser dabs); everything else is
+/// `" "`, `"\0"`) and zero-width strings (e.g. lone combining marks) become
+/// [`Cell::erased`] (eraser dabs), matching the loader's rule in
+/// `model.rs` (`is_transparent_ch` or `width == 0`); everything else is
 /// `Cell::new(ch, fg, bg)`.
 pub fn paint_cells(
     cells: &[(i32, i32)],
@@ -420,7 +444,7 @@ pub fn paint_cells(
     bg: Option<PaintColor>,
 ) -> Layer {
     let mut out = Layer::new();
-    let erased = ch.is_empty() || ch == " " || ch == "\0";
+    let erased = is_transparent_ch(ch) || width_of(ch) == 0;
     for (x, y) in cells.iter().copied() {
         if erased {
             out.set(x, y, Cell::erased());
@@ -608,6 +632,11 @@ fn mutual_dirs(layer: &Layer, x: i32, y: i32) -> Vec<(i32, i32)> {
 /// mutual connection (a draggable tip; `anchor` is the neighbour to redraw
 /// from). `None` for junctions, isolated stubs, text, arrows, and styled
 /// cells. Out-of-range layers yield `None`.
+///
+/// Corner-tip behavior: a corner glyph (e.g. `┌` joining a right arm and a
+/// down arm) has *two* mutual connections, so it is NOT an endpoint — it
+/// reads as a bend, not a draggable tip. Only straight runs (`─`/`│`) and
+/// T/cross downgrades with a single live neighbour qualify.
 pub fn line_endpoint(
     doc: &Document,
     layer_idx: usize,
@@ -636,6 +665,14 @@ pub fn line_endpoint(
 /// 3. **Two normalization passes.** Every touched cell + its neighbours is
 ///    re-glyphed to exactly the neighbour set that connects back
 ///    (`connection_glyph`); arrows/text/styled cells are never rewritten.
+///
+/// **2-pass 1-ring limit (matches TS `snap.ts`).** Normalization only visits
+/// the scratch cells plus their immediate (1-ring) neighbours, and runs
+/// exactly 2 passes. A junction chain extending 2+ cells past the patch edge
+/// therefore may not fully settle in one stroke — e.g. a stale corner glyph
+/// two cells away keeps its shape until a later stroke touches it. This is
+/// intended single-gesture locality, not a bug (see
+/// `snap_two_pass_one_ring_limit` test).
 ///
 /// `layer_idx` selects the committed layer to snap against (active layer;
 /// other layers show through but never junction). Out-of-range `layer_idx`
@@ -805,15 +842,6 @@ pub fn snap_patch(doc: &Document, layer_idx: usize, scratch: &mut Layer) {
     }
 
     scratch.set_from(&extra);
-}
-
-// Re-exported for tests/inspection.
-#[allow(dead_code)]
-fn debug_ch(layer: &Layer, x: i32, y: i32) -> String {
-    layer
-        .get(x, y)
-        .map(|c| c.ch.clone())
-        .unwrap_or_else(|| ".".to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -1199,5 +1227,116 @@ mod tests {
             assert!(!matches!(c.ch.as_str(), "◄" | "►" | "▲" | "▼"), "no arrows");
         }
         let _ = before;
+    }
+
+    #[test]
+    fn extreme_rects_saturate_no_wrap() {
+        // Pinned at i32::MAX with u32::MAX size: the far edge saturates to
+        // i32::MAX, loops stay tiny, and nothing wraps to negative coords.
+        let r = Rect::new(i32::MAX - 1, 5, u32::MAX, 3);
+        let b = draw_box(r, BoxStyle::Light);
+        assert_eq!(b.len(), 2 * 3, "2 clamped columns x 3 rows");
+        for ((x, y), _) in b.entries() {
+            assert!(
+                (i32::MAX - 1..=i32::MAX).contains(&x),
+                "no wrap: x={x}"
+            );
+            assert!((5..=7).contains(&y), "y={y}");
+        }
+        let cells = rect_cells(r);
+        assert_eq!(cells.len(), 6);
+        for (x, y) in &cells {
+            assert!((i32::MAX - 1..=i32::MAX).contains(x));
+            assert!((5..=7).contains(y));
+        }
+        // Ellipse paths agree: saturated edges, i64 mirror math, no panic.
+        let e = ellipse_cells(r);
+        assert!(!e.is_empty());
+        for (x, y) in &e {
+            assert!((i32::MAX - 1..=i32::MAX).contains(x), "x={x}");
+            assert!((5..=7).contains(y), "y={y}");
+        }
+        let layer = draw_ellipse(r);
+        for ((x, y), _) in layer.entries() {
+            assert!((i32::MAX - 1..=i32::MAX).contains(&x), "x={x}");
+            assert!((5..=7).contains(&y), "y={y}");
+        }
+        // Degenerate 1-wide column saturates its bottom edge at i32::MAX.
+        let col = draw_ellipse(Rect::new(7, i32::MAX - 1, 1, 10));
+        assert_eq!(col.len(), 2);
+    }
+
+    #[test]
+    fn huge_ellipse_steps_capped() {
+        // 5000×5000 must complete fast: parametric sampling is capped at
+        // 4096 steps, not 8*(w+h) = 80000. Outline stays inside the rect.
+        let r = Rect::new(0, 0, 5000, 5000);
+        let pts = ellipse_cells(r);
+        assert!(!pts.is_empty());
+        assert!(pts.len() < 60_000, "bounded sampling, len={}", pts.len());
+        for (x, y) in &pts {
+            assert!(
+                (0..5000).contains(x) && (0..5000).contains(y),
+                "({x},{y}) inside rect"
+            );
+        }
+    }
+
+    #[test]
+    fn paint_cells_zero_width_erases() {
+        // Lone combining mark (display width 0) erases, matching the loader
+        // rule (model.rs: transparent OR width == 0).
+        let e = paint_cells(&[(2, 2)], "\u{301}", PaintColor::Ansi(0), None);
+        assert!(!e.is_empty(), "deletion marker retained");
+        assert_eq!(e.get(2, 2), None, "zero-width composes empty");
+        // NUL spelling still erases via shared is_transparent_ch.
+        let n = paint_cells(&[(3, 3)], "\0", PaintColor::Ansi(0), None);
+        assert_eq!(n.get(3, 3), None);
+    }
+
+    #[test]
+    fn line_endpoint_corners_are_not_tips() {
+        // A corner glyph joining two arms has two mutual connections: it
+        // reads as a bend, not a draggable tip.
+        let doc = committed_doc(&[
+            ((0, 0), "─"),
+            ((1, 0), "┐"),
+            ((1, 1), "│"),
+        ]);
+        assert_eq!(
+            line_endpoint(&doc, 0, 1, 0),
+            None,
+            "corner is a bend, not a tip"
+        );
+        assert_eq!(
+            line_endpoint(&doc, 0, 0, 0),
+            Some(((0, 0), (1, 0))),
+            "straight run tip"
+        );
+        assert_eq!(
+            line_endpoint(&doc, 0, 1, 1),
+            Some(((1, 1), (1, 0))),
+            "straight run tip"
+        );
+    }
+
+    #[test]
+    fn snap_two_pass_one_ring_limit() {
+        // Committed row with a stale corner glyph at (3,0): a full solve
+        // would normalize it to ─, but it sits 2 cells past the patch edge.
+        let doc = committed_doc(&[
+            ((0, 0), "─"),
+            ((1, 0), "─"),
+            ((2, 0), "─"),
+            ((3, 0), "┐"), // stale: straight run, should be ─
+            ((4, 0), "─"),
+            ((5, 0), "─"),
+        ]);
+        let mut scratch = draw_line(1, -2, 1, 0, false); // foot at (1,0)
+        snap_patch(&doc, 0, &mut scratch);
+        // Local junction settles: the foot becomes ┴.
+        assert_eq!(ch(&scratch, 1, 0).as_deref(), Some("┴"));
+        // Far stale corner untouched: outside the 1-ring, no patch entry.
+        assert_eq!(scratch.get(3, 0), None, "2-pass 1-ring limit");
     }
 }

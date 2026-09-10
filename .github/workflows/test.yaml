@@ -3,6 +3,32 @@ name: Test
 on: pull_request
 
 jobs:
+  rust:
+    name: Rust (test, clippy, build)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          components: clippy
+
+      - name: Run Rust tests
+        run: cargo test --locked
+        timeout-minutes: 10
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --all-targets -- -D warnings
+        timeout-minutes: 10
+
+      - name: Build Rust binaries
+        run: cargo build --locked
+        timeout-minutes: 10
+
   test:
     name: Test and build
     runs-on: ubuntu-latest
@@ -12,8 +38,12 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Bazelisk
+        env:
+          BAZELISK_VERSION: v1.29.0
+          BAZELISK_SHA256: 5a408715e932c0250d28bd84555f12edbf70117de42f9181691c736eacc4a992
         run: |
-          sudo curl -fsSL -o /usr/local/bin/bazel https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64
+          sudo curl -fsSL -o /usr/local/bin/bazel "https://github.com/bazelbuild/bazelisk/releases/download/${BAZELISK_VERSION}/bazelisk-linux-amd64"
+          echo "${BAZELISK_SHA256}  /usr/local/bin/bazel" | sha256sum -c -
           sudo chmod +x /usr/local/bin/bazel
 
       - name: Install Playwright Chromium

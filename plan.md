@@ -347,11 +347,15 @@ The skill reads/writes the same schema as the app — no parallel format.
 - **Phase 2 — Paint core**: pencil, fg/bg pots (L=fg/R=bg), eyedropper,
   Palette tabs (Letters/Numbers/Symbols/Outlines/Blocks) + sort order,
   shift-snap. Acceptance: paint with any char + colors, eyedropper round-trip.
-- **Phase 3 — Shapes + handles** ✅ SHIPPED (Wave 11): rounded-rect,
-  oval/circle, widget stamps v1 (12 parametric kinds from
-  `assets/widgets.toml`, re-baking resize) + 8 selection handles
-  (corners resize widgets, else rubber-adjust) + block move + line-tip
-  reshape, all single-entry undo. Deferred: box attach reflow, full
+- **Phase 3 — Shapes + handles** ✅ SHIPPED (Wave 11) + entity parity
+  (Wave 12): rounded-rect, oval/circle, widget stamps v1 (12 parametric
+  kinds from `assets/widgets.toml`, re-baking resize) + 8 selection
+  handles + block move + line-tip reshape, all single-entry undo, plus
+  `src/entity.rs` (port of `entity.ts` + `move.ts`: word/box/line-tip
+  detection across all five outline styles, box move with attached-line
+  reflow, box resize rebake, perpendicular line slide, arrowhead restore)
+  with the Grab tool (`g`) as the detected-shape manipulator (eyedropper
+  kept as its plain-content fallback + right-click). Deferred: full
   cellContext heuristic.
 - **Phase 4 — Layers + glyphs**: multi-layer compose + transparency, Nerds tab
   (~100) + font test page + missing-glyph banner. Acceptance: bg wireframe +

@@ -35,8 +35,11 @@ refer to them.
 
 Cell: `{x, y, ch, fg, bg}`.
 
-- `x`, `y`: 0-based, origin top-left. Must satisfy `0 <= x < grid.w`,
-  `0 <= y < grid.h`.
+- `x`, `y`: 0-based, origin top-left. New cells should satisfy
+  `0 <= x < grid.w`, `0 <= y < grid.h`. The loader *preserves*
+  out-of-grid and negative coordinates (the viewport clips at render),
+  so never "fix" them by deleting or clamping unless asked — and never
+  wrap coordinates.
 - `ch`: exactly one character. Never store `null`, `""`, or `" "` — a missing
   entry already means "transparent" (sparse storage, like a map; at most one
   entry per `(x, y)` per layer).
@@ -75,7 +78,8 @@ for each y in 0..grid.h-1:
         ch = entry.ch
     emit ch
   strip trailing spaces from the line (leading spaces are kept)
-emit all grid.h lines (including all-space lines, which become empty)
+skip fully-empty trailing rows (matches `export_txt`; the file grid
+below them is empty and carries no information)
 ```
 
 Width rule: terminals are monospace, but some glyphs (CJK, some Nerd icons)
@@ -94,8 +98,10 @@ its baked cells.
 - **Move** = recompute coordinates. Shift every affected cell by `(dx, dy)`
   and update the matching `widgets[]` `{x, y}`. Touch all layers that contain
   parts of the moved object (e.g. brackets in `Frames`, letters in
-  `Text`). Delete entries that would leave the grid instead of clamping
-  them into place silently — or rather: refuse and report; never wrap.
+   `Text`). Delete entries that would leave the grid instead of clamping
+   them into place silently — or rather: refuse and report; never wrap,
+   never silently clamp or drop (the loader preserves out-of-grid cells,
+   so a silent drop would lose data the app keeps).
 - **Recolor** = change `fg` (or `bg`) in place. Coordinates and `ch`
   stay identical. Example: selected-state highlight = `fg 7` -> `fg 6`.
   Integer slots and theme-variable names are live (follow the theme);
@@ -110,8 +116,11 @@ confirm only the intended lines changed.
 
 ## 4. Guardrails
 
-1. **Stay in the grid.** `0 <= x < w`, `0 <= y < h`. No wrapping, no negative
-   coordinates, no resizing the grid to fit a misplaced edit.
+1. **Stay in the grid.** New cells go at `0 <= x < w`, `0 <= y < h`.
+    No wrapping, no negative coordinates, no resizing the grid to fit a
+    misplaced edit. Cells already outside the grid (preserved by the
+    loader, clipped at render) are not yours to delete — leave them
+    unless asked.
 2. **Keep layer names.** Never rename, delete, or reorder layers unless asked.
    Paint into the layer that owns the object kind (structure -> `Frames`,
    words -> `Text`).
@@ -147,8 +156,9 @@ print(doc["grid"], [l["name"] for l in doc["layers"]], len(doc["widgets"]))
 ```
 
 Patch (move the OK button at `(5, 2)` right by 1: brackets in the structure
-layer, letters in the text layer — `wireframe`/`labels` in this demo file,
-`Frames`/`Text` in new files — plus the `widgets[]` entry):
+layer, letters in the text layer — `wireframe`/`labels` in this demo file
+(a legacy two-layer fixture; new files use the `Background`/`Frames`/`Text`
+trio, structure → `Frames`, words → `Text`) — plus the `widgets[]` entry):
 
 ```python
 import json

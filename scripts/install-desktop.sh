@@ -19,7 +19,7 @@ cat > "$APPS_DIR/omaframe.desktop" <<EOF
 [Desktop Entry]
 Name=omaframe
 Comment=TUI wireframing for terminal apps
-Exec=$BIN_DIR/omaframe
+Exec="$BIN_DIR/omaframe"
 Terminal=true
 Type=Application
 Categories=Graphics;

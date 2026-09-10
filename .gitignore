@@ -6,6 +6,19 @@ test-results/
 worktrees/
 
 
-# Added by cargo
+# Added by cargo (single-crate workspace: one top-level /target/ only).
 
 /target/
+
+# Local secrets / environment (never commit).
+.env
+*.pem
+*.key
+
+# OS / editor droppings.
+.DS_Store
+.idea/
+
+# Patch leftovers.
+*.orig
+*.rej

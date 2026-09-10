@@ -19,6 +19,7 @@ use crate::app::{
 use omaframe::model::{self, PaintColor};
 use omaframe::theme;
 use omaframe::theme::ColorRow;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 // ---------------------------------------------------------------------------
 // Layout
@@ -127,11 +128,20 @@ pub fn compute_layout(area: Rect, n_layers: usize, tab: usize) -> LayoutAreas {
         1,
     );
     // Menu items live in the top border (`┌─┐New┌─┐Save┌─┐SaveAs┌─┐Load┌──…`):
-    // fixed offsets from the outer left edge.
-    let menu_new = Rect::new(menu_outer.x + 3, menu_outer.y, 3, 1);
-    let menu_save = Rect::new(menu_outer.x + 9, menu_outer.y, 4, 1);
-    let menu_saveas = Rect::new(menu_outer.x + 16, menu_outer.y, 6, 1);
-    let menu_load = Rect::new(menu_outer.x + 25, menu_outer.y, 4, 1);
+    // fixed offsets from the outer left edge, clipped to `menu_top` so a
+    // narrow center column (<29 inner cells) never spills into the palette
+    // column. Clipped rects may be empty (zero width): `contains` then
+    // misses, which is exactly the "no click target" behavior we want.
+    let clip_menu = |x: u16, w: u16| -> Rect {
+        let end = menu_top.x.saturating_add(menu_top.width);
+        let x = x.max(menu_top.x).min(end);
+        let mw = end.saturating_sub(x).min(w);
+        Rect::new(x, menu_top.y, mw, 1)
+    };
+    let menu_new = clip_menu(menu_outer.x + 3, 3);
+    let menu_save = clip_menu(menu_outer.x + 9, 4);
+    let menu_saveas = clip_menu(menu_outer.x + 16, 6);
+    let menu_load = clip_menu(menu_outer.x + 25, 4);
     let canvas_outer = Rect::new(
         center_outer.x,
         menu_outer.y + menu_outer.height,
@@ -142,7 +152,16 @@ pub fn compute_layout(area: Rect, n_layers: usize, tab: usize) -> LayoutAreas {
 
     // Palette column: palette box on top, layers box pinned to the bottom.
     // Layers rows display topmost-first; the box is rows + top + bottom.
-    let layer_box_h = (n_layers as u16 + 2).min(palette_outer.height);
+    // The layers box is capped so the palette box keeps its minimum chrome
+    // (top border + 7 tabs + divider + search + 1 grid row + bottom border
+    // = 12 rows): with many layers on a short terminal the layers list is
+    // windowed (topmost-first, rest unreachable) instead of overlapping
+    // `palette_tabs` (the `palette_box_h → 0` collapse).
+    const MIN_PALETTE_BOX_H: u16 = 12;
+    let layer_box_h = ((n_layers as u16 + 2).min(
+        palette_outer.height.saturating_sub(MIN_PALETTE_BOX_H),
+    ))
+    .min(palette_outer.height);
     let layers_outer = Rect::new(
         palette_outer.x,
         palette_outer.y + palette_outer.height.saturating_sub(layer_box_h),
@@ -292,8 +311,11 @@ pub fn palette_scroll_hint(areas: &LayoutAreas, app: &App) -> (bool, bool) {
 
 /// Map a click on a scroll arrow to its direction (`-1` up, `+1` down).
 /// Must be consulted before [`hit_palette_grid`]: arrows overwrite item
-/// cells. Row 0's last slot scrolls up; the last row's last slot scrolls
-/// down (up wins when the grid is a single row).
+/// cells (callers: keep that order — see the `debug_assert` at the
+/// `hit_palette_grid` call site in `main.rs`). Row 0's last slot scrolls
+/// up; the last row's last slot scrolls down. Single-row grid (`gh == 1`)
+/// with both arrows live: up wins and down is unreachable (there is only
+/// one slot, and it already serves as the up arrow).
 pub fn hit_palette_scroll(
     areas: &LayoutAreas,
     app: &App,
@@ -650,7 +672,25 @@ pub fn hit_dialog_sidebar(
     }
 }
 
-/// Map a click in the file list to a `FileDialog::entries` index.
+/// First visible file-list row for the dialog list window.
+///
+/// The list follows the selection (last-row-pinned) so keyboard moves never
+/// scroll out of view. Deliberately derived from `(selected, height)` rather
+/// than a stored `dialog_scroll` offset: `FileDialog` stays field-free and
+/// render + hit-testing cannot disagree (both call this). `move_selection`
+/// in `app.rs` only moves the highlight; the window follows it here.
+pub fn dialog_list_start(dlg: &FileDialog, height: u16) -> usize {
+    let h = height as usize;
+    if h == 0 {
+        return 0;
+    }
+    let sel = dlg.selected.unwrap_or(0);
+    let max_start = dlg.entries.len().saturating_sub(h);
+    sel.saturating_sub(h.saturating_sub(1)).min(max_start)
+}
+
+/// Map a click in the file list to a `FileDialog::entries` index
+/// (scroll-window adjusted via [`dialog_list_start`]).
 pub fn hit_dialog_list(
     layout: &DialogLayout,
     dlg: &FileDialog,
@@ -660,7 +700,7 @@ pub fn hit_dialog_list(
     if !contains(layout.list, col, row) {
         return None;
     }
-    let idx = (row - layout.list.y) as usize;
+    let idx = dialog_list_start(dlg, layout.list.height) + (row - layout.list.y) as usize;
     if idx < dlg.entries.len() {
         Some(idx)
     } else {
@@ -682,7 +722,7 @@ pub fn hit_dialog_list(
 fn top_titled(w: usize, title: &str) -> String {
     let t = truncate_to(title, w.saturating_sub(4));
     let mut s = format!("┌─┐{t}┌");
-    while s.chars().count() < w + 1 {
+    while disp_w(&s) < w + 1 {
         s.push('─');
     }
     s.push('┐');
@@ -701,13 +741,13 @@ fn bottom_border(w: usize) -> String {
 fn canvas_top(w: usize, ox: i32, oy: i32, cx: i32, cy: i32) -> String {
     let left = format!("┌─┐{ox},{oy}┌");
     let right = format!("{cx},{cy}┌─┐");
-    let ln = left.chars().count();
-    let rn = right.chars().count();
+    let ln = disp_w(&left);
+    let rn = disp_w(&right);
     if ln + rn + 1 > w + 2 {
         return truncate_to(&format!("{left}{right}"), w + 2);
     }
     let mut s = left;
-    while s.chars().count() < w + 2 - rn {
+    while disp_w(&s) < w + 2 - rn {
         s.push('─');
     }
     s + &right
@@ -725,13 +765,13 @@ fn canvas_bottom(w: usize, size: &str, msg: &str) -> String {
     // Break at a word boundary so the message never ends mid-word.
     let max = w.saturating_sub(1);
     let mut head = truncate_to(&head, max);
-    if head.chars().count() >= max && !head.ends_with([' ', '·']) {
+    if disp_w(&head) >= max && !head.ends_with([' ', '·']) {
         if let Some(i) = head.rfind(' ') {
             head.truncate(i);
         }
     }
     let mut s = head;
-    while s.chars().count() < w + 1 {
+    while disp_w(&s) < w + 1 {
         s.push('─');
     }
     s.push('┘');
@@ -768,6 +808,19 @@ fn outer_of(inner: Rect) -> Rect {
     )
 }
 
+/// Frame rect around stacked inner rows starting at `inner` (top-aligned):
+/// inverse of `inset1` with an overridden content height, for panels whose
+/// outer box spans several stacked inner rects (e.g. the palette column:
+/// tabs + divider + search + grid share one frame).
+fn frame_around(inner: Rect, inner_h: u16) -> Rect {
+    Rect::new(
+        inner.x.saturating_sub(1),
+        inner.y.saturating_sub(1),
+        inner.width.saturating_add(2),
+        inner_h.saturating_add(2),
+    )
+}
+
 fn render_top_row(f: &mut Frame, outer: Rect, line: Line, t: &theme::Theme) {
     let _ = t;
     f.render_widget(
@@ -781,6 +834,24 @@ fn render_bottom_row(f: &mut Frame, outer: Rect, w: usize, t: &theme::Theme) {
         Paragraph::new(bottom_border(w)).style(Style::default().fg(t.dim)),
         Rect::new(outer.x, outer.y + outer.height - 1, outer.width, 1),
     );
+}
+
+/// Complete titled panel frame (top + sides + bottom) around `outer`:
+/// every plain panel (tools, colors, layers) shares this instead of
+/// repeating the three calls with manual borders.
+fn render_panel_frame(f: &mut Frame, outer: Rect, title: &str, t: &theme::Theme) {
+    let w = outer.width.saturating_sub(2) as usize;
+    render_top_row(
+        f,
+        outer,
+        Line::from(Span::styled(
+            top_titled(w, title),
+            Style::default().fg(t.dim),
+        )),
+        t,
+    );
+    panel_sides(f, outer, t);
+    render_bottom_row(f, outer, w, t);
 }
 
 fn render_menu(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) {
@@ -801,7 +872,7 @@ fn render_menu(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) 
         Span::styled("Load", item),
         Span::styled("┌", dim),
     ];
-    let used: usize = "┌─┐New┌─┐Save┌─┐SaveAs┌─┐Load┌".chars().count();
+    let used: usize = disp_w("┌─┐New┌─┐Save┌─┐SaveAs┌─┐Load┌");
     if w + 2 > used {
         spans.push(Span::styled(
             "─".repeat(w + 2 - used - 1) + "┐",
@@ -827,16 +898,28 @@ fn render_menu(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) 
     render_bottom_row(f, outer, w, t);
 }
 
+/// Display width of `s` in terminal cells (`unicode-width`: CJK = 2).
+/// All chrome measuring goes through here — never `chars().count()`, which
+/// undercounts wide chars (e.g. status `grabbed '漢'` overflowed its row).
+fn disp_w(s: &str) -> usize {
+    s.width()
+}
+
 fn truncate_to(s: &str, w: usize) -> String {
     if w == 0 {
         return String::new();
     }
     let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i >= w {
+    let mut used = 0;
+    for c in s.chars() {
+        let cw = c.width().unwrap_or(0);
+        if used + cw > w {
             break;
         }
+        // A wide char with only 1 cell left is skipped rather than split:
+        // pushing it would overflow the row by a cell.
         out.push(c);
+        used += cw;
     }
     out
 }
@@ -877,16 +960,7 @@ fn tool_key_suffix(tool: Tool) -> &'static str {
 
 fn render_tools(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) {
     let outer = outer_of(areas.tools);
-    let w = areas.tools.width as usize;
-    render_top_row(
-        f,
-        outer,
-        Line::from(Span::styled(
-            top_titled(w, "Tools"),
-            Style::default().fg(t.dim),
-        )),
-        t,
-    );
+    render_panel_frame(f, outer, "Tools", t);
     let mut lines: Vec<Line> = Vec::new();
     for tool in Tool::ALL {
         let active = tool == app.tool;
@@ -931,9 +1005,6 @@ fn render_tools(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme)
     }
     // Box-state line under the 11 tools when space allows.
     f.render_widget(Paragraph::new(lines), areas.tools);
-    let outer = outer_of(areas.tools);
-    panel_sides(f, outer, t);
-    render_bottom_row(f, outer, areas.tools.width as usize, t);
 }
 
 fn is_guard(doc: &omaframe::model::Document, scratch: &omaframe::model::Layer, x: i32, y: i32) -> bool {
@@ -1018,6 +1089,14 @@ fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme
                 Some(c) => c.ch.clone(),
                 None => " ".to_string(),
             };
+            // Right-edge wide char (`dx == cw-1`): a width-2 glyph would
+            // clip into the panel border / wrap the row, so ellipsize it
+            // to a single-cell `…` (styles preserved).
+            let glyph = if dx == cw - 1 && model::is_wide(&glyph) {
+                "…".to_string()
+            } else {
+                glyph
+            };
             if on_cursor {
                 st = cursor_style;
             } else if in_sel || erased_preview {
@@ -1053,17 +1132,9 @@ fn render_palette(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Them
     // Boxed panel: title border, tabs, divider, category stepper (Glyphs
     // only), search row, then the char grid.
     let cat_rows = if app.palette_tab == 5 { 1 } else { 0 };
-    let outer = Rect::new(
-        areas.palette_tabs.x.saturating_sub(1),
-        areas.palette_tabs.y.saturating_sub(1),
-        areas.palette_tabs.width + 2,
-        areas.palette_tabs.height
-            + 1 // top border
-            + 1 // divider
-            + cat_rows
-            + 1 // search row
-            + areas.palette_grid.height
-            + 1, // bottom border
+    let outer = frame_around(
+        areas.palette_tabs,
+        areas.palette_tabs.height + 1 + cat_rows as u16 + 1 + areas.palette_grid.height,
     );
     let w = outer.width.saturating_sub(2) as usize;
     render_top_row(
@@ -1139,14 +1210,10 @@ fn render_palette(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Them
         };
         // Truncate to the row width by dropping tail spans first (count last).
         let mut line = Line::from(spans);
-        let mut width: usize = line
-            .spans
-            .iter()
-            .map(|s| s.content.chars().count())
-            .sum();
+        let mut width: usize = line.spans.iter().map(|s| disp_w(&s.content)).sum();
         while width > w && line.spans.len() > 1 {
             if let Some(last) = line.spans.pop() {
-                width -= last.content.chars().count();
+                width -= disp_w(&last.content);
             }
         }
         f.render_widget(Paragraph::new(line), areas.palette_search);
@@ -1247,15 +1314,7 @@ fn render_colors(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme
     if outer.height < 3 || w == 0 {
         return;
     }
-    render_top_row(
-        f,
-        outer,
-        Line::from(Span::styled(
-            top_titled(w, "Colors"),
-            Style::default().fg(t.dim),
-        )),
-        t,
-    );
+    render_panel_frame(f, outer, "Colors", t);
     let rows = theme::color_rows(t);
     let groups = theme::color_groups(t);
     let gh = areas.colors.height as usize;
@@ -1345,8 +1404,6 @@ fn render_colors(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme
         }
     }
     f.render_widget(Paragraph::new(lines), areas.colors);
-    panel_sides(f, outer, t);
-    render_bottom_row(f, outer, w, t);
 }
 
 /// Layers panel (bottom-right box, wireframe `┌─┐Layers┌──┐`): one row per
@@ -1357,15 +1414,7 @@ fn render_layers_panel(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme:
     if outer.height < 3 || w == 0 {
         return;
     }
-    render_top_row(
-        f,
-        outer,
-        Line::from(Span::styled(
-            top_titled(w, "Layers"),
-            Style::default().fg(t.dim),
-        )),
-        t,
-    );
+    render_panel_frame(f, outer, "Layers", t);
     let n = app.doc.layers.len();
     let mut lines: Vec<Line> = Vec::new();
     for r in 0..areas.layer_rows.height as usize {
@@ -1390,8 +1439,6 @@ fn render_layers_panel(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme:
         )]));
     }
     f.render_widget(Paragraph::new(lines), areas.layer_rows);
-    panel_sides(f, outer, t);
-    render_bottom_row(f, outer, w, t);
 }
 
 /// Top-level render. Never panics on small terminals: below the minimum it
@@ -1426,12 +1473,14 @@ pub fn render(f: &mut Frame, app: &mut App, t: &theme::Theme) {
 // File dialog render (modal overlay; rects mirror `dialog_layout` exactly)
 // ---------------------------------------------------------------------------
 
-/// Pad/truncate `s` to exactly `w` display columns (char-based; dialog
-/// content is narrow glyphs, same discipline as the rest of the chrome).
+/// Pad/truncate `s` to exactly `w` display columns (display-width, not
+/// char count, so CJK content lines up with the panel borders).
 fn fit_to(s: &str, w: usize) -> String {
     let mut out = truncate_to(s, w);
-    while out.chars().count() < w {
+    let mut used = disp_w(&out);
+    while used < w {
         out.push(' ');
+        used += 1;
     }
     out
 }
@@ -1507,12 +1556,12 @@ fn dialog_title_text(dw: usize, save_label: &str) -> String {
     let folder_off = (dw.saturating_sub(DLG_FOLDER_W as usize)) / 2;
     let save_off = dw.saturating_sub(3 + DLG_SAVE_W as usize);
     let mut s = String::from("┌─┐Cancel┌");
-    while s.chars().count() + 1 < folder_off {
+    while disp_w(&s) + 1 < folder_off {
         s.push('─');
     }
     s.push('┬');
     s.push_str("+Folder┬");
-    while s.chars().count() + 1 < save_off {
+    while disp_w(&s) + 1 < save_off {
         s.push('─');
     }
     s.push('┬');
@@ -1592,9 +1641,11 @@ fn render_dialog(f: &mut Frame, area: Rect, app: &App, t: &theme::Theme) {
         Rect::new(l.outer.x, l.outer.y + 2, l.outer.width, 1),
     );
 
-    // Sidebar + list rows.
+    // Sidebar + list rows (the list follows the selection via
+    // `dialog_list_start`; the sidebar always fits and needs no window).
     let (folder_glyph, file_glyph) = fs_glyphs();
     let side_w = l.sidebar.width as usize;
+    let list_start = dialog_list_start(dlg, l.list.height);
     for r in 0..l.sidebar.height {
         let y = l.sidebar.y + r;
         let i = r as usize;
@@ -1618,7 +1669,8 @@ fn render_dialog(f: &mut Frame, area: Rect, app: &App, t: &theme::Theme) {
             ])),
             Rect::new(l.outer.x, y, side_w as u16 + 1, 1),
         );
-        let (ltext, lstyle) = match dlg.entries.get(i) {
+        let list_idx = list_start + i;
+        let (ltext, lstyle) = match dlg.entries.get(list_idx) {
             Some(e) => {
                 let glyph = if e.is_dir {
                     folder_glyph.clone()
@@ -1635,7 +1687,7 @@ fn render_dialog(f: &mut Frame, area: Rect, app: &App, t: &theme::Theme) {
                     ),
                     list_w,
                 );
-                if dlg.selected == Some(i) {
+                if dlg.selected == Some(list_idx) {
                     (s, hl)
                 } else {
                     (s, Style::default().fg(t.fg))
@@ -1655,9 +1707,10 @@ fn render_dialog(f: &mut Frame, area: Rect, app: &App, t: &theme::Theme) {
 
     // Bottom action row: big `[ Cancel ]` / `[ Open|Save ]` buttons so the
     // confirm action is unmissable (the title-row labels are easy to miss
-    // in the border chrome). One full-width line so no stale cells show
-    // through behind the buttons. The confirm button dims when there is
-    // nothing valid to confirm yet.
+    // in the border chrome). A single `Line` — dim base with the two button
+    // labels as styled spans at exactly the `action_cancel`/`action_confirm`
+    // hit rects — so no overlay widgets can drift out of sync with clicks.
+    // The confirm button dims when there is nothing valid to confirm yet.
     {
         let confirm_label = format!("[ {save_label} ]");
         let confirm_on = dlg.confirm_path().is_some();
@@ -1666,34 +1719,22 @@ fn render_dialog(f: &mut Frame, area: Rect, app: &App, t: &theme::Theme) {
         } else {
             Style::default().fg(t.dim)
         };
-        let pad = dw.saturating_sub(2 + 10 + 8 + 2);
-        let mut row = String::from("│ [ Cancel ]");
+        let cancel_label = "[ Cancel ]";
+        // `│ ` + cancel + pad + confirm + ` │` fills exactly `dw` cells.
+        let pad = dw
+            .saturating_sub(2 + disp_w(cancel_label) + disp_w(&confirm_label) + 2);
+        let mut spans = vec![
+            Span::styled("│ ", dim),
+            Span::styled(cancel_label, btn),
+        ];
         for _ in 0..pad {
-            row.push(' ');
+            spans.push(Span::styled(" ", dim));
         }
-        row.push_str(&confirm_label);
-        row.push_str(" │");
+        spans.push(Span::styled(confirm_label, confirm_style));
+        spans.push(Span::styled(" │", dim));
         f.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(row, dim),
-                // Re-style the buttons over the dim base: spans overlay in
-                // order, so paint the two labels with their own styles by
-                // re-emitting the whole line as segments.
-            ])),
+            Paragraph::new(Line::from(spans)),
             Rect::new(l.outer.x, l.outer.y + l.outer.height - 2, l.outer.width, 1),
-        );
-        // Overlay the button labels with their real styles at exact offsets
-        // (same technique as the title row: text placed at the hit rects).
-        f.render_widget(
-            Paragraph::new(Line::from(vec![Span::styled("[ Cancel ]", btn)])),
-            l.action_cancel,
-        );
-        f.render_widget(
-            Paragraph::new(Line::from(vec![Span::styled(
-                confirm_label,
-                confirm_style,
-            )])),
-            l.action_confirm,
         );
     }
 
@@ -2236,6 +2277,180 @@ mod tests {
         assert!(
             screen.contains("a.oframe"),
             "missing selected name:\n{screen}"
+        );
+    }
+
+    #[test]
+    fn narrow_terminal_clips_menu_rects() {
+        // 60-wide is the minimum width: the center column is too narrow
+        // for all four menu items, so the trailing rects clip (possibly to
+        // empty) instead of spilling into the palette column.
+        let a = compute_layout(ratatui::layout::Rect::new(0, 0, 60, 24), 3, 3);
+        assert!(!a.too_small);
+        let end = a.menu_top.x + a.menu_top.width;
+        for r in [a.menu_new, a.menu_save, a.menu_saveas, a.menu_load] {
+            assert!(r.x >= a.menu_top.x, "menu rect left of menu_top: {r:?}");
+            assert!(r.x + r.width <= end, "menu rect overflows: {r:?}");
+        }
+        assert!(a.menu_top.width < 29, "test needs a narrow menu");
+        assert_eq!(a.menu_load.width, 0, "Load clips away: {a:?}");
+        assert_eq!(hit_menu(&a, end.saturating_sub(1), a.menu_top.y), None);
+        // New still hits; rendering the clipped bar must not panic.
+        assert_eq!(
+            hit_menu(&a, a.menu_new.x, a.menu_new.y),
+            Some(MenuAction::New)
+        );
+        let (mut app, t) = harness();
+        let _ = render_to_buf_sized(&mut app, &t, 60, 24);
+    }
+
+    #[test]
+    fn many_layers_never_overlap_palette_tabs() {
+        // 50 layers on 80×24: the layers box caps so the palette box keeps
+        // its minimum chrome (tabs + divider + search + 1 grid row).
+        let a = compute_layout(ratatui::layout::Rect::new(0, 0, 80, 24), 50, 3);
+        assert!(!a.too_small);
+        let layers_outer = outer_of(a.layer_rows);
+        assert!(
+            layers_outer.y >= a.palette_tabs.y + a.palette_tabs.height,
+            "layers overlap tabs: {a:?}"
+        );
+        assert!(a.palette_grid.height >= 1, "grid collapsed: {a:?}");
+        // Visible rows still map topmost-first; rows past the window miss.
+        assert_eq!(
+            hit_layer_row(&a, 50, a.layer_rows.x + 5, a.layer_rows.y),
+            Some((49, false))
+        );
+        assert_eq!(
+            hit_layer_row(
+                &a,
+                50,
+                a.layer_rows.x + 5,
+                a.layer_rows.y + a.layer_rows.height
+            ),
+            None
+        );
+        let (mut app, t) = harness();
+        let _ = render_to_buf(&mut app, &t);
+    }
+
+    #[test]
+    fn single_row_grid_up_arrow_wins() {
+        // 80×16 with 2 layers squeezes the grid to one row; scrolled to the
+        // middle both arrows are live but share the single slot — up wins.
+        let areas = compute_layout(ratatui::layout::Rect::new(0, 0, 80, 16), 2, 0);
+        assert_eq!(areas.palette_grid.height, 1);
+        let mut app = App::new(Document::new("t", 80, 24), None);
+        app.palette_scroll = 1;
+        let (up, down) = palette_scroll_hint(&areas, &app);
+        assert!(up && down, "test needs both arrows live");
+        let cols = palette_grid_cols(&areas, 0);
+        let arrow_x = areas.palette_grid.x + ((cols - 1) * 2) as u16;
+        assert_eq!(
+            hit_palette_scroll(&areas, &app, arrow_x, areas.palette_grid.y),
+            Some(-1),
+            "single-row: up wins, down unreachable"
+        );
+    }
+
+    #[test]
+    fn wide_char_at_right_edge_ellipsizes() {
+        use omaframe::model::Cell;
+        let mut doc = Document::new("t", 80, 24);
+        let areas = compute_layout(ratatui::layout::Rect::new(0, 0, 80, 24), 3, 3);
+        // Anchor a CJK char exactly on the canvas's last column.
+        let edge_x = areas.canvas.width as i32 - 1;
+        doc.active_layer_mut().set(
+            edge_x,
+            0,
+            Cell::new("漢", PaintColor::Ansi(7), None),
+        );
+        let mut app = App::new(doc, None);
+        let t = theme::defaults();
+        let buf = render_to_buf(&mut app, &t);
+        let sx = areas.canvas.x + areas.canvas.width - 1;
+        assert_eq!(
+            buf[(sx, areas.canvas.y)].symbol(),
+            "…",
+            "wide char must not bleed into the border"
+        );
+    }
+
+    #[test]
+    fn chrome_measures_display_width() {
+        // CJK truncation cuts by cells, never splitting a wide char.
+        assert_eq!(truncate_to("漢ab", 2), "漢");
+        assert_eq!(truncate_to("漢ab", 3), "漢a");
+        assert_eq!(truncate_to("ab", 5), "ab");
+        assert_eq!(fit_to("漢", 3), "漢 ");
+        assert_eq!(fit_to("漢ab", 2), "漢");
+        // Borders stay exactly w+2 cells even with CJK content (the old
+        // `chars().count()` math undercounted, e.g. `grabbed '漢'`).
+        let bottom = canvas_bottom(20, "1x1", "grabbed '漢'");
+        assert_eq!(disp_w(&bottom), 22, "bottom width: {bottom:?}");
+        let top = canvas_top(20, 0, 0, 3, 4);
+        assert_eq!(disp_w(&top), 22, "top width: {top:?}");
+    }
+
+    fn many_entry_dialog(n: usize, selected: Option<usize>) -> FileDialog {
+        FileDialog {
+            mode: DialogMode::Open,
+            purpose: DialogPurpose::Load,
+            cwd: PathBuf::from("/tmp/oma"),
+            entries: (0..n)
+                .map(|i| DirEntry {
+                    name: format!("file{i:02}.oframe"),
+                    is_dir: false,
+                    size: 100,
+                    modified: "now".to_string(),
+                })
+                .collect(),
+            selected,
+            filename: String::new(),
+            sidebar: vec![("Root".to_string(), "D".to_string(), PathBuf::from("/"))],
+        }
+    }
+
+    #[test]
+    fn dialog_list_window_follows_selection() {
+        // 60×16 dialog: list height is 9 rows; 20 entries with the
+        // highlight on 15 → window starts at 7 (selection last-row-pinned).
+        let area = ratatui::layout::Rect::new(0, 0, 60, 16);
+        let l = dialog_layout(area).expect("60x16 fits a dialog");
+        assert_eq!(l.list.height, 9);
+        let dlg = many_entry_dialog(20, Some(15));
+        assert_eq!(dialog_list_start(&dlg, l.list.height), 7);
+        assert_eq!(hit_dialog_list(&l, &dlg, l.list.x, l.list.y), Some(7));
+        assert_eq!(
+            hit_dialog_list(&l, &dlg, l.list.x, l.list.y + 8),
+            Some(15)
+        );
+        // Near the end the window clamps instead of running past the list.
+        let dlg = many_entry_dialog(20, Some(19));
+        assert_eq!(dialog_list_start(&dlg, l.list.height), 11);
+        assert_eq!(
+            hit_dialog_list(&l, &dlg, l.list.x, l.list.y + 8),
+            Some(19)
+        );
+        // Short list: no window, direct mapping (existing behavior kept).
+        let dlg = fake_dialog(DialogPurpose::SaveAs);
+        assert_eq!(dialog_list_start(&dlg, l.list.height), 0);
+        assert_eq!(hit_dialog_list(&l, &dlg, l.list.x, l.list.y + 1), Some(1));
+    }
+
+    #[test]
+    fn dialog_list_window_renders_selected() {
+        let (mut app, t) = harness();
+        app.file_dialog = Some(many_entry_dialog(20, Some(15)));
+        let buf = render_to_buf_sized(&mut app, &t, 60, 16);
+        let screen = screen_text(&buf);
+        assert!(
+            screen.contains("file15.oframe"),
+            "selected row visible:\n{screen}"
+        );
+        assert!(
+            !screen.contains("file00.oframe"),
+            "scrolled-out row hidden:\n{screen}"
         );
     }
 }

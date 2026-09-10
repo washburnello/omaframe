@@ -252,7 +252,6 @@ use the palette char; (3) highlighting not working.
 - `cargo build`: warning-free.
 
 ## Wave 11: Phase 3 — handles + widget stamps
-
 Select tool grows from rubber-band-only to a full handle system; the
 Widgets tab works (no more "coming in Phase 3").
 
@@ -281,3 +280,37 @@ Widgets tab works (no more "coming in Phase 3").
   reflow and full cellContext axis heuristic remain deferred; move/tip
   previews ghost the old position until release (single-commit tradeoff).
 - QA: 98 tests (50 lib + 42 bin + 6 CLI), clippy clean, golden intact.
+
+## WS1: Docs / CI / Packaging (2026-09-10)
+
+- **Edition 2021 vs 2024: stay on 2021.** Edition 2024 buys this crate
+  nothing (no `gen` blocks, no never-type fallthrough, no 2024-gated
+  syntax in use) and would churn every `src/*.rs` file owned by WS2–WS7.
+  Revisit post-v1 if a dependency requires it. Recorded in a `Cargo.toml`
+  comment next to the `edition` key.
+- **`rust-version = "1.88"`**: driven by ratatui 0.30's MSRV
+  (`rust-version = "1.88.0"` in the locked 0.30.2). Keep in sync on
+  `cargo update`; the `[lints.clippy] all = "warn"` table plus CI's
+  `-D warnings` keep local and CI lints identical.
+- **`[profile.release]` LTO + strip**: single static binary for AUR /
+  `omarchy install` distribution (plan §8); binary size matters there,
+  incremental/debug speed is unaffected.
+- **Bazelisk pinned to v1.29.0** (sha256 verified against the GitHub
+  release artifact `bazelisk-linux-amd64`) in `test.yaml`/`deploy.yaml`;
+  `npx playwright@1.58.2` stays pinned as before. CI also gains a Rust
+  job (`cargo test --locked`, `clippy --all-targets -- -D warnings`,
+  `cargo build --locked`); Bazel jobs unchanged.
+- **Docker digests** (verified via registry APIs, 2026-09-10):
+  `gcr.io/bazel-public/bazel:8.2.1` (= `.bazelversion`) and
+  `nginx:1.27-alpine`. Final stage runs as `USER nginx` with the default
+  listener moved to 8080 (unprivileged users cannot bind 80).
+- **Skill/model wording wins for the model**: `SKILL.md §2` now says
+  "skip fully-empty trailing rows" (was "emit all `grid.h` lines");
+  out-of-grid coords are loader-preserved/render-clipped, so the skill
+  tells agents to leave pre-existing ones alone. `model-api.md` gained a
+  §11 audit of the 7 `model.rs` DIVERGENCES (6 still true; #3 superseded
+  — the schema now persists `activeLayer`, but WS1 cannot edit `src/` to
+  fix the header note).
+- **Palette counts**: §7's `142 + ~100 Nerds + 12` is now
+  `142 + 1,788 Glyphs (20 data categories) + 12 widget kinds`
+  (`assets/glyphs.txt` data-line count).
