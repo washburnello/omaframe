@@ -1,0 +1,45 @@
+//! Terminal input routing: keys, mouse, paste and resize.
+
+mod dialogs;
+mod keys;
+mod mouse;
+mod paste;
+#[cfg(test)]
+mod test_support;
+
+use crossterm::event::{Event, KeyEventKind};
+use ratatui::layout::Rect;
+
+use crate::app::App;
+
+pub(crate) use keys::handle_key;
+pub(crate) use mouse::{handle_mouse, MouseInput};
+pub(crate) use paste::handle_paste;
+
+/// Route one terminal event. Returns the new terminal size on resize.
+pub(crate) fn dispatch(app: &mut App, term: Rect, ev: Event) -> Option<(u16, u16)> {
+    match ev {
+        // Only Press/Repeat act: terminals that report Release after the real
+        // key must not double-fire held arrows.
+        Event::Key(k) if k.kind != KeyEventKind::Release => handle_key(app, k.code, k.modifiers),
+        Event::Key(_) => {}
+        Event::Paste(s) => handle_paste(app, &s),
+        Event::Mouse(m) => {
+            let areas = crate::ui::compute_layout(term, app.doc.layers.len(), app.palette_tab);
+            handle_mouse(
+                app,
+                &areas,
+                term,
+                MouseInput {
+                    kind: m.kind,
+                    col: m.column,
+                    row: m.row,
+                    mods: m.modifiers,
+                },
+            );
+        }
+        Event::Resize(w, h) => return Some((w, h)),
+        _ => {}
+    }
+    None
+}

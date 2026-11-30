@@ -107,7 +107,6 @@ or NUL. Consequences:
 impl Document {
     pub fn compose(&self, scratch: &Layer, x: i32, y: i32) -> Option<Cell>;
     pub fn cell(&self, x: i32, y: i32) -> Option<Cell>; // committed only
-    pub fn compose_row(&self, scratch: &Layer, y: i32) -> Vec<Option<Cell>>;
 }
 ```
 

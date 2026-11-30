@@ -1,0 +1,18 @@
+//! One module per panel: its render and the hit-tests that map clicks back
+//! onto the same rects.
+
+mod canvas;
+mod colors;
+mod layers;
+mod menu;
+mod palette;
+mod tools;
+mod widgets;
+
+pub(crate) use canvas::*;
+pub(crate) use colors::*;
+pub(crate) use layers::*;
+pub(crate) use menu::*;
+pub(crate) use palette::*;
+pub(crate) use tools::*;
+pub(crate) use widgets::*;

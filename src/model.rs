@@ -22,18 +22,6 @@ use unicode_width::UnicodeWidthStr;
 /// Undo depth cap. Older entries are dropped on push.
 pub const MAX_UNDO: usize = 50;
 
-/// Advisory soft grid cap in cells. The loader accepts larger files and the
-/// viewport clips at render time; tools may warn via
-/// [`exceeds_soft_grid_cap`] but must not treat this as a limit.
-pub const MAX_GRID_W: u32 = 500;
-/// Height counterpart of [`MAX_GRID_W`].
-pub const MAX_GRID_H: u32 = 200;
-
-/// True when `w`×`h` exceeds the advisory soft caps.
-pub fn exceeds_soft_grid_cap(w: u32, h: u32) -> bool {
-    w > MAX_GRID_W || h > MAX_GRID_H
-}
-
 /// Wireframe file extension; the loader rejects anything else.
 pub const FILE_EXTENSION: &str = "oframe";
 
@@ -60,6 +48,8 @@ pub enum ModelError {
     BadChar(String),
     /// Zero grid dimension, empty layer list, or similar document problem.
     BadGrid(String),
+    /// Path does not end in the `.oframe` extension.
+    BadExtension(String),
     /// Zero-size widget, oversized export rect, or similar geometry problem.
     BadGeometry(String),
     /// Malformed JSON / wrong JSON types.
@@ -78,6 +68,9 @@ impl fmt::Display for ModelError {
             Self::BadColor(msg) => write!(f, "bad color {msg}"),
             Self::BadChar(ch) => write!(f, "bad ch {ch:?} (want a single character)"),
             Self::BadGrid(msg) => write!(f, "bad grid: {msg}"),
+            Self::BadExtension(path) => {
+                write!(f, "not a .{FILE_EXTENSION} file: {path}")
+            }
             Self::BadGeometry(msg) => write!(f, "bad geometry: {msg}"),
             Self::Json(e) => write!(f, "bad JSON: {e}"),
             Self::Io(e) => write!(f, "i/o error: {e}"),
@@ -147,19 +140,6 @@ impl PaintColor {
     pub fn name(&self) -> &str {
         let Self::Theme(name) = self;
         name
-    }
-
-    /// Full SGR escape for one colored cell against `theme`. Theme variables
-    /// concretize to `38;2`/`48;2`, so exported colour is the theme's value at
-    /// export time. Text attributes are not covered (see [`push_cell_escape`]).
-    pub fn cell_escape(
-        fg: &PaintColor,
-        bg: &Option<PaintColor>,
-        theme: &crate::theme::Theme,
-    ) -> String {
-        let mut buf = String::with_capacity(24);
-        push_cell_escape(&mut buf, fg, bg, false, false, theme);
-        buf
     }
 }
 
@@ -297,11 +277,6 @@ impl Layer {
         self.cells.insert((x, y), c);
     }
 
-    /// True when a non-transparent cell is stored at `(x, y)`.
-    pub fn has(&self, x: i32, y: i32) -> bool {
-        self.get(x, y).is_some()
-    }
-
     /// Raw stored keys, including deletion-marker keys.
     pub fn keys(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
         self.cells.keys().copied()
@@ -333,11 +308,6 @@ impl Layer {
         for (k, v) in &other.cells {
             self.cells.insert(*k, v.clone());
         }
-    }
-
-    /// Drop transparent deletion markers, restoring canonical sparse form.
-    pub fn compact(&mut self) {
-        self.cells.retain(|_, c| !c.is_transparent());
     }
 
     /// Paint one non-transparent cell, maintaining the wide-char invariant:
@@ -628,12 +598,6 @@ impl Document {
     /// read when no gesture is in flight.
     pub fn cell(&self, x: i32, y: i32) -> Option<Cell> {
         self.committed(x, y)
-    }
-
-    /// `compose` for every column of row `y`.
-    pub fn compose_row(&self, scratch: &Layer, y: i32) -> Vec<Option<Cell>> {
-        let w = self.grid.0.min(i32::MAX as u32) as i32;
-        (0..w).map(|x| self.compose(scratch, x, y)).collect()
     }
 
     /// True when `(x, y)` is the continuation guard of a wide char anchored
@@ -1303,10 +1267,7 @@ pub fn load_file(path: impl AsRef<Path>) -> Result<Document, ModelError> {
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case(FILE_EXTENSION));
     if !is_oframe {
-        return Err(ModelError::BadGrid(format!(
-            "not a .{FILE_EXTENSION} file: {}",
-            path.display()
-        )));
+        return Err(ModelError::BadExtension(path.display().to_string()));
     }
     load_json(&std::fs::read_to_string(path)?)
 }
@@ -1479,11 +1440,6 @@ pub fn export_selection(doc: &Document, rect: &Rect) -> String {
     join_lines(export_rows(doc, rect.x, rect.y, rect.w, rect.h))
 }
 
-/// Alias of [`export_txt`].
-pub fn render_to_text(doc: &Document) -> String {
-    export_txt(doc)
-}
-
 /// Append `38;2;r;g;b` to `buf` without an intermediate `String`.
 fn push_rgb_fg(buf: &mut String, (r, g, b): (u8, u8, u8)) {
     let _ = write!(buf, "38;2;{r};{g};{b}");
@@ -1497,7 +1453,6 @@ fn push_rgb_bg(buf: &mut String, (r, g, b): (u8, u8, u8)) {
 /// Append one full SGR escape (`\x1b[…m`) for a colored cell to `buf`,
 /// writing codes directly instead of allocating per color run. Bold/italic
 /// (`1`/`3`) lead when set. Theme variables concretize through `theme`.
-/// Core behind [`PaintColor::cell_escape`].
 pub fn push_cell_escape(
     buf: &mut String,
     fg: &PaintColor,
@@ -1906,7 +1861,6 @@ mod tests {
         assert_eq!(doc.grid, (40, 12));
         assert_eq!(doc.layers.len(), 2);
         assert_eq!(export_txt(&doc), expected);
-        assert_eq!(render_to_text(&doc), expected);
         let back = load_json(&save_json(&doc).expect("save")).expect("reload");
         assert_eq!(export_txt(&back), expected);
     }

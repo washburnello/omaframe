@@ -1,0 +1,386 @@
+//! Canvas: the document grid, its guides, selection handles and the boxed
+//! origin/cursor/size borders.
+
+use ratatui::{
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::Paragraph,
+    Frame,
+};
+
+use omaframe::model::{self, PaintColor};
+use omaframe::theme;
+
+use crate::app::{App, Handle};
+use crate::ui::frame::{draw_box, tool_var, truncate_to};
+use crate::ui::geometry::{contains, outer_of, LayoutAreas};
+
+/// Map a canvas click to a document cell (viewport-adjusted).
+pub fn hit_canvas(areas: &LayoutAreas, app: &App, col: u16, row: u16) -> Option<(i32, i32)> {
+    if !contains(areas.canvas, col, row) {
+        return None;
+    }
+    let dx = (col - areas.canvas.x) as i32;
+    let dy = (row - areas.canvas.y) as i32;
+    Some((app.viewport.0 + dx, app.viewport.1 + dy))
+}
+
+pub fn over_canvas(areas: &LayoutAreas, col: u16, row: u16) -> bool {
+    contains(areas.canvas, col, row)
+}
+
+/// Canvas top border: `╭─┐Origin:{ox},{oy}┌──…──┐Cursor:{cx},{cy}┌─╮`,
+/// exactly `w + 2` cells. Falls back to plain truncated text when the canvas
+/// is too narrow for both labels.
+fn canvas_top(w: usize, ox: i32, oy: i32, cx: i32, cy: i32, t: &theme::Theme) -> Line<'static> {
+    let edge = Style::default().fg(tool_var(t, "yellow"));
+    let word = Style::default().fg(tool_var(t, "dark_foreground"));
+    let sep = Style::default().fg(tool_var(t, "selection"));
+    let digits = Style::default().fg(tool_var(t, "dark_foreground"));
+    let total = w + 2;
+    // Number spans + cell width.
+    fn num<'a>(n: i32, digits: Style, spans: &mut Vec<Span<'a>>, len: &mut usize) {
+        let s = n.to_string();
+        *len += s.len();
+        spans.push(Span::styled(s, digits));
+    }
+    let mut head: Vec<Span> = vec![
+        Span::styled("╭─┐".to_string(), edge),
+        Span::styled("Origin".to_string(), word),
+        Span::styled(":".to_string(), sep),
+    ];
+    let mut head_len = 3 + 6 + 1;
+    num(ox, digits, &mut head, &mut head_len);
+    head.push(Span::styled(",".to_string(), sep));
+    head_len += 1;
+    num(oy, digits, &mut head, &mut head_len);
+    head.push(Span::styled("┌".to_string(), edge));
+    head_len += 1;
+    let mut tail: Vec<Span> = vec![
+        Span::styled("┐".to_string(), edge),
+        Span::styled("Cursor".to_string(), word),
+        Span::styled(":".to_string(), sep),
+    ];
+    let mut tail_len = 1 + 6 + 1;
+    num(cx, digits, &mut tail, &mut tail_len);
+    tail.push(Span::styled(",".to_string(), sep));
+    tail_len += 1;
+    num(cy, digits, &mut tail, &mut tail_len);
+    // Right end: `┌─╮` (square break, one dash, rounded corner).
+    for s in ["┌", "─", "╮"] {
+        tail.push(Span::styled(s.to_string(), edge));
+        tail_len += 1;
+    }
+    if head_len + tail_len > total {
+        let plain = format!("╭─┐Origin:{ox},{oy}┌Cursor:{cx},{cy}┌─╮");
+        return Line::from(Span::styled(truncate_to(&plain, total), edge));
+    }
+    let mut spans = head;
+    spans.push(Span::styled("─".repeat(total - head_len - tail_len), edge));
+    spans.extend(tail);
+    Line::from(spans)
+}
+
+/// Canvas bottom border: `╰─┘Size:{WxH}└──…──╯` (`"empty"` when there is no
+/// content), exactly `w + 2` cells.
+fn canvas_bottom(w: usize, size: Option<(u32, u32)>, t: &theme::Theme) -> Line<'static> {
+    let edge = Style::default().fg(tool_var(t, "yellow"));
+    let word = Style::default().fg(tool_var(t, "dark_foreground"));
+    let sep = Style::default().fg(tool_var(t, "selection"));
+    let digits = Style::default().fg(tool_var(t, "dark_foreground"));
+    let mut head: Vec<Span> = vec![
+        Span::styled("╰─┘".to_string(), edge),
+        Span::styled("Size".to_string(), word),
+        Span::styled(":".to_string(), sep),
+    ];
+    let mut head_len = 3 + 4 + 1;
+    match size {
+        Some((sw, sh)) => {
+            for (n, after) in [(sw, "x"), (sh, "")] {
+                let s = n.to_string();
+                head_len += s.len();
+                head.push(Span::styled(s, digits));
+                if !after.is_empty() {
+                    head.push(Span::styled(after.to_string(), sep));
+                    head_len += 1;
+                }
+            }
+        }
+        None => {
+            head.push(Span::styled("empty".to_string(), word));
+            head_len += 5;
+        }
+    }
+    head.push(Span::styled("└".to_string(), edge));
+    head_len += 1;
+    // Tail is the rounded corner alone; dashes fill the rest.
+    let total = w + 2;
+    if head_len + 1 > total {
+        let plain = match size {
+            Some((sw, sh)) => format!("╰─┘Size:{sw}x{sh}└╯"),
+            None => "╰─┘Size:empty└╯".to_string(),
+        };
+        return Line::from(Span::styled(truncate_to(&plain, total), edge));
+    }
+    let mut spans = head;
+    spans.push(Span::styled("─".repeat(total - head_len - 1), edge));
+    spans.push(Span::styled("╯".to_string(), edge));
+    Line::from(spans)
+}
+
+fn is_guard(
+    doc: &omaframe::model::Document,
+    scratch: &omaframe::model::Layer,
+    x: i32,
+    y: i32,
+) -> bool {
+    if doc.is_continuation(x, y) {
+        return true;
+    }
+    // Scratch-side wide anchors (pencil typing CJK before commit).
+    if x > 0 {
+        if let Some(c) = scratch.get(x - 1, y) {
+            if c.width() >= 2 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) {
+    let cw = areas.canvas.width as i32;
+    let ch = areas.canvas.height as i32;
+    if cw <= 0 || ch <= 0 {
+        return;
+    }
+    // Boxed canvas: viewport origin in the left border, cursor cell right.
+    let outer = outer_of(areas.canvas);
+    let w = areas.canvas.width as usize;
+    // Empty cells preview on the same surface as transparent-styled cells.
+    let empty_style =
+        theme::cell_style(&PaintColor::theme("foreground"), None, t, app.preview_dark);
+    // Doc -1 guides: the -1 row/column render ┄/┊ in `lighter_background`
+    // under content, empty cells only, hidden when off-screen.
+    let ruler_style = Style::default().fg(tool_var(t, "lighter_background"));
+    let v_rule = -1i64 - app.viewport.0 as i64;
+    let h_rule = -1i64 - app.viewport.1 as i64;
+    let cursor_style = Style::default()
+        .bg(t.highlight)
+        .fg(t.bg)
+        .add_modifier(Modifier::BOLD);
+    let sel = app.history.selection();
+    // Handle cells (corners + edge midpoints) render distinct from the body.
+    let handles: std::collections::HashSet<(i32, i32)> = sel
+        .map(|r| Handle::all(&r).into_iter().map(|(_, p)| p).collect())
+        .unwrap_or_default();
+    let mut lines: Vec<Line> = Vec::with_capacity(ch as usize);
+    for dy in 0..ch {
+        let doc_y = app.viewport.1 + dy;
+        let mut spans: Vec<Span> = Vec::new();
+        for dx in 0..cw {
+            let doc_x = app.viewport.0 + dx;
+            if is_guard(&app.doc, &app.scratch, doc_x, doc_y) {
+                // The wide anchor normally occupies both terminal columns.
+                // When that anchor is clipped off the left edge there is no
+                // emitted span to cover this column, so render a blank to
+                // keep the row aligned with `hit_canvas`.
+                if doc_x - 1 < app.viewport.0 {
+                    spans.push(Span::styled(" ".to_string(), empty_style));
+                }
+                continue;
+            }
+            let on_cursor = (doc_x, doc_y) == app.cursor;
+            let in_sel = sel.is_some_and(|r| r.contains(doc_x, doc_y));
+            // Erased markers compose as transparent, so flag them for
+            // inversion or the drag rectangle would be invisible until
+            // commit. (`get` filters markers out, hence the raw read.)
+            let erased_preview = app
+                .scratch
+                .get_raw(doc_x, doc_y)
+                .is_some_and(|c| c.is_transparent());
+            let composed = app.doc.compose(&app.scratch, doc_x, doc_y);
+            let mut st = match &composed {
+                Some(c) => theme::cell_style(&c.fg, c.bg.as_ref(), t, app.preview_dark),
+                None => empty_style,
+            };
+            // Text-tool attributes (Bold/Italic toggles) ride on the cell.
+            if let Some(c) = &composed {
+                if c.bold {
+                    st = st.add_modifier(Modifier::BOLD);
+                }
+                if c.italic {
+                    st = st.add_modifier(Modifier::ITALIC);
+                }
+            }
+            // Guides show through only where the cell is empty; vertical
+            // wins the crossing.
+            let glyph = match &composed {
+                Some(c) => c.ch.clone(),
+                None => {
+                    if dx as i64 == v_rule && v_rule >= 0 && v_rule < cw as i64 {
+                        st = ruler_style;
+                        "┊".to_string()
+                    } else if dy as i64 == h_rule && h_rule >= 0 && h_rule < ch as i64 {
+                        st = ruler_style;
+                        "┄".to_string()
+                    } else {
+                        " ".to_string()
+                    }
+                }
+            };
+            // Right-edge wide char (`dx == cw-1`): a width-2 glyph would
+            // clip into the panel border / wrap the row, so ellipsize it
+            // to a single-cell `…` (styles preserved).
+            let glyph = if dx == cw - 1 && model::is_wide(&glyph) {
+                "…".to_string()
+            } else {
+                glyph
+            };
+            if on_cursor {
+                st = cursor_style;
+            }
+            if in_sel || erased_preview {
+                // Rubber-band selections (select tool, eraser rect) render
+                // inverted: swap fg/bg at the terminal level, glyph kept.
+                // Handle cells add BOLD + the accent color so the 8 drag
+                // points read distinct from the selection body. The cursor
+                // cell composes too, so a selection never disappears under
+                // the cursor. A live copy flash adds BOLD to the body so
+                // a copy reads as a pulse (no status line exists).
+                st = st.add_modifier(Modifier::REVERSED);
+                if in_sel && handles.contains(&(doc_x, doc_y)) {
+                    st = st.fg(t.accent).add_modifier(Modifier::BOLD);
+                } else if in_sel && app.copy_flash_live() {
+                    st = st.add_modifier(Modifier::BOLD);
+                }
+            }
+            spans.push(Span::styled(glyph, st));
+        }
+        lines.push(Line::from(spans));
+    }
+    f.render_widget(Paragraph::new(lines), areas.canvas);
+    let size = model::content_bounds(&app.doc).map(|b| (b.w, b.h));
+    draw_box(
+        f,
+        outer,
+        canvas_top(
+            w,
+            app.viewport.0,
+            app.viewport.1,
+            app.cursor.0,
+            app.cursor.1,
+            t,
+        ),
+        Style::default().fg(tool_var(t, "yellow")),
+        canvas_bottom(w, size, t),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use ratatui::layout::Rect;
+
+    use omaframe::model::{Cell, Document};
+
+    use crate::app::Tool;
+    use crate::ui::frame::fit_to;
+    use crate::ui::geometry::compute_layout;
+    use crate::ui::test_support::{harness, render_to_buf, render_to_buf_sized, screen_text};
+
+    #[test]
+    fn canvas_frame_and_guides() {
+        let (mut app, t) = harness();
+        app.viewport = (-8, -4);
+        app.cursor = (12, 10);
+        let buf = render_to_buf_sized(&mut app, &t, 100, 30);
+        let areas = compute_layout(Rect::new(0, 0, 100, 30), 3, 3);
+        let screen = screen_text(&buf);
+        assert!(screen.contains("Origin:-8,-4"), "origin:\n{screen}");
+        assert!(screen.contains("Cursor:12,10"), "cursor:\n{screen}");
+        assert!(screen.contains("Size:1x1"), "size:\n{screen}");
+        // Doc -1 guides: vertical at screen col 7, horizontal at row 3;
+        // vertical wins the crossing.
+        let (ox, oy) = (areas.canvas.x, areas.canvas.y);
+        assert_eq!(buf[(ox + 7, oy)].symbol(), "┊");
+        assert_eq!(buf[(ox, oy + 3)].symbol(), "┄");
+        assert_eq!(buf[(ox + 7, oy + 3)].symbol(), "┊");
+        // At origin both guides are off-screen.
+        app.viewport = (0, 0);
+        let buf = render_to_buf_sized(&mut app, &t, 100, 30);
+        assert_eq!(buf[(ox + 7, oy)].symbol(), " ");
+        assert_eq!(buf[(ox, oy + 3)].symbol(), " ");
+        let empty = screen_text(&render_to_buf(
+            &mut App::new(Document::new("t", 80, 24), None),
+            &t,
+        ));
+        assert!(empty.contains("Size:empty"));
+    }
+
+    #[test]
+    fn selection_handles_render_distinct_and_hit_map() {
+        let (mut app, t) = harness();
+        app.set_tool(Tool::Select);
+        app.start_stroke(0, 0, false);
+        app.update_stroke(6, 4, false);
+        app.end_stroke();
+        let sel = app.history.selection().expect("selection");
+        let buf = render_to_buf(&mut app, &t);
+        let areas = compute_layout(Rect::new(0, 0, 80, 24), 3, 3);
+        let at = |x: i32, y: i32| (areas.canvas.x + x as u16, areas.canvas.y + y as u16);
+        // Handle cells: REVERSED + BOLD + accent. Body: REVERSED only.
+        let (hx, hy) = at(sel.x, sel.y);
+        let hcell = &buf[(hx, hy)];
+        assert!(hcell.modifier.contains(Modifier::REVERSED));
+        assert!(hcell.modifier.contains(Modifier::BOLD));
+        assert_eq!(hcell.fg, t.accent);
+        let (bx, by) = at(sel.x + 1, sel.y + 1);
+        let bcell = &buf[(bx, by)];
+        assert!(bcell.modifier.contains(Modifier::REVERSED));
+        assert!(!bcell.modifier.contains(Modifier::BOLD));
+        // Screen mapping round-trips through hit_canvas + Handle::at.
+        let (cx, cy) = at(sel.x + sel.w as i32 - 1, sel.y);
+        let pos = hit_canvas(&areas, &app, cx, cy).expect("on canvas");
+        assert_eq!(Handle::at(&sel, pos.0, pos.1), Some(Handle::NE));
+    }
+
+    #[test]
+    fn wide_glyph_rendering_and_measuring() {
+        // Chrome measuring and truncation cut by cells, never splitting a
+        // wide char.
+        assert_eq!(truncate_to("漢ab", 2), "漢");
+        assert_eq!(truncate_to("漢ab", 3), "漢a");
+        assert_eq!(truncate_to("ab", 5), "ab");
+        assert_eq!(fit_to("漢", 3), "漢 ");
+        let t = theme::defaults();
+        assert_eq!(canvas_bottom(20, Some((1, 1)), &t).width(), 22);
+        assert_eq!(canvas_top(20, 0, 0, 3, 4, &t).width(), 22);
+        // A wide char on the canvas's last column ellipsizes rather than
+        // bleeding into the border.
+        let mut doc = Document::new("t", 80, 24);
+        let areas = compute_layout(Rect::new(0, 0, 80, 24), 3, 3);
+        doc.active_layer_mut().set(
+            areas.canvas.width as i32 - 1,
+            0,
+            Cell::new("漢", PaintColor::theme("foreground"), None),
+        );
+        let mut app = App::new(doc, None);
+        let buf = render_to_buf(&mut app, &t);
+        let sx = areas.canvas.x + areas.canvas.width - 1;
+        assert_eq!(buf[(sx, areas.canvas.y)].symbol(), "…");
+        // A wide anchor clipped off the left edge still keeps columns aligned.
+        let mut doc = Document::new("t", 80, 24);
+        doc.active_layer_mut()
+            .set(0, 5, Cell::new("漢", PaintColor::theme("foreground"), None));
+        doc.active_layer_mut()
+            .set(2, 5, Cell::new("B", PaintColor::theme("foreground"), None));
+        let mut app = App::new(doc, None);
+        app.viewport = (1, 0);
+        let buf = render_to_buf(&mut app, &t);
+        let (sx, sy) = (areas.canvas.x + 1, areas.canvas.y + 5);
+        assert_eq!(buf[(sx, sy)].symbol(), "B");
+        assert_eq!(hit_canvas(&areas, &app, sx, sy), Some((2, 5)));
+    }
+}

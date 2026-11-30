@@ -1,0 +1,526 @@
+//! Application state: the `App` struct and the shared state that does not
+//! belong to a subsystem — constructor, status labels, cursor/viewport, pan and
+//! the overlay toggles. Submodules own everything else and are re-exported here.
+
+mod clipboard;
+mod dialogs;
+mod files;
+mod gesture;
+mod layers;
+mod palette;
+mod text;
+mod tools;
+mod widgets;
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use omaframe::draw;
+use omaframe::model::{Document, History, Layer, PaintColor, Rect};
+
+use crate::keys::{CommandPalette, Options};
+
+// Re-exported so every item keeps its `crate::app::…` path for sibling modules.
+#[allow(unused_imports)]
+pub use clipboard::{Clipboard, StyledChar, COPY_FLASH_MS, MAX_COPY_CELLS};
+#[allow(unused_imports)]
+pub use files::{
+    config_file, fs_glyphs, place_icon, AfterSave, DialogMode, DialogPurpose, DirEntry,
+    FileDialog,
+};
+#[allow(unused_imports)]
+pub use gesture::{Handle, SelectDrag};
+#[allow(unused_imports)]
+pub use layers::DELETE_ARM_TIMEOUT_MS;
+#[allow(unused_imports)]
+pub use palette::{
+    all_glyphs, glyph_title, palette_chars, palette_tab_index, widget_kinds, Glyph,
+    GLYPH_CATEGORIES, GLYPH_TAB, PALETTE_TABS, PALETTE_TAB_IDS,
+};
+#[allow(unused_imports)]
+pub use tools::{box_style_label, box_style_next, LayerHit, PickerRow, Tool, Toggle};
+#[allow(unused_imports)]
+pub use widgets::MAX_WIDGET_SPAN;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ScrollBar {
+    Colors,
+    Palette,
+    Layers,
+    Widgets,
+    Dialog,
+}
+
+/// Live scrollbar-thumb drag. `grab` is the press pointer's offset into
+/// the thumb (stored-scroll panels move absolutely, so the thumb never
+/// jumps); `from`/`tr0` are the press-time value + track row (the dialog
+/// list follows the selection, so it moves relatively instead).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ScrollDrag {
+    pub kind: ScrollBar,
+    pub grab: usize,
+    pub from: usize,
+    pub tr0: usize,
+}
+
+/// Interactive state: `doc` + `history` are the source of truth; `scratch`
+/// is the live preview drawn above the stack and committed on release.
+pub struct App {
+    pub doc: Document,
+    pub history: History,
+    pub scratch: Layer,
+    pub tool: Tool,
+    pub ch: String,
+    pub fg: PaintColor,
+    /// Foreground pot is the colors-panel empty row (`-empty-`). Painting
+    /// then uses the live theme foreground; the pot itself is empty.
+    pub fg_empty: bool,
+    pub bg: Option<PaintColor>,
+    /// Session clipboard for Super+C/X/V (colors intact; see
+    /// [`Clipboard`]). Empty until the first copy/cut.
+    pub clipboard: Clipboard,
+    /// Copy flash: while live, the copied selection renders BOLD so the
+    /// copy is visible (the canvas bottom shows no status line).
+    /// Set on every successful copy; cleared by [`App::expire_copy_flash`].
+    pub copy_flash_until: Option<Instant>,
+    pub box_style: draw::BoxStyle,
+    pub arrow: bool,
+    pub cursor: (i32, i32),
+    pub viewport: (i32, i32),
+    /// Last rendered canvas size in cells (refreshed every frame by
+    /// [`App::ensure_cursor_visible`]): the fill bucket's screen clamp.
+    pub visible: (i32, i32),
+    pub palette_tab: usize,
+    pub palette_scroll: usize,
+    pub glyph_category: usize,
+    pub palette_search: String,
+    pub search_focused: bool,
+    /// Tool-picker focus (`Ctrl-T`): single letters select tools instead of
+    /// typing or drawing, so plain keys stay free for text.
+    pub tools_focused: bool,
+    /// Bold/Italic style Text input; the outline shape is `box_style`.
+    pub bold: bool,
+    pub italic: bool,
+    /// Sticky gesture locks, a fallback for held Shift which many terminals
+    /// hijack for text selection: square-lock constrains Box drags, h-first
+    /// lock flips Line bends. Cleared on tool switch.
+    pub square_lock: bool,
+    pub hfirst_lock: bool,
+    pub colors_scroll: usize,
+    pub preview_dark: bool,
+    pub file_dialog: Option<FileDialog>,
+    pub status_msg: String,
+    pub text_buffer: String,
+    pub file_path: Option<PathBuf>,
+    pub dirty: bool,
+    pub should_quit: bool,
+    pub last_dir: Option<PathBuf>,
+    /// Armed layer-delete confirm: first click on the red x arms, a second
+    /// click on the same x deletes. Goes stale after
+    /// [`DELETE_ARM_TIMEOUT_MS`].
+    pub pending_delete_layer: Option<usize>,
+    pub pending_delete_at: Option<Instant>,
+    /// Inline layer rename from a double-click: `(layer idx, buffer)`.
+    /// While `Some`, all non-Ctrl keys feed the buffer.
+    pub renaming_layer: Option<(usize, String)>,
+    /// Scroll offset of the layers list (the add row is content row 0).
+    pub layers_scroll: usize,
+    /// Scroll offset of the tools rail (a window over [`PickerRow::ROWS`]).
+    pub tools_scroll: usize,
+    pub widgets_scroll: usize,
+    /// Last layers-panel click for double-click rename detection.
+    pub last_layer_click: Option<(LayerHit, Instant)>,
+    /// Process working directory captured at startup: a pathless Save/Load
+    /// dialog starts here rather than in a stale `last_dir`.
+    pub startup_dir: Option<PathBuf>,
+    /// Directory remembered during this session (successful load/save or
+    /// dialog confirm). Beats `startup_dir`; the bound file's parent beats
+    /// both.
+    pub session_dir: Option<PathBuf>,
+    pending_overwrite: Option<PathBuf>,
+    /// Unsaved-work choice modal (Save / Discard / Cancel), set when Load,
+    /// New, or Quit is requested with a dirty document. Rendered in the
+    /// dialog chrome; the parked intent runs on Save/Discard.
+    pub unsaved: Option<AfterSave>,
+    /// SaveAs-chain return: a pathless Save parks the intent here while the
+    /// SaveAs dialog runs; a successful confirm resumes it.
+    pub after_save: Option<AfterSave>,
+    /// Stroke anchor on the document grid (press cell for drag tools).
+    anchor: Option<(i32, i32)>,
+    /// A left-button stroke is in flight.
+    drawing: bool,
+    /// Right-button Box/Line gesture in flight (forced square / axis-first).
+    /// Kept separate from `drawing` so right strokes never tangle with left.
+    pub right_drawing: bool,
+    /// Scrollbar-thumb drag in flight (every panel bar + the dialog list):
+    /// a thumb press grabs it, drag moves the scroll/selection.
+    pub scroll_drag: Option<ScrollDrag>,
+    /// Origin of a live text session (typing moves the cursor away from it).
+    text_start: Option<(i32, i32)>,
+    /// Screen cell + viewport origin captured at middle-drag pan start.
+    pan_anchor: Option<(u16, u16, (i32, i32))>,
+    /// Armed widget kind from the Widgets panel (next canvas drag stamps it;
+    /// Shift keeps it armed for repeats).
+    pub pending_widget: Option<String>,
+    pub selected_widget: Option<usize>,
+    /// In-progress select/stamp drag (a rubber-band uses anchor + `None`).
+    select_drag: Option<SelectDrag>,
+    /// Selection captured at press time (move-begin detection + rubber
+    /// adjust from the opposite corner).
+    sel_at_press: Option<Rect>,
+    /// Selection captured at gesture start and committed into the undo entry,
+    /// so undo restores what the user had before the gesture.
+    gesture_sel: Option<Rect>,
+    /// Exact cells of a multi-entity selection (Shift-click accumulation).
+    /// `None` means a plain rect whose move takes every active-layer cell
+    /// inside it.
+    sel_cells: Option<HashSet<(i32, i32)>>,
+    /// Widget entities in a multi-selection; their rects move with the cells.
+    pub sel_widgets: Vec<usize>,
+    /// User options (panel toggles), persisted on change.
+    pub options: Options,
+    /// Command-palette overlay (`Ctrl-K` / `:` in vim).
+    pub command: Option<CommandPalette>,
+    /// Options overlay (`Ctrl-,`).
+    pub options_open: bool,
+    pub options_sel: usize,
+    /// Keyboard cheat-sheet overlay (F3).
+    pub help_open: bool,
+}
+
+impl App {
+    pub fn new(doc: Document, file_path: Option<PathBuf>) -> Self {
+        let palette_tab = palette_tab_index(&doc.palette_tab);
+        let preview_dark = doc.preview_dark;
+        let startup_dir = std::env::current_dir()
+            .ok()
+            .filter(|p| p.is_dir());
+        Self {
+            doc,
+            history: History::new(),
+            scratch: Layer::new(),
+            tool: Tool::Pencil,
+            ch: "─".to_string(),
+            fg: PaintColor::Theme("foreground".to_string()),
+            fg_empty: false,
+            bg: None,
+            clipboard: Clipboard::default(),
+            copy_flash_until: None,
+            box_style: draw::BoxStyle::Light,
+            arrow: false,
+            cursor: (0, 0),
+            viewport: (0, 0),
+            visible: (80, 24),
+            palette_tab,
+            palette_scroll: 0,
+            glyph_category: 0,
+            palette_search: String::new(),
+            search_focused: false,
+            tools_focused: false,
+            bold: false,
+            italic: false,
+            square_lock: false,
+            hfirst_lock: false,
+            colors_scroll: 0,
+            preview_dark,
+            file_dialog: None,
+            status_msg: "click-drag draws · wheel scrolls · middle-drag pans · right-click picks · Ctrl-S saves"
+                .to_string(),
+            text_buffer: String::new(),
+            file_path,
+            dirty: false,
+            should_quit: false,
+            last_dir: Self::read_lastdir(),
+            pending_delete_layer: None,
+            pending_delete_at: None,
+            renaming_layer: None,
+            layers_scroll: 0,
+            tools_scroll: 0,
+            widgets_scroll: 0,
+            last_layer_click: None,
+            startup_dir,
+            session_dir: None,
+            pending_overwrite: None,
+            unsaved: None,
+            after_save: None,
+            anchor: None,
+            drawing: false,
+            right_drawing: false,
+            scroll_drag: None,
+            text_start: None,
+            pan_anchor: None,
+            pending_widget: None,
+            selected_widget: None,
+            select_drag: None,
+            sel_at_press: None,
+            gesture_sel: None,
+            sel_cells: None,
+            sel_widgets: Vec::new(),
+            options: Options::load(),
+            command: None,
+            options_open: false,
+            options_sel: 0,
+            help_open: false,
+        }
+    }
+
+    pub fn set_status(&mut self, msg: impl Into<String>) {
+        self.status_msg = msg.into();
+    }
+
+    pub fn fg_label(&self) -> String {
+        if self.fg_empty {
+            "empty".to_string()
+        } else {
+            Self::paint_label(&self.fg)
+        }
+    }
+
+    /// Color actually painted while the fg pot is empty: the live theme
+    /// foreground, so a stroke is still visible.
+    pub fn ink(&self) -> PaintColor {
+        if self.fg_empty {
+            PaintColor::Theme("foreground".to_string())
+        } else {
+            self.fg.clone()
+        }
+    }
+
+    /// Background pot label for the status bar (`None` → `"-"`).
+    pub fn bg_label(&self) -> String {
+        self.bg
+            .as_ref()
+            .map(Self::paint_label)
+            .unwrap_or_else(|| "-".to_string())
+    }
+
+    /// Label for a paint colour in statuses (its theme variable name).
+    fn paint_label(p: &PaintColor) -> String {
+        p.name().to_string()
+    }
+
+    /// Resolve the cursor off wide-char continuation guards. The canvas is
+    /// infinite: no grid clamping, the cursor roams free.
+    pub fn clamp_cursor(&mut self) {
+        if self.doc.is_continuation(self.cursor.0, self.cursor.1) && self.cursor.0 > 0 {
+            self.cursor.0 -= 1;
+        }
+    }
+
+    /// Wide-aware step (horizontal skips continuation guards via the model).
+    pub fn move_cursor(&mut self, dx: i32, dy: i32) {
+        if dx != 0 {
+            self.cursor.0 = self.doc.cursor_step_x(self.cursor.0, self.cursor.1, dx);
+        }
+        if dy != 0 {
+            self.cursor.1 += dy;
+        }
+        self.clamp_cursor();
+    }
+
+    /// Scroll the viewport just enough to keep the cursor visible.
+    pub fn ensure_cursor_visible(&mut self, canvas_w: i32, canvas_h: i32) {
+        if canvas_w <= 0 || canvas_h <= 0 {
+            return;
+        }
+        // Refresh the known screen size (fill-bucket clamp).
+        self.visible = (canvas_w, canvas_h);
+        let (cx, cy) = self.cursor;
+        let (ox, oy) = self.viewport;
+        let mut nox = ox;
+        let mut noy = oy;
+        if cx < ox {
+            nox = cx;
+        } else if cx >= ox + canvas_w {
+            nox = cx - canvas_w + 1;
+        }
+        if cy < oy {
+            noy = cy;
+        } else if cy >= oy + canvas_h {
+            noy = cy - canvas_h + 1;
+        }
+        // Infinite canvas: the viewport roams free (may go negative).
+        self.viewport = (nox, noy);
+    }
+
+    pub fn start_pan(&mut self, col: u16, row: u16) {
+        self.pan_anchor = Some((col, row, self.viewport));
+    }
+
+    /// Drag the viewport by the screen delta from the pan anchor.
+    pub fn update_pan(&mut self, col: u16, row: u16) {
+        if let Some((c0, r0, (ox, oy))) = self.pan_anchor {
+            self.viewport = (
+                ox - (col as i32 - c0 as i32),
+                oy - (row as i32 - r0 as i32),
+            );
+        }
+    }
+
+    pub fn end_pan(&mut self) {
+        self.pan_anchor = None;
+    }
+
+    /// Clamp a stored scroll offset after moving it `dir` rows. `visible` is
+    /// the on-screen row count, so the last content row stays reachable.
+    fn scroll_rows(scroll: &mut usize, dir: i32, total_rows: usize, visible: usize) {
+        let max = total_rows.saturating_sub(visible.max(1));
+        let next = *scroll as i32 + dir;
+        *scroll = next.clamp(0, max as i32) as usize;
+    }
+
+    /// Jump the cursor to the first column of the visible row.
+    pub fn key_move_to_home(&mut self) {
+        self.cursor.0 = self.viewport.0;
+        self.clamp_cursor();
+    }
+
+    /// Jump the cursor to the last visible column.
+    pub fn key_move_to_end(&mut self) {
+        self.cursor.0 = self.viewport.0 + self.visible.0.max(1) - 1;
+        self.clamp_cursor();
+    }
+
+    /// Jump to the top-left of the viewport.
+    pub fn key_move_to_origin(&mut self) {
+        self.cursor = self.viewport;
+    }
+
+    /// Pan the viewport by one step (3 cells) in `(dx, dy)`.
+    pub fn scroll_viewport(&mut self, dx: i32, dy: i32) {
+        self.viewport.0 += 3 * dx;
+        self.viewport.1 += 3 * dy;
+    }
+
+    /// Center the viewport on the cursor.
+    pub fn center_cursor(&mut self) {
+        self.viewport.0 = self.cursor.0 - self.visible.0.max(1) / 2;
+        self.viewport.1 = self.cursor.1 - self.visible.1.max(1) / 2;
+    }
+
+    pub fn open_options(&mut self) {
+        self.options_open = true;
+        self.options_sel = 0;
+    }
+
+    pub fn options_close(&mut self) {
+        self.options_open = false;
+    }
+
+    pub fn options_move(&mut self, dir: i32) {
+        let n = self.options.rows().len();
+        if n == 0 {
+            return;
+        }
+        self.options_sel = ((self.options_sel as i32 + dir).rem_euclid(n as i32)) as usize;
+    }
+
+    /// Cycle the highlighted option and persist it.
+    pub fn options_cycle(&mut self, dir: i32) {
+        let rows = self.options.rows();
+        if rows.is_empty() {
+            return;
+        }
+        self.options_sel = self.options_sel.min(rows.len() - 1);
+        let id = rows[self.options_sel].id;
+        self.options.cycle(id, dir);
+        // Tests skip the write so they never touch the developer's config.
+        if !cfg!(test) {
+            self.options.save();
+        }
+    }
+
+    pub fn open_command_palette(&mut self) {
+        self.command = Some(CommandPalette::new());
+    }
+
+    pub fn toggle_help(&mut self) {
+        self.help_open = !self.help_open;
+    }
+
+    pub fn help_close(&mut self) {
+        self.help_open = false;
+    }
+
+    pub fn command_close(&mut self) {
+        self.command = None;
+    }
+
+    pub fn command_run(&mut self) {
+        let Some(cp) = self.command.as_ref() else {
+            return;
+        };
+        let filtered = cp.filtered();
+        let action = filtered.get(cp.sel).copied();
+        self.command = None;
+        if let Some(a) = action {
+            crate::keys::apply(self, a);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) mod test_support {
+    use std::path::PathBuf;
+
+    use omaframe::model::{Document, PaintColor};
+
+    use crate::app::{App, Tool};
+
+    pub fn test_doc() -> Document {
+        Document::new("t", 80, 24)
+    }
+
+    /// Theme variable for an ANSI slot, for legible test colours.
+    pub fn theme_name(slot: u8) -> PaintColor {
+        PaintColor::theme(omaframe::theme::name_for_slot(slot).expect("slot 0-15"))
+    }
+
+    /// Unique temp dir per test (pid-tagged; removed by the test).
+    pub fn tempdir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("omaframe-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    pub fn draw_test_box(app: &mut App) {
+        app.set_tool(Tool::Box);
+        app.start_stroke(1, 1, false);
+        app.update_stroke(5, 3, false);
+        app.end_stroke();
+        assert_eq!(app.doc.cell(1, 1).unwrap().ch, "┌");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omaframe::model::Cell;
+    use crate::app::test_support::*;
+
+    #[test]
+    fn cursor_roams_free_and_off_guards() {
+        // Infinite canvas: no grid clamping; wide-char guards resolve to the
+        // anchor cell.
+        let mut app = App::new(test_doc(), None);
+        app.cursor = (999, -5);
+        app.clamp_cursor();
+        assert_eq!(app.cursor, (999, -5));
+        app.cursor = (-3, 99);
+        app.clamp_cursor();
+        assert_eq!(app.cursor, (-3, 99));
+
+        let mut patch = Layer::new();
+        patch.set(5, 5, Cell::new("漢", theme_name(1), None));
+        assert!(app.history.commit(&mut app.doc, &patch));
+        app.cursor = (6, 5);
+        app.clamp_cursor();
+        assert_eq!(app.cursor, (5, 5));
+
+        assert_eq!(app.doc.cursor_step_x(4, 5, 1), 5);
+        assert_eq!(app.doc.cursor_step_x(5, 5, 1), 7);
+        assert_eq!(app.doc.cursor_step_x(7, 5, -1), 5);
+    }
+}

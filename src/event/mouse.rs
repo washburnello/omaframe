@@ -1,0 +1,714 @@
+//! Mouse routing: panel hit-tests in precedence order, canvas gestures,
+//! wheel scrolling and live scrollbar drags.
+
+use std::time::Instant;
+
+use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
+use ratatui::layout::Rect;
+
+use omaframe::model::PaintColor;
+use omaframe::theme;
+
+use crate::app::{self, App, LayerHit, PickerRow, Tool};
+use crate::ui::{self, LayoutAreas};
+
+use super::dialogs::handle_modal_mouse;
+
+/// A canvas gesture while renaming commits the pending name first.
+fn handle_canvas_press(app: &mut App, doc_pos: (i32, i32), shift: bool) {
+    if app.is_renaming_layer() {
+        app.commit_layer_rename();
+    }
+    app.start_stroke(doc_pos.0, doc_pos.1, shift);
+}
+
+/// Swatch colour for a [`theme::ColorRow::Entry`] address. `None` only when
+/// the address is stale (theme reloaded mid-click). Callers build the groups
+/// once per event and share them across every lookup.
+fn color_at(groups: &[theme::ColorGroup], group: usize, index: usize) -> Option<PaintColor> {
+    groups
+        .get(group)?
+        .entries
+        .get(index)
+        .map(|e| e.color.clone())
+}
+
+/// Thumb press grabs the thumb (with its grab offset) instead of running the
+/// panel's click action. Consulted after the menu and before every panel
+/// click handler: a thumb press must not pick a colour, stamp a char, or
+/// select a layer on its way into a drag.
+fn check_scroll_thumbs(
+    app: &App,
+    areas: &LayoutAreas,
+    col: u16,
+    row: u16,
+) -> Option<app::ScrollDrag> {
+    let grab = |kind, rect: Rect, total: usize, scroll: usize| -> Option<app::ScrollDrag> {
+        ui::bar_thumb_grab(rect, total, scroll, col, row).map(|grab| app::ScrollDrag {
+            kind,
+            grab,
+            from: scroll,
+            tr0: row.saturating_sub(rect.y).saturating_sub(1) as usize,
+        })
+    };
+    if let Some(d) = grab(
+        app::ScrollBar::Colors,
+        areas.colors,
+        ui::colors_total_rows(),
+        app.colors_scroll,
+    ) {
+        return Some(d);
+    }
+    let cols = ui::palette_grid_cols(areas).max(1);
+    let palette_rows = app.palette_visible().len().div_ceil(cols);
+    if let Some(d) = grab(
+        app::ScrollBar::Palette,
+        areas.palette_grid,
+        palette_rows,
+        app.palette_scroll,
+    ) {
+        return Some(d);
+    }
+    if let Some(d) = grab(
+        app::ScrollBar::Layers,
+        areas.layer_rows,
+        1 + app.doc.layers.len(),
+        app.layers_scroll,
+    ) {
+        return Some(d);
+    }
+    grab(
+        app::ScrollBar::Widgets,
+        areas.widget_rows,
+        app::widget_kinds().len(),
+        app.widgets_scroll,
+    )
+}
+
+/// Live thumb drag for a panel bar (dialog drags run through the modal gate
+/// instead). Totals and geometry are recomputed per event so a resize or list
+/// change mid-drag cannot strand the mapping; a vanished bar keeps the scroll.
+fn apply_scroll_drag(app: &mut App, areas: &LayoutAreas, row: u16) {
+    let Some(drag) = app.scroll_drag else { return };
+    let cols = ui::palette_grid_cols(areas).max(1);
+    let palette_rows = app.palette_visible().len().div_ceil(cols);
+    let (total, rect) = match drag.kind {
+        app::ScrollBar::Colors => (ui::colors_total_rows(), areas.colors),
+        app::ScrollBar::Palette => (palette_rows, areas.palette_grid),
+        app::ScrollBar::Layers => (1 + app.doc.layers.len(), areas.layer_rows),
+        app::ScrollBar::Widgets => (app::widget_kinds().len(), areas.widget_rows),
+        app::ScrollBar::Dialog => return,
+    };
+    // Signed track row below the ▲ (overshoot clamps inside the math).
+    let tr = row as i32 - rect.y as i32 - 1;
+    let Some(scroll) =
+        ui::scrollbar_drag_scroll(total, rect.height as usize, tr, drag.grab)
+    else {
+        return;
+    };
+    match drag.kind {
+        app::ScrollBar::Colors => app.colors_scroll = scroll,
+        app::ScrollBar::Palette => app.palette_scroll = scroll,
+        app::ScrollBar::Layers => app.layers_scroll = scroll,
+        app::ScrollBar::Widgets => app.widgets_scroll = scroll,
+        app::ScrollBar::Dialog => {}
+    }
+}
+
+/// One mouse event, already mapped to screen cells.
+#[derive(Clone, Copy)]
+pub(crate) struct MouseInput {
+    pub(crate) kind: MouseEventKind,
+    pub(crate) col: u16,
+    pub(crate) row: u16,
+    pub(crate) mods: KeyModifiers,
+}
+
+pub(crate) fn handle_mouse(
+    app: &mut App,
+    areas: &LayoutAreas,
+    term: Rect,
+    m: MouseInput,
+) {
+    let MouseInput { kind, col, row, mods } = m;
+    if app.command.is_some() || app.options_open || app.help_open || !app.options.mouse_enabled {
+        return;
+    }
+    if app.file_dialog.is_some() || app.unsaved.is_some() {
+        handle_modal_mouse(app, term, kind, col, row);
+        return;
+    }
+    let shift = mods.contains(KeyModifiers::SHIFT);
+    // Built once per event: allocating the groups per swatch lookup is not.
+    let groups = theme::color_groups();
+    match kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            handle_left_down(app, areas, &groups, col, row, shift)
+        }
+        MouseEventKind::Drag(MouseButton::Left) => {
+            if app.scroll_drag.is_some() {
+                apply_scroll_drag(app, areas, row);
+            } else if app.tool == Tool::Pan {
+                app.update_pan(col, row);
+            } else if let Some(pos) = ui::hit_canvas(areas, app, col, row) {
+                app.update_stroke(pos.0, pos.1, shift);
+            }
+        }
+        MouseEventKind::Up(MouseButton::Left) => {
+            if app.scroll_drag.take().is_some() {
+                return;
+            }
+            app.end_pan();
+            // A right-button Box/Line gesture owns its own release.
+            if !app.right_drawing {
+                app.end_stroke();
+            }
+        }
+        MouseEventKind::Down(MouseButton::Right) => {
+            handle_right_down(app, areas, &groups, col, row)
+        }
+        MouseEventKind::Drag(MouseButton::Right) => {
+            if app.right_drawing {
+                if let Some(pos) = ui::hit_canvas(areas, app, col, row) {
+                    app.update_stroke(pos.0, pos.1, true);
+                }
+            }
+        }
+        MouseEventKind::Up(MouseButton::Right) => {
+            if app.right_drawing {
+                app.right_drawing = false;
+                app.end_stroke();
+            }
+        }
+        // Middle-drag pans anywhere, not just over the canvas.
+        MouseEventKind::Down(MouseButton::Middle) => app.start_pan(col, row),
+        MouseEventKind::Drag(MouseButton::Middle) => app.update_pan(col, row),
+        MouseEventKind::Up(MouseButton::Middle) => app.end_pan(),
+        MouseEventKind::ScrollDown => handle_wheel(app, areas, col, row, 1, shift),
+        MouseEventKind::ScrollUp => handle_wheel(app, areas, col, row, -1, shift),
+        MouseEventKind::Moved => {
+            if let Some(pos) = ui::hit_canvas(areas, app, col, row) {
+                if !stroke_active(app) {
+                    app.cursor = pos;
+                    app.clamp_cursor();
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Left press, in precedence order. Each panel handler reports whether it
+/// owned the click, so the first hit wins and canvas comes last.
+fn handle_left_down(
+    app: &mut App,
+    areas: &LayoutAreas,
+    groups: &[theme::ColorGroup],
+    col: u16,
+    row: u16,
+    shift: bool,
+) {
+    if let Some(action) = ui::hit_menu(areas, col, row) {
+        menu_action(app, action);
+        return;
+    }
+    if let Some(drag) = check_scroll_thumbs(app, areas, col, row) {
+        app.scroll_drag = Some(drag);
+        return;
+    }
+    if handle_colors_click(app, areas, groups, col, row) {
+        return;
+    }
+    if handle_tools_click(app, areas, col, row) {
+        return;
+    }
+    if handle_palette_left(app, areas, col, row) {
+        return;
+    }
+    if handle_widgets_click(app, areas, col, row) {
+        return;
+    }
+    if handle_layers_click(app, areas, col, row) {
+        return;
+    }
+    if let Some(pos) = ui::hit_canvas(areas, app, col, row) {
+        handle_canvas_click(app, pos, col, row, shift);
+    }
+}
+
+fn handle_canvas_click(
+    app: &mut App,
+    pos: (i32, i32),
+    col: u16,
+    row: u16,
+    shift: bool,
+) {
+    if app.tool == Tool::Pan {
+        app.start_pan(col, row);
+    } else if app.pending_widget.is_some() {
+        // An armed widget stamp bypasses the active tool.
+        app.start_stamp(pos.0, pos.1, shift);
+    } else {
+        handle_canvas_press(app, pos, shift);
+    }
+}
+
+fn handle_colors_click(
+    app: &mut App,
+    areas: &LayoutAreas,
+    groups: &[theme::ColorGroup],
+    col: u16,
+    row: u16,
+) -> bool {
+    let total = ui::colors_total_rows();
+    let visible = areas.colors.height as usize;
+    match ui::hit_colors_bar(areas, app, col, row) {
+        Some(ui::BarHit::Up) => app.scroll_colors(-1, total, visible),
+        Some(ui::BarHit::Down) => app.scroll_colors(1, total, visible),
+        Some(ui::BarHit::Jump(tr)) => {
+            app.colors_scroll = ui::bar_track_target(total, visible, tr);
+        }
+        None => match ui::hit_colors(areas, app, col, row) {
+            Some(row_idx) => handle_colors_left(app, groups, row_idx),
+            None => return false,
+        },
+    }
+    true
+}
+
+fn handle_tools_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) -> bool {
+    let total = PickerRow::ROWS.len();
+    let visible = areas.tools.height as usize;
+    if let Some(bar) = ui::hit_tools_bar(areas, app.tools_scroll, col, row) {
+        match bar {
+            ui::BarHit::Up => app.scroll_tools(-1, total, visible),
+            ui::BarHit::Down => app.scroll_tools(1, total, visible),
+            ui::BarHit::Jump(tr) => {
+                app.tools_scroll = ui::bar_track_target(total, visible, tr);
+            }
+        }
+        return true;
+    }
+    if let Some(hit) = ui::hit_tool(areas, app.tools_scroll, col, row) {
+        match hit {
+            PickerRow::Tool(t) => app.set_tool(t),
+            PickerRow::Toggle(tg) => app.toggle_option(tg),
+            PickerRow::Sep => {}
+        }
+        return true;
+    }
+    false
+}
+
+fn handle_widgets_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) -> bool {
+    let kinds = app::widget_kinds();
+    let n = kinds.len();
+    let cw = ui::widgets_content_w(areas, n, app.widgets_scroll);
+    let visible = areas.widget_rows.height as usize;
+    if let Some(idx) = ui::hit_widgets(areas, n, cw, app.widgets_scroll, col, row) {
+        if let Some(kind) = kinds.get(idx) {
+            app.arm_widget(kind);
+        }
+        return true;
+    }
+    if let Some(bar) = ui::hit_widgets_bar(areas, n, app.widgets_scroll, col, row) {
+        match bar {
+            ui::BarHit::Up => app.scroll_widgets(-1, n, visible),
+            ui::BarHit::Down => app.scroll_widgets(1, n, visible),
+            ui::BarHit::Jump(tr) => {
+                app.widgets_scroll = ui::bar_track_target(n, visible, tr);
+            }
+        }
+        return true;
+    }
+    false
+}
+
+/// Layers panel: title-bar reorder arrows, then the scrollbar, then rows.
+fn handle_layers_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) -> bool {
+    let n = app.doc.layers.len();
+    if let Some(dir) = ui::hit_layer_reorder(areas, col, row) {
+        app.move_active_layer(dir);
+        return true;
+    }
+    let total = 1 + n;
+    let visible = areas.layer_rows.height as usize;
+    if let Some(bar) = ui::hit_layers_bar(areas, n, app.layers_scroll, col, row) {
+        match bar {
+            ui::BarHit::Up => app.scroll_layers(-1, total, visible),
+            ui::BarHit::Down => app.scroll_layers(1, total, visible),
+            ui::BarHit::Jump(tr) => {
+                app.layers_scroll = ui::bar_track_target(total, visible, tr);
+            }
+        }
+        return true;
+    }
+    let content_w = ui::layers_content_w(areas, n);
+    if let Some(hit) = ui::hit_layers(areas, n, content_w, app.layers_scroll, col, row) {
+        handle_layer_hit(app, hit);
+        return true;
+    }
+    false
+}
+
+/// Double-click interval for layer rename (second press on the same body row
+/// starts the inline editor).
+const LAYER_DBLCLICK_MS: u128 = 500;
+
+/// Layers-panel clicks: add row, eye toggle, body activate (double-click
+/// renames unless the layer is the protected bottom one), red-x two-step
+/// delete (active, unprotected rows only — elsewhere the click activates).
+/// A pending rename commits first so clicking around never strands the editor.
+fn handle_layer_hit(app: &mut App, hit: LayerHit) {
+    if app.is_renaming_layer() {
+        app.commit_layer_rename();
+    }
+    let dbl = matches!(app.last_layer_click, Some((prev, t)) if prev == hit && t.elapsed().as_millis() < LAYER_DBLCLICK_MS);
+    app.last_layer_click = Some((hit, Instant::now()));
+    match hit {
+        LayerHit::Add => app.add_layer(),
+        LayerHit::Eye(idx) => app.toggle_layer_visible(idx),
+        LayerHit::Delete(idx)
+            if idx == app.doc.active && !app.is_protected_layer(idx) =>
+        {
+            app.arm_or_delete_layer(idx);
+        }
+        LayerHit::Delete(idx) | LayerHit::Body(idx) => {
+            if dbl && matches!(hit, LayerHit::Body(_)) && app.start_layer_rename(idx) {
+                return;
+            }
+            app.set_active_layer(idx);
+        }
+    }
+}
+
+fn menu_action(app: &mut App, action: ui::MenuAction) {
+    match action {
+        ui::MenuAction::New => app.new_file_request(),
+        ui::MenuAction::Save => app.menu_save(),
+        ui::MenuAction::SaveAs => app.open_save_as_dialog(),
+        ui::MenuAction::Load => app.open_load_dialog(),
+        ui::MenuAction::Quit => app.request_quit(),
+    }
+}
+
+/// Left-click in the Colors panel: headers hint, the empty row clears the fg
+/// pot, entries set the fg pot.
+fn handle_colors_left(
+    app: &mut App,
+    groups: &[theme::ColorGroup],
+    row_idx: usize,
+) {
+    match theme::color_rows().get(row_idx) {
+        Some(theme::ColorRow::Header(name)) => {
+            app.set_status(format!(
+                "{name}: left-click sets fg, right-click sets bg"
+            ));
+        }
+        Some(theme::ColorRow::Transparent) => {
+            app.set_fg_empty();
+        }
+        Some(theme::ColorRow::Entry { group, index }) => {
+            if let Some(color) = color_at(groups, *group, *index) {
+                app.set_fg(color);
+            }
+        }
+        None => {}
+    }
+}
+
+/// Left-clicks in the palette column: tabs, glyph-category stepper, search
+/// field, scroll arrows, then the grid. True when the panel consumed the
+/// click. Arrows are checked before the grid because they overwrite item
+/// cells (the `debug_assert` below locks that order).
+fn handle_palette_left(
+    app: &mut App,
+    areas: &LayoutAreas,
+    col: u16,
+    row: u16,
+) -> bool {
+    if let Some(tab) = ui::hit_palette_tab(areas, col, row) {
+        app.set_palette_tab(tab);
+        app.set_status(format!("palette: {}", app::PALETTE_TABS[tab]));
+        return true;
+    }
+    if let Some(dir) = ui::hit_palette_groups(areas, col, row) {
+        app.step_glyph_category(dir);
+        return true;
+    }
+    if ui::hit_search_field(areas, col, row) {
+        app.focus_search();
+        return true;
+    }
+    if let Some(dir) = ui::hit_palette_scroll(areas, app, col, row) {
+        // Scroll arrows page by nearly a full grid height.
+        let gh = areas.palette_grid.height as usize;
+        let page = gh.saturating_sub(1).max(1) as i32;
+        let cols = ui::palette_grid_cols(areas);
+        app.scroll_palette(dir * page, cols, gh);
+        return true;
+    }
+    if let Some(idx) = ui::hit_palette_grid(areas, app, col, row) {
+        debug_assert!(
+            ui::hit_palette_scroll(areas, app, col, row).is_none(),
+            "scroll arrows must be checked before the palette grid"
+        );
+        let items = app.palette_visible();
+        if let Some(s) = items.get(idx) {
+            app.pick_palette_char(s);
+        }
+        return true;
+    }
+    false
+}
+
+/// Right-clicks, per tool: the Colors panel sets the background pot; on the
+/// canvas Pencil picks the character (pots untouched), Box/Line start a
+/// shift-forced draw, Dropper picks the bg pot, and every other tool picks
+/// fg+bg. No right-click ever switches tools.
+fn handle_right_down(
+    app: &mut App,
+    areas: &LayoutAreas,
+    groups: &[theme::ColorGroup],
+    col: u16,
+    row: u16,
+) {
+    if let Some(row_idx) = ui::hit_colors(areas, app, col, row) {
+        match theme::color_rows().get(row_idx) {
+            Some(theme::ColorRow::Transparent) => app.set_bg(None),
+            Some(theme::ColorRow::Entry { group, index }) => {
+                if let Some(color) = color_at(groups, *group, *index) {
+                    app.set_bg(Some(color));
+                }
+            }
+            Some(theme::ColorRow::Header(_)) | None => {}
+        }
+        return;
+    }
+    if let Some(pos) = ui::hit_canvas(areas, app, col, row) {
+        match app.tool {
+            Tool::Pencil => {
+                app.pick_char_at(pos.0, pos.1);
+            }
+            Tool::Box | Tool::Line => {
+                // Draw as if Shift were held: square boxes, axis-first lines.
+                if app.is_renaming_layer() {
+                    app.commit_layer_rename();
+                }
+                app.start_stroke(pos.0, pos.1, true);
+                app.right_drawing = true;
+            }
+            Tool::Dropper => {
+                app.pick_bg_at(pos.0, pos.1);
+            }
+            _ => {
+                app.grab_at(pos.0, pos.1);
+            }
+        }
+    } else if let Some(idx) = ui::hit_palette_grid(areas, app, col, row) {
+        let items = app.palette_visible();
+        if let Some(s) = items.get(idx) {
+            app.set_status(format!(
+                "pencil char '{s}': left-click the palette to load it"
+            ));
+        }
+    }
+}
+
+/// Wheel: `dir` is +1 (down) or -1 (up). The palette grid and the panels
+/// scroll; over the canvas the wheel pans (Shift+wheel is horizontal).
+fn handle_wheel(
+    app: &mut App,
+    areas: &LayoutAreas,
+    col: u16,
+    row: u16,
+    dir: i32,
+    shift: bool,
+) {
+    if ui::over_palette_grid(areas, col, row) {
+        app.scroll_palette(
+            dir,
+            ui::palette_grid_cols(areas),
+            areas.palette_grid.height as usize,
+        );
+    } else if ui::over_tools(areas, col, row) {
+        app.scroll_tools(
+            dir,
+            PickerRow::ROWS.len(),
+            areas.tools.height as usize,
+        );
+    } else if ui::over_layers(areas, col, row) {
+        app.scroll_layers(
+            dir,
+            1 + app.doc.layers.len(),
+            areas.layer_rows.height as usize,
+        );
+    } else if ui::over_widgets(areas, col, row) {
+        app.scroll_widgets(
+            dir,
+            app::widget_kinds().len(),
+            areas.widget_rows.height as usize,
+        );
+    } else if ui::over_colors(areas, col, row) {
+        app.scroll_colors(
+            dir,
+            theme::color_rows().len(),
+            areas.colors.height as usize,
+        );
+    } else if ui::over_canvas(areas, col, row) {
+        if shift {
+            app.viewport.0 += 3 * dir;
+        } else {
+            app.viewport.1 += 3 * dir;
+        }
+    }
+}
+
+/// Whether a canvas gesture is in flight. `App` keeps `drawing` private, so
+/// this infers it from the scratch layer or a live text session.
+fn stroke_active(app: &App) -> bool {
+    !app.scratch.is_empty() || app.is_text_session()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crossterm::event::KeyCode;
+    use omaframe::model::{Document, PaintColor};
+
+    use crate::event::handle_key;
+    use crate::event::test_support::{dirty_app, isolated_root, mouse};
+    use crate::term_area;
+
+    #[test]
+    fn unsaved_modal_owns_mouse() {
+        let term = term_area(80, 24);
+        let root = isolated_root("unsaved-mouse");
+        let mut app = dirty_app(Some(root.join("m.oframe")));
+        app.new_file_request();
+        assert!(app.unsaved.is_some());
+        let u = ui::unsaved_layout(term).expect("fits");
+        let areas = ui::compute_layout(term, app.doc.layers.len(), app.palette_tab);
+        handle_mouse(
+            &mut app,
+            &areas,
+            term,
+            mouse(MouseEventKind::Down(MouseButton::Left), 0, 0),
+        );
+        assert!(app.unsaved.is_some(), "outside the buttons does nothing");
+        handle_mouse(
+            &mut app,
+            &areas,
+            term,
+            mouse(MouseEventKind::Down(MouseButton::Left), u.discard.x + 4, u.discard.y),
+        );
+        assert!(app.unsaved.is_none() && !app.dirty);
+        assert_eq!(app.doc.cell(2, 2), None, "discard blanks the canvas");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn layer_panel_rename_and_delete_own_keys() {
+        let mut app = App::new(Document::new("t", 80, 24), None);
+        let n = app.doc.layers.len();
+        handle_layer_hit(&mut app, LayerHit::Add);
+        assert_eq!(app.doc.layers.len(), n + 1);
+        assert_eq!(app.doc.active, n, "add creates on top and activates");
+        // Body click activates; an immediate second click renames.
+        handle_layer_hit(&mut app, LayerHit::Body(1));
+        handle_layer_hit(&mut app, LayerHit::Body(1));
+        assert!(app.is_renaming_layer(), "double-click renames");
+        handle_key(&mut app, KeyCode::Char('Z'), KeyModifiers::empty());
+        handle_key(&mut app, KeyCode::Enter, KeyModifiers::empty());
+        assert_eq!(app.doc.layers[1].name, "FramesZ");
+        // Delete x arms, then deletes.
+        let top = app.doc.layers.len() - 1;
+        app.set_active_layer(top);
+        handle_layer_hit(&mut app, LayerHit::Delete(top));
+        assert_eq!(app.pending_delete_layer, Some(top));
+        handle_layer_hit(&mut app, LayerHit::Delete(top));
+        assert_eq!(app.doc.layers.len(), n);
+    }
+
+    #[test]
+    fn canvas_mouse_stroke_round_trip() {
+        let term = term_area(80, 24);
+        let mut app = App::new(Document::new("t", 80, 24), None);
+        let areas = ui::compute_layout(term, app.doc.layers.len(), app.palette_tab);
+        let (x, y) = (areas.canvas.x + 3, areas.canvas.y + 4);
+        assert_eq!(ui::hit_canvas(&areas, &app, x, y), Some((3, 4)));
+        handle_mouse(&mut app, &areas, term, mouse(MouseEventKind::Down(MouseButton::Left), x, y));
+        handle_mouse(&mut app, &areas, term, mouse(MouseEventKind::Drag(MouseButton::Left), x + 4, y));
+        handle_mouse(&mut app, &areas, term, mouse(MouseEventKind::Up(MouseButton::Left), x + 4, y));
+        assert!(app.doc.cell(3, 4).is_some(), "press painted");
+        assert!(app.doc.cell(7, 4).is_some(), "drag painted");
+        // Hover maps the same way without drawing.
+        handle_mouse(&mut app, &areas, term, mouse(MouseEventKind::Moved, x + 1, y + 1));
+        assert_eq!(app.cursor, (4, 5));
+    }
+
+    #[test]
+    fn right_click_routes_per_tool() {
+        let term = term_area(80, 24);
+        let mut app = App::new(Document::new("t", 80, 24), None);
+        // Known cell (5,5): `X` fg 9, bg 2.
+        app.set_tool(Tool::Pencil);
+        app.set_fg(PaintColor::theme("bright_red"));
+        app.set_bg(Some(PaintColor::theme("green")));
+        app.ch = "X".to_string();
+        app.start_stroke(5, 5, false);
+        app.end_stroke();
+        let areas = ui::compute_layout(term, app.doc.layers.len(), app.palette_tab);
+        let (x, y) = (areas.canvas.x + 5, areas.canvas.y + 5);
+        let right = |app: &mut App, col: u16, row: u16| {
+            handle_mouse(app, &areas, term, mouse(MouseEventKind::Down(MouseButton::Right), col, row));
+        };
+        // Pencil: character only, pots kept.
+        app.ch = "o".to_string();
+        app.set_fg(PaintColor::theme("yellow"));
+        app.set_bg(None);
+        right(&mut app, x, y);
+        assert_eq!((app.ch.as_str(), &app.fg, &app.bg), ("X", &PaintColor::theme("yellow"), &None));
+        // Dropper: bg only.
+        app.set_tool(Tool::Dropper);
+        app.set_fg(PaintColor::theme("red"));
+        right(&mut app, x, y);
+        assert_eq!((&app.fg, &app.bg), (&PaintColor::theme("red"), &Some(PaintColor::theme("green"))));
+        // Text: fg+bg.
+        app.set_tool(Tool::Text);
+        app.set_fg(PaintColor::theme("magenta"));
+        app.set_bg(None);
+        right(&mut app, x, y);
+        assert_eq!((&app.fg, &app.bg), (&PaintColor::theme("bright_red"), &Some(PaintColor::theme("green"))));
+        assert!(!app.is_text_session());
+        // Box: shift-forced square on press-drag-release.
+        app.set_tool(Tool::Box);
+        let (bx, by) = (areas.canvas.x + 10, areas.canvas.y + 10);
+        right(&mut app, bx, by);
+        assert!(app.right_drawing, "right gesture live");
+        handle_mouse(&mut app, &areas, term, mouse(MouseEventKind::Drag(MouseButton::Right), bx + 3, by + 1));
+        handle_mouse(&mut app, &areas, term, mouse(MouseEventKind::Up(MouseButton::Right), bx + 3, by + 1));
+        assert!(!app.right_drawing, "released");
+        assert_eq!(app.doc.cell(10, 10).unwrap().ch, "┌");
+        assert_eq!(app.doc.cell(13, 10).unwrap().ch, "┐", "square, not 4x2");
+    }
+
+    #[test]
+    fn menu_click_routes_and_clips() {
+        let mut app = App::new(Document::new("t", 80, 24), None);
+        let areas = ui::compute_layout(Rect::new(0, 0, 80, 24), 3, 3);
+        let q = areas.menu_quit;
+        assert_eq!(q.width, 4, "full Quit label: {q:?}");
+        assert_eq!(ui::hit_menu(&areas, q.x + 1, q.y), Some(ui::MenuAction::Quit));
+        menu_action(&mut app, ui::MenuAction::Quit);
+        assert!(app.should_quit, "Quit button quits a clean doc");
+        // Narrow bars clip the tail away entirely; New stays reachable.
+        let narrow = ui::compute_layout(Rect::new(0, 0, 60, 24), 3, 3);
+        assert_eq!(narrow.menu_quit.width, 0);
+        assert_eq!(
+            ui::hit_menu(&narrow, narrow.menu_new.x, narrow.menu_new.y),
+            Some(ui::MenuAction::New)
+        );
+    }
+}

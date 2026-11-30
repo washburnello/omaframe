@@ -226,4 +226,4 @@ Notes:
 - Narrow terminals clip trailing menu items to zero width (by design, no
   spill) — clipped actions are undiscoverable; consider overflow affordance.
 - `MenuAction::Load` was NOT renamed (behavior owners match on it in
-  `main.rs`); only the rendered label is `Open`.
+  `src/event/mouse.rs`); only the rendered label is `Open`.

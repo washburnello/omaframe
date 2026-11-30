@@ -438,8 +438,8 @@ pub fn theme_name(path: &Path) -> String {
 /// cells painted in `foreground`/slot 7 or slot 15 are inherently low-contrast
 /// there. Paint an explicit background when legibility matters.
 pub fn cell_style(
-    fg: PaintColor,
-    bg: Option<PaintColor>,
+    fg: &PaintColor,
+    bg: Option<&PaintColor>,
     theme: &Theme,
     preview_dark: bool,
 ) -> Style {
@@ -448,11 +448,8 @@ pub fn cell_style(
     } else {
         preview_light_bg(theme)
     };
-    let bg_color = bg
-        .as_ref()
-        .map(|c| resolve(c, theme))
-        .unwrap_or(preview_bg);
-    Style::default().fg(resolve(&fg, theme)).bg(bg_color)
+    let bg_color = bg.map(|c| resolve(c, theme)).unwrap_or(preview_bg);
+    Style::default().fg(resolve(fg, theme)).bg(bg_color)
 }
 
 /// Background color of the light preview surface: the theme's
@@ -624,14 +621,8 @@ const PANEL: [(&str, &[(&str, &str)]); 5] = [
 ];
 
 /// Colors-panel groups in display order: Background, Foreground, Accent,
-/// Colors, Brights.
-pub fn color_groups(theme: &Theme) -> Vec<ColorGroup> {
-    debug_assert!(
-        SLOT_FOR_NAME
-            .iter()
-            .all(|(_, s)| (*s as usize) < theme.ansi.len()),
-        "SLOT_FOR_NAME slot out of range for theme.ansi"
-    );
+/// Colors, Brights. The group structure is fixed, so no theme is needed.
+pub fn color_groups() -> Vec<ColorGroup> {
     PANEL
         .iter()
         .map(|(name, entries)| group(name, entries))
@@ -668,9 +659,9 @@ fn var(label: &str, key: &str) -> ColorEntry {
 /// Clickable Colors-panel rows in display order: each group's header and
 /// entries, plus the transparent ("none") background row directly under the
 /// Background header.
-pub fn color_rows(theme: &Theme) -> Vec<ColorRow> {
+pub fn color_rows() -> Vec<ColorRow> {
     let mut rows = Vec::new();
-    for (gi, g) in color_groups(theme).iter().enumerate() {
+    for (gi, g) in color_groups().iter().enumerate() {
         rows.push(ColorRow::Header(g.name.clone()));
         if gi == 0 {
             rows.push(ColorRow::Transparent);
@@ -775,24 +766,24 @@ color3 = "#008751" # trailing comment
         assert_eq!(resolve(PaintColor::Theme("nonsense".into()), &t), t.fg);
 
         // Transparent bg follows the preview flag.
-        let s = cell_style(PaintColor::Theme("blue".into()), None, &t, true);
+        let s = cell_style(&PaintColor::Theme("blue".into()), None, &t, true);
         assert_eq!(s.fg, Some(t.ansi[4]));
         assert_eq!(s.bg, Some(t.bg));
         assert_eq!(
-            cell_style(PaintColor::Theme("blue".into()), None, &t, false).bg,
+            cell_style(&PaintColor::Theme("blue".into()), None, &t, false).bg,
             Some(t.fg)
         );
         // light_foreground is the light-mode canvas stand-in when present.
         let light = from_toml_str("light_foreground = \"#ffffff\"\n");
         assert_eq!(preview_light_bg(&light), Color::Rgb(0xff, 0xff, 0xff));
         assert_eq!(
-            cell_style(PaintColor::Theme("blue".into()), None, &light, false).bg,
+            cell_style(&PaintColor::Theme("blue".into()), None, &light, false).bg,
             Some(Color::Rgb(0xff, 0xff, 0xff))
         );
         // Explicit bg beats the preview surface in both modes.
         let s = cell_style(
-            PaintColor::Theme("red".into()),
-            Some(PaintColor::Theme("green".into())),
+            &PaintColor::Theme("red".into()),
+            Some(&PaintColor::Theme("green".into())),
             &t,
             false,
         );
@@ -801,13 +792,13 @@ color3 = "#008751" # trailing comment
 
     #[test]
     fn color_rows_shape() {
-        let rows = color_rows(&defaults());
+        let rows = color_rows();
         // 5 headers + Transparent + 25 entries.
         assert_eq!(rows.len(), 5 + 1 + 25);
         assert_eq!(rows[0], ColorRow::Header("Background".to_string()));
         assert_eq!(rows[1], ColorRow::Transparent);
         assert_eq!(rows[2], ColorRow::Entry { group: 0, index: 0 });
-        let groups = color_groups(&defaults());
+        let groups = color_groups();
         for r in &rows {
             if let ColorRow::Entry { group, index } = r {
                 assert!(

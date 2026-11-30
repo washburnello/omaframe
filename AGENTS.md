@@ -40,15 +40,20 @@ Bazel targets below are **legacy web only** (`bazel test //client:all` etc.).
 
 ```
 src/                   # Rust TUI (primary code)
-  main.rs              # `omaframe` binary: TUI event loop + Ratatui rendering
+  main.rs              # `omaframe` binary: terminal setup/teardown, event loop
+  startup.rs           # path resolution and open-or-create at launch
+  event/               # input routing: keys, mouse, dialogs, paste
   bin/omaframe.rs      # `omaframe-export` binary: headless export CLI
   lib.rs               # library root (re-exports modules for tests)
   model.rs             # document model: grid + sparse layers + undo + export
-  app.rs               # app state, tools, gestures, file dialogs
-  ui.rs                # layout, rendering and hit-testing (menu, tools rail,
-                       # canvas, palette, colours, widgets, layers, dialogs)
-  keys.rs              # keyboard schemes (omaframe/simple/vim/retro/drawing),
-                       # action layer, options panel + command palette
+  app/                 # App state: tools, gesture (select/move/resize),
+                       # text, clipboard, layers, widgets, palette, files,
+                       # dialogs
+  ui/                  # layout, frame helpers, overlays, file dialog, and
+                       # panels/ (menu, tools, canvas, palette, colours,
+                       # layers, widgets), each with its render + hit-tests
+  keys.rs              # the key scheme, action layer, options panel +
+                       # command palette
   entity.rs            # entity detection for select/move (words, boxes, lines)
   draw.rs              # rasterization: boxes, lines, ellipses, snap/junction
   widgets.rs           # parametric widget stamps (bake to cells)
