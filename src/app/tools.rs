@@ -370,15 +370,11 @@ impl App {
             self.anchor = None;
             self.drawing = false;
         }
-        // Leaving the selection tool drops the selection and every entity
-        // gesture.
-        if self.tool == Tool::Select && t != Tool::Select {
-            self.clear_selection_state();
-        }
-        // Any in-progress gesture never survives a tool switch.
+        // The selection survives a tool switch; only an in-progress gesture
+        // never does.
         self.select_drag = None;
-        self.sel_at_press = None;
-        self.gesture_sel = None;
+        self.marquee = None;
+        self.gesture_sel = Sel::None;
         self.pending_widget = None;
         self.tool = t;
         self.refresh_hover();

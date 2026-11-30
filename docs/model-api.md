@@ -118,9 +118,8 @@ blend modes.
 
 ```rust
 pub struct HistoryEntry {
-    pub layer_idx: usize,             // layer the diff applies to
-    pub diff: Layer,                  // inverse patch: apply() to undo
-    pub selection: Option<Rect>,      // pre-gesture selection
+    pub diffs: Vec<(usize, Layer)>,   // inverse patches, one per touched layer
+    pub selection: Sel,               // pre-gesture selection (same value)
     pub widgets_before: Option<Vec<Widget>>,
     pub layers_before: Option<(Vec<NamedLayer>, usize)>,
 }
@@ -128,15 +127,18 @@ pub struct HistoryEntry {
 pub struct History {
     undo: Vec<HistoryEntry>,          // capped at 50 (MAX_UNDO)
     redo: Vec<HistoryEntry>,
-    pending_selection: Option<Rect>,
-    selection: Option<Rect>,
+    pending_selection: Sel,
+    selection: Sel,
     generation: u64,                  // bumped on commit/undo/redo
 }
 ```
 
 - `commit(doc, patch)` commits to the active layer.
 - `commit_layer(doc, idx, patch, selection)` commits to one layer.
-- `commit_full(..., widgets_before)` also snapshots the widget list.
+- `commit_multi(doc, patches, selection, widgets_before)` commits one patch
+  per layer as a single entry (a move can span layers).
+- `commit_full(..., widgets_before)` is the one-layer form and also snapshots
+  the widget list.
 - `commit_structure(doc, layers_before, active_before, selection)` records a
   whole-stack change (layer add/delete/rename/reorder) with an empty diff.
 - `generation()` is the cheap invalidation key for derived state that scans
@@ -146,7 +148,20 @@ pub struct History {
 Rules: an entry is pushed only when the diff is non-empty — except a widget
 change with identical cells, which still needs an entry. Any commit clears
 redo, even a no-op one. The stack is truncated to 50 (`drain(..len-50)`).
-Undo restores the captured selection, widgets and stack.
+Undo restores the captured selection, widgets and stack. `selection` is a
+`Sel` (a set of entities/loose cells, see `tools-spec.md` §7), so a set never
+widens into its bbox across an undo.
+
+```rust
+pub enum Sel { None, Set(Vec<Ent>) }
+pub enum Ent {
+    Box { layer: usize, rect: Rect },
+    Word { layer: usize, rect: Rect },
+    Line { layer: usize, cells: Vec<(i32, i32)> },
+    Widget { idx: usize, rect: Rect },
+    Cells { layer: usize, cells: Vec<(i32, i32)> },
+}
+```
 
 ## 6. Widgets
 

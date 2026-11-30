@@ -97,13 +97,18 @@ ends. Pick the pencil character from the palette first.
 **Text:** press `t`, `Space` to place the caret, type, `Enter` commits
 (`Shift-Enter` for a newline), `Esc` ends the session.
 
-**Select and move:** press `s`. A press picks the entity under the pointer
-(a second press inside a selection re-picks, so that box moves as a box);
-`Alt`-drag always moves the live selection. From the keyboard, `Space` picks
-the entity at the cursor, arrows drag it (or extend a rubber band started on
-empty space), `Space` ends. `Ctrl-A` selects all, `Ctrl-X` / `Ctrl-V` move by
-cut-paste, `Delete` clears. With the mouse, hovering shows what a press would
-pick on the status line at the bottom of the screen.
+**Select and move:** press `s`. A plain press picks the entity under the
+pointer and starts its move drag; `Alt`-drag moves the whole live selection,
+whatever is underneath. `Shift`-click toggles one entity (box, word, line,
+widget) in or out of the set; `Shift`-drag on empty space adds a rubber band.
+A plain rubber band selects every entity fully inside it plus the loose pencil
+cells that belong to no entity. From the keyboard, `Space` picks at the cursor,
+arrows drag or extend the band, `Space` ends. `Ctrl-A` selects everything on
+the visible layers, `Ctrl-C` / `Ctrl-X` copy or cut exactly the selected
+entities' cells, `Ctrl-V` pastes, `Delete` clears them. Switching tools or
+clicking a palette swatch keeps the selection. Dragging past the canvas edge
+clamps to the edge and auto-scrolls the viewport. Hovering shows what a press
+would pick on the status line.
 
 **Color:** `Ctrl-F` / `Ctrl-B` cycle the foreground / background pots;
 right-click a canvas cell to pick its colors, or use the dropper (`i`).

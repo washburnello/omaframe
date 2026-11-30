@@ -891,7 +891,7 @@ pub fn snap_patch(doc: &Document, layer_idx: usize, scratch: &mut Layer) {
 mod tests {
     use super::*;
     use std::collections::HashMap;
-    use crate::model::{Document, History};
+    use crate::model::{Document, History, Sel};
 
     fn ch(layer: &Layer, x: i32, y: i32) -> Option<String> {
         layer.get(x, y).map(|c| c.ch.clone())
@@ -913,7 +913,7 @@ mod tests {
             patch.set(*x, *y, Cell::new(*ch, draw_fg(), DRAW_BG.clone()));
         }
         let mut hist = History::new();
-        hist.commit_layer(&mut doc, 0, &patch, None);
+        hist.commit_layer(&mut doc, 0, &patch, Sel::None);
         doc
     }
 
@@ -1165,7 +1165,7 @@ mod tests {
         for x in 0..=2 {
             base.set(x, 0, Cell::new("─", paint(7), None));
         }
-        assert!(hist.commit_layer(&mut doc, 0, &base, None));
+        assert!(hist.commit_layer(&mut doc, 0, &base, Sel::None));
 
         let mut scratch = draw_line(1, -2, 1, 0, false);
         snap_patch(&doc, 0, &mut scratch);
@@ -1186,7 +1186,7 @@ mod tests {
         for y in 0..=2 {
             col.set(0, y, Cell::new("│", paint(7), None));
         }
-        assert!(h2.commit_layer(&mut doc2, 0, &col, None));
+        assert!(h2.commit_layer(&mut doc2, 0, &col, Sel::None));
         let mut s2 = draw_line(-2, 1, 0, 1, true);
         snap_patch(&doc2, 0, &mut s2);
         // Foot of the horizontal run meets the vertical wall.
@@ -1215,7 +1215,7 @@ mod tests {
         cross.set(2, 1, Cell::new("─", paint(7), None));
         cross.set(1, 0, Cell::new("│", paint(7), None));
         cross.set(1, 2, Cell::new("│", paint(7), None));
-        assert!(hist.commit_layer(&mut doc, 0, &cross, None));
+        assert!(hist.commit_layer(&mut doc, 0, &cross, Sel::None));
 
         // Eraser scratch deletes (2,1) (right arm).
         let mut scratch = paint_cells(&[(2, 1)], "", paint(0), None);
@@ -1259,7 +1259,7 @@ mod tests {
         base.set(1, 1, Cell::new("►", paint(7), None));
         base.set(3, 1, Cell::new("A", paint(7), None));
         base.set(5, 1, Cell::new("━", paint(7), None)); // heavy: no junction
-        assert!(hist.commit_layer(&mut doc, 0, &base, None));
+        assert!(hist.commit_layer(&mut doc, 0, &base, Sel::None));
 
         let mut scratch = draw_line(1, 0, 1, 2, false);
         let before = scratch.get(1, 1).map(|c| c.ch.clone());

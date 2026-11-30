@@ -11,16 +11,6 @@ use super::*;
 pub const MAX_WIDGET_SPAN: u32 = 4096;
 
 impl App {
-    /// The selected widget, when the live selection is exactly its rect.
-    pub(super) fn selected_widget_for(&self, sel: &Rect) -> Option<usize> {
-        self.selected_widget.filter(|idx| {
-            self.doc
-                .widgets
-                .get(*idx)
-                .is_some_and(|w| w.rect == *sel)
-        })
-    }
-
     /// Palette label → catalog kind + optional style. The Widgets panel
     /// lists state variants (`button-focused`, `radio-on`) that the catalog
     /// models as styles of one kind (`assets/widgets.toml`).
@@ -86,14 +76,12 @@ impl App {
         self.cursor = (x, y);
         self.clamp_cursor();
         // Snapshot the selection for the stamp's undo entry.
-        self.gesture_sel = self.history.selection();
+        self.gesture_sel = self.sel.clone();
         self.anchor = Some((x, y));
         self.drawing = true;
         self.scratch.clear();
         self.select_drag = Some(SelectDrag::Stamp { kind });
-        self.history.clear_selection();
-        self.clear_cell_selection();
-        self.selected_widget = None;
+        self.set_sel(Sel::None);
         self.update_stamp(x, y);
     }
 
@@ -193,13 +181,12 @@ impl App {
             &mut self.doc,
             layer_idx,
             &patch,
-            self.gesture_sel,
+            self.gesture_sel.clone(),
             widgets_before,
         ) {
             self.dirty = true;
         }
-        self.history.set_selection(Some(rect));
-        self.selected_widget = Some(idx);
+        self.set_sel(Sel::Set(vec![Ent::Widget { idx, rect }]));
         self.set_status(format!("stamped {kind} {}x{}", rect.w, rect.h));
     }
 
@@ -263,9 +250,9 @@ impl App {
         if !removed {
             return None;
         }
-        // Entity indices shifted: selections backed by them are stale.
-        self.selected_widget = None;
-        self.sel_widgets.clear();
+        // Entity indices shifted: selections backed by widgets are stale.
+        self.sel.drop_widgets();
+        self.history.selection_mut().drop_widgets();
         Some(std::mem::replace(&mut self.doc.widgets, kept))
     }
 
@@ -364,7 +351,7 @@ impl App {
             &mut self.doc,
             layer_idx,
             &patch,
-            self.gesture_sel,
+            self.gesture_sel.clone(),
             widgets_before,
         ) {
             self.dirty = true;
@@ -374,8 +361,7 @@ impl App {
         let Some(rect) = self.doc.widgets.get(idx).map(|w| w.rect) else {
             return;
         };
-        self.history.set_selection(Some(rect));
-        self.selected_widget = Some(idx);
+        self.set_sel(Sel::Set(vec![Ent::Widget { idx, rect }]));
         self.set_status(format!("resized {}x{}", rect.w, rect.h));
     }
 
@@ -447,8 +433,8 @@ mod tests {
         assert_eq!((w.rect.x, w.rect.y, w.rect.w), (0, 0, 12));
         assert!(app.doc.cell(0, 0).is_some());
         assert_eq!(app.doc.cell(0, 0).unwrap().ch, "[");
-        assert_eq!(app.history.selection(), Some(w.rect));
-        assert_eq!(app.selected_widget, Some(0));
+        assert_eq!(app.history.selection().bbox(), Some(w.rect));
+        assert!(matches!(app.sel.single(), Some(Ent::Widget { idx: 0, .. })));
         // A click (no drag) falls back to the catalog default size, and
         // Shift keeps the kind armed.
         let mut app2 = App::new(test_doc(), None);
@@ -481,7 +467,7 @@ mod tests {
         app.start_stamp(0, 0, false);
         app.update_stroke(7, 0, false);
         app.end_stroke();
-        assert_eq!(app.selected_widget, Some(0));
+        assert!(matches!(app.sel.single(), Some(Ent::Widget { idx: 0, .. })));
         let r = app.doc.widgets[0].rect;
         app.start_stroke(r.x + r.w as i32 - 1, r.y + r.h as i32 - 1, false);
         app.update_stroke(11, 0, false);
@@ -495,7 +481,10 @@ mod tests {
         app.end_stroke();
         assert_eq!(app.doc.widgets[0].rect.x, r.x + 2);
         assert_eq!(app.doc.widgets[0].rect.y, r.y + 2);
-        assert_eq!(app.history.selection(), Some(app.doc.widgets[0].rect));
+        assert_eq!(
+            app.history.selection().bbox(),
+            Some(app.doc.widgets[0].rect)
+        );
         app.undo();
         assert_eq!(app.doc.widgets[0].rect, r, "undo restores rect");
     }

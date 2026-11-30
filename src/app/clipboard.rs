@@ -49,27 +49,59 @@ impl App {
     /// text session first; pushes no undo entry.
     pub fn copy_to_clipboard(&mut self) {
         self.commit_text();
-        let from_selection = self.history.selection().is_some();
-        let rect = match self.history.selection() {
-            Some(r) => r,
-            None => match omaframe::model::content_bounds(&self.doc) {
+        let from_selection = !self.sel.is_empty();
+        // Exactly the selected entities' cells; a selection that resolves to
+        // no cells is an empty copy, never a bbox bag.
+        let selected: Vec<(usize, (i32, i32), Cell)> = if from_selection {
+            self.selection_cells()
+        } else {
+            Vec::new()
+        };
+        let mut lookup: std::collections::HashMap<(i32, i32), Cell> =
+            std::collections::HashMap::new();
+        for (_, pos, cell) in selected {
+            lookup.entry(pos).or_insert(cell);
+        }
+        let bbox = if from_selection {
+            match lookup.keys().copied().fold(None, |b: Option<Rect>, p| {
+                Some(match b {
+                    None => Rect::new(p.0, p.1, 1, 1),
+                    Some(r) => Rect::from_points(
+                        r.x.min(p.0),
+                        r.y.min(p.1),
+                        r.right().max(p.0),
+                        r.bottom().max(p.1),
+                    ),
+                })
+            }) {
                 Some(b) => b,
                 None => {
                     self.set_status("nothing to copy");
                     return;
                 }
-            },
+            }
+        } else {
+            match omaframe::model::content_bounds(&self.doc) {
+                Some(b) => b,
+                None => {
+                    self.set_status("nothing to copy");
+                    return;
+                }
+            }
         };
         // Clamp the walked area: a crafted file can report absurd bounds.
-        let w = (rect.w as usize).min(MAX_COPY_CELLS);
-        let h = (rect.h as usize).min(MAX_COPY_CELLS / w.max(1));
-        let x_end = rect.x.saturating_add(w as i32);
-        let y_end = rect.y.saturating_add(h as i32);
+        let w = (bbox.w as usize).min(MAX_COPY_CELLS);
+        let h = (bbox.h as usize).min(MAX_COPY_CELLS / w.max(1));
+        let x_end = bbox.x.saturating_add(w as i32);
+        let y_end = bbox.y.saturating_add(h as i32);
         let mut lines = Vec::new();
-        for y in rect.y..y_end {
+        for y in bbox.y..y_end {
             let mut line = Vec::new();
-            for x in rect.x..x_end {
-                line.push(self.doc.cell(x, y).map(|c| StyledChar {
+            for x in bbox.x..x_end {
+                let picked = lookup.get(&(x, y)).cloned().or_else(|| {
+                    (!from_selection).then(|| self.doc.cell(x, y)).flatten()
+                });
+                line.push(picked.map(|c| StyledChar {
                     ch: c.ch.clone(),
                     fg: c.fg.clone(),
                     bg: c.bg.clone(),
@@ -121,7 +153,7 @@ impl App {
     /// the delete; the copy pushes none). No selection → no-op.
     pub fn cut_selection(&mut self) {
         self.commit_text();
-        if self.history.selection().is_none() {
+        if self.sel.is_empty() {
             self.set_status("nothing to cut");
             return;
         }
@@ -195,7 +227,7 @@ impl App {
     /// Gaps never paint. Empty result commits nothing; otherwise one
     /// undo entry.
     fn stamp_paste(&mut self, lines: Vec<Vec<Option<StyledChar>>>) {
-        let patch = match self.history.selection() {
+        let patch = match self.sel.bbox() {
             Some(r) => Self::layout_into_rect(lines, &r),
             None => Self::layout_at_cursor(lines, self.cursor),
         };
@@ -203,7 +235,7 @@ impl App {
             self.set_status("nothing to paste");
             return;
         }
-        self.history.set_pending_selection(None);
+        self.history.set_pending_selection(Sel::None);
         if self.history.commit(&mut self.doc, &patch) {
             self.dirty = true;
             self.set_status("pasted");
@@ -345,7 +377,7 @@ impl App {
     /// Export the selection (or whole doc) as plain text to the clipboard —
     /// the keyboard equivalent of the Ctrl-E export.
     pub fn export_clipboard_text(&mut self) {
-        let txt = match self.history.selection() {
+        let txt = match self.sel.bbox() {
             Some(r) => omaframe::model::export_selection(&self.doc, &r),
             None => omaframe::model::export_txt(&self.doc),
         };
@@ -375,11 +407,14 @@ mod tests {
             Cell::new("B", PaintColor::theme("bright_cyan"), None),
         );
         let mut app = App::new(doc, None);
-        app.history.set_selection(Some(Rect::new(2, 2, 3, 1)));
+        app.set_sel(Sel::Set(vec![Ent::Cells {
+            layer: app.doc.active,
+            cells: vec![(2, 2), (4, 2)],
+        }]));
         app.copy_to_clipboard();
         assert!(!app.clipboard.is_empty());
         assert_eq!(app.history.undo_len(), 0, "copy pushes nothing");
-        app.history.clear_selection();
+        app.set_sel(Sel::None);
         app.cursor = (0, 5);
         app.paste_clipboard();
         let a = app.doc.cell(0, 5).expect("pasted A");
@@ -401,7 +436,10 @@ mod tests {
         doc.active_layer_mut()
             .set(1, 1, Cell::new("Z", theme_name(4), None));
         let mut app = App::new(doc, None);
-        app.history.set_selection(Some(Rect::new(1, 1, 1, 1)));
+        app.set_sel(Sel::Set(vec![Ent::Cells {
+            layer: app.doc.active,
+            cells: vec![(1, 1)],
+        }]));
         app.cut_selection();
         assert_eq!(app.doc.cell(1, 1), None, "cut removes");
         assert_eq!(app.history.undo_len(), 1);

@@ -188,7 +188,7 @@ fn handle_ctrl_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         KeyCode::Char('c' | 'C') => app.copy_to_clipboard(),
         // No selection → consumed no-op, never a typed character.
         KeyCode::Char('x' | 'X') => {
-            if app.history.selection().is_some() {
+            if !app.sel.is_empty() {
                 app.cut_selection();
             }
         }
@@ -314,7 +314,7 @@ fn handle_char_key(app: &mut App, c: char) {
 }
 
 fn export_clipboard(app: &mut App) {
-    let txt = match app.history.selection() {
+    let txt = match app.sel.bbox() {
         Some(r) => omaframe::model::export_selection(&app.doc, &r),
         None => omaframe::model::export_txt(&app.doc),
     };
@@ -438,18 +438,21 @@ mod tests {
 
     #[test]
     fn clipboard_keys_copy_cut_paste() {
-        use omaframe::model::{Cell, PaintColor, Rect as ModelRect};
+        use omaframe::model::{Cell, Ent, PaintColor, Sel};
         let mut doc = Document::new("t", 80, 24);
         doc.active_layer_mut()
             .set(2, 2, Cell::new("W", PaintColor::theme("cyan"), None));
         let mut app = App::new(doc, None);
-        app.history.set_selection(Some(ModelRect::new(2, 2, 1, 1)));
+        app.set_sel(Sel::Set(vec![Ent::Cells {
+            layer: app.doc.active,
+            cells: vec![(2, 2)],
+        }]));
         let ctrl = KeyModifiers::CONTROL;
         handle_key(&mut app, KeyCode::Char('c'), ctrl);
         assert!(!app.clipboard.is_empty() && !app.should_quit);
         handle_key(&mut app, KeyCode::Char('x'), ctrl);
         assert_eq!(app.doc.cell(2, 2), None, "cut clears the selection");
-        app.history.clear_selection();
+        app.set_sel(Sel::None);
         app.cursor = (9, 9);
         handle_key(&mut app, KeyCode::Char('v'), ctrl);
         assert_eq!(app.doc.cell(9, 9).unwrap().ch, "W");

@@ -168,12 +168,16 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
         .bg(t.highlight)
         .fg(t.bg)
         .add_modifier(Modifier::BOLD);
-    let sel = app.history.selection();
+    // Selected entity cells render inverted; only a single box/widget has
+    // drag handles.
+    let sel_cells = app.selection_positions();
+    let marquee = app.marquee;
     // Select-tool hover: the cells of the picked entity get an accent
     // underline; a picked handle is a solid accent block.
     let hover = app.hover.as_ref();
     // Handle cells (corners + edge midpoints) render distinct from the body.
-    let handles: std::collections::HashSet<(i32, i32)> = sel
+    let handles: std::collections::HashSet<(i32, i32)> = app
+        .selection_handle_rect()
         .map(|r| Handle::all(&r).into_iter().map(|(_, p)| p).collect())
         .unwrap_or_default();
     let mut lines: Vec<Line> = Vec::with_capacity(ch as usize);
@@ -193,7 +197,14 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
                 continue;
             }
             let on_cursor = (doc_x, doc_y) == app.cursor;
-            let in_sel = sel.is_some_and(|r| r.contains(doc_x, doc_y));
+            let in_sel = sel_cells.contains(&(doc_x, doc_y));
+            let on_band = marquee.is_some_and(|r| {
+                r.contains(doc_x, doc_y)
+                    && (doc_x == r.x
+                        || doc_x == r.right()
+                        || doc_y == r.y
+                        || doc_y == r.bottom())
+            });
             // Erased markers compose as transparent, so flag them for
             // inversion or the drag rectangle would be invisible until
             // commit. (`get` filters markers out, hence the raw read.)
@@ -243,19 +254,22 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
                 st = cursor_style;
             }
             if in_sel || erased_preview {
-                // Rubber-band selections (select tool, eraser rect) render
+                // Selected entity cells and eraser rect previews render
                 // inverted: swap fg/bg at the terminal level, glyph kept.
                 // Handle cells add BOLD + the accent color so the 8 drag
                 // points read distinct from the selection body. The cursor
                 // cell composes too, so a selection never disappears under
-                // the cursor. A live copy flash adds BOLD to the body so
-                // a copy reads as a pulse (no status line exists).
+                // the cursor. A live copy flash adds BOLD to the body.
                 st = st.add_modifier(Modifier::REVERSED);
                 if in_sel && handles.contains(&(doc_x, doc_y)) {
                     st = st.fg(t.accent).add_modifier(Modifier::BOLD);
                 } else if in_sel && app.copy_flash_live() {
                     st = st.add_modifier(Modifier::BOLD);
                 }
+            } else if on_band {
+                // The live rubber band is a faint accent outline, not a
+                // selection bbox: only its edge cells light up.
+                st = st.fg(t.accent).add_modifier(Modifier::UNDERLINED);
             }
             // Hover adds the outline without inverting the cell; a hovered
             // handle is a solid accent block. Selection cells keep their
@@ -339,11 +353,14 @@ mod tests {
     #[test]
     fn selection_handles_render_distinct_and_hit_map() {
         let (mut app, t) = harness();
-        app.set_tool(Tool::Select);
+        app.set_tool(Tool::Box);
         app.start_stroke(0, 0, false);
         app.update_stroke(6, 4, false);
         app.end_stroke();
-        let sel = app.history.selection().expect("selection");
+        app.set_tool(Tool::Select);
+        app.start_stroke(3, 2, false);
+        app.end_stroke();
+        let sel = app.selection_handle_rect().expect("box selection");
         let buf = render_to_buf(&mut app, &t);
         let areas = compute_layout(Rect::new(0, 0, 80, 24), 3, 3);
         let at = |x: i32, y: i32| (areas.canvas.x + x as u16, areas.canvas.y + y as u16);
@@ -353,7 +370,7 @@ mod tests {
         assert!(hcell.modifier.contains(Modifier::REVERSED));
         assert!(hcell.modifier.contains(Modifier::BOLD));
         assert_eq!(hcell.fg, t.accent);
-        let (bx, by) = at(sel.x + 1, sel.y + 1);
+        let (bx, by) = at(sel.x + 1, sel.y);
         let bcell = &buf[(bx, by)];
         assert!(bcell.modifier.contains(Modifier::REVERSED));
         assert!(!bcell.modifier.contains(Modifier::BOLD));

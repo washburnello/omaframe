@@ -13,11 +13,9 @@ pub const DELETE_ARM_TIMEOUT_MS: u128 = 3000;
 
 impl App {
     pub fn set_active_layer(&mut self, idx: usize) {
-        if self.doc.set_active(idx) {
-            // A selection (and especially a multi-select cell set) is tied to
-            // the layer it was made on; drop it rather than let it drift.
-            self.clear_selection_state();
-        }
+        // Entities carry their own layer, so the selection survives a paint
+        // target change.
+        self.doc.set_active(idx);
     }
 
     pub fn cycle_layer(&mut self, dir: i32) {
@@ -75,7 +73,7 @@ impl App {
         self.clear_selection_state();
         self.pending_delete_layer = None;
         self.pending_delete_at = None;
-        self.history.commit_structure(&mut self.doc, before.0, before.1, None);
+        self.history.commit_structure(&mut self.doc, before.0, before.1, Sel::None);
         self.dirty = true;
         self.set_status(format!("layer added: {name}"));
     }
@@ -106,7 +104,7 @@ impl App {
             self.pending_delete_layer = Some(target);
         }
         self.history
-            .commit_structure(&mut self.doc, before.0, before.1, None);
+            .commit_structure(&mut self.doc, before.0, before.1, Sel::None);
         self.dirty = true;
         self.set_status(format!(
             "layer moved {}",
@@ -149,7 +147,7 @@ impl App {
                 self.doc.active -= 1;
             }
             self.clear_selection_state();
-            self.history.commit_structure(&mut self.doc, before.0, before.1, None);
+            self.history.commit_structure(&mut self.doc, before.0, before.1, Sel::None);
             self.dirty = true;
             self.set_status("layer deleted");
             return true;
@@ -228,7 +226,7 @@ impl App {
         }
         let before = (self.doc.layers.clone(), self.doc.active);
         self.doc.layers[idx].name = name;
-        self.history.commit_structure(&mut self.doc, before.0, before.1, None);
+        self.history.commit_structure(&mut self.doc, before.0, before.1, Sel::None);
         self.dirty = true;
         self.set_status("layer renamed");
         true
@@ -243,10 +241,8 @@ impl App {
         // A live session is an uncommitted edit: commit it first so Ctrl-Z
         // undoes the text itself, not an earlier entry under its preview.
         self.commit_text();
-        // A restored selection bbox cannot be trusted to match the stale
-        // multi-select cell set; drop it.
-        self.clear_cell_selection();
         if self.history.undo(&mut self.doc) {
+            self.sel = self.history.selection().clone();
             self.dirty = true;
             self.set_status("undo");
         } else {
@@ -257,8 +253,8 @@ impl App {
     pub fn redo(&mut self) {
         // Never replay an entry under a live text preview.
         self.commit_text();
-        self.clear_cell_selection();
         if self.history.redo(&mut self.doc) {
+            self.sel = self.history.selection().clone();
             self.dirty = true;
             self.set_status("redo");
         } else {

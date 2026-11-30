@@ -33,6 +33,49 @@ fn color_at(groups: &[theme::ColorGroup], group: usize, index: usize) -> Option<
         .map(|e| e.color.clone())
 }
 
+/// Pointer cell during a live drag. Past a canvas edge the cell clamps to
+/// that edge and the viewport scrolls one cell in the overshoot direction,
+/// so a drag never freezes when the pointer leaves the canvas.
+fn drag_canvas_pos(
+    app: &mut App,
+    areas: &LayoutAreas,
+    col: u16,
+    row: u16,
+) -> Option<(i32, i32)> {
+    if let Some(pos) = ui::hit_canvas(areas, app, col, row) {
+        return Some(pos);
+    }
+    if !app.is_drawing() && !app.right_drawing {
+        return None;
+    }
+    let c = areas.canvas;
+    if c.width == 0 || c.height == 0 {
+        return None;
+    }
+    let cx = c.x.saturating_add(c.width - 1);
+    let cy = c.y.saturating_add(c.height - 1);
+    let step_x = if col < c.x {
+        -1
+    } else if col > cx {
+        1
+    } else {
+        0
+    };
+    let step_y = if row < c.y {
+        -1
+    } else if row > cy {
+        1
+    } else {
+        0
+    };
+    app.viewport.0 = app.viewport.0.saturating_add(step_x);
+    app.viewport.1 = app.viewport.1.saturating_add(step_y);
+    Some((
+        app.viewport.0 + col.clamp(c.x, cx) as i32 - c.x as i32,
+        app.viewport.1 + row.clamp(c.y, cy) as i32 - c.y as i32,
+    ))
+}
+
 /// Thumb press grabs the thumb (with its grab offset) instead of running the
 /// panel's click action. Consulted after the menu and before every panel
 /// click handler: a thumb press must not pick a colour, stamp a char, or
@@ -151,7 +194,7 @@ pub(crate) fn handle_mouse(
                 apply_scroll_drag(app, areas, row);
             } else if app.tool == Tool::Pan {
                 app.update_pan(col, row);
-            } else if let Some(pos) = ui::hit_canvas(areas, app, col, row) {
+            } else if let Some(pos) = drag_canvas_pos(app, areas, col, row) {
                 app.update_stroke(pos.0, pos.1, shift);
             }
         }
@@ -170,7 +213,7 @@ pub(crate) fn handle_mouse(
         }
         MouseEventKind::Drag(MouseButton::Right) => {
             if app.right_drawing {
-                if let Some(pos) = ui::hit_canvas(areas, app, col, row) {
+                if let Some(pos) = drag_canvas_pos(app, areas, col, row) {
                     app.update_stroke(pos.0, pos.1, true);
                 }
             }

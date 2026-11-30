@@ -6,7 +6,7 @@ Current product decisions, grouped by topic. Each is enforced by the code.
 
 - The canvas is infinite: coordinates are unbounded and may be negative. `Document.grid` is only the new-file hint and the minimum export frame, which expands to fit content around it.
 - Layers are sparse and compose top-wins. A cell is transparent when it is absent or its `ch` is empty, space or NUL; there are no blend modes.
-- Painting, erasing, snapping and undo all act on the active layer only.
+- Painting, erasing and snapping act on the active layer only. A selection move may touch several layers; it is still one undo entry with a per-layer inverse diff.
 - A wide glyph lives at its anchor with a derived continuation guard; painting on the guard clears the anchor, so no orphan half-glyph survives.
 - Undo is one diff-stack entry per gesture, capped at 50. A new commit clears redo, even when it changed nothing.
 
@@ -26,7 +26,7 @@ Current product decisions, grouped by topic. Each is enforced by the code.
 - Eraser paints single-cell deletions along the drag and unsnaps the junctions it disconnects on commit. Erasing a widget's last cell drops the widget.
 - Fill floods connected same-colour content, or empty space, inside the visible viewport; one fill is capped at 20,000 cells and commits immediately.
 - Dropper picks the foreground pot on a click and the background pot on a secondary click. It never paints or switches tools.
-- Select is one tool (`s`). A press picks what is under the pointer (even inside the live selection, so a box is re-picked as a box); `Alt`-drag always moves the selection. A pick switches the active layer to the picked entity's layer because painting and undo act on the active layer. Leaving Select for another tool clears the selection.
+- Select is one tool (`s`) and its selection is a set of entities (`Sel::Set(Vec<Ent>)`: box, word, whole polyline, widget, or loose cells), never a cell bag or a bbox. `Alt`-drag moves the set; `Shift`-click toggles an entity in or out and `Shift`-drag adds a band; a plain band takes entities fully inside plus loose pencil cells. `Ctrl-A` selects everything visible. Copy, cut and delete act on exactly the selected entities' cells, so pasting can never duplicate unselected content. A pick switches the active layer to the picked entity's layer because painting targets it. Switching tools or clicking a palette swatch keeps the selection; moves commit one undo entry across every touched layer and undo restores the same set.
 
 ## Files
 

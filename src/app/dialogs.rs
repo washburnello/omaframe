@@ -99,11 +99,10 @@ impl App {
         self.palette_scroll = 0;
         self.file_path = None;
         self.dirty = false;
-        self.selected_widget = None;
+        self.sel = Sel::None;
         self.select_drag = None;
-        self.sel_at_press = None;
-        self.clear_cell_selection();
-        self.gesture_sel = None;
+        self.marquee = None;
+        self.gesture_sel = Sel::None;
         self.anchor = None;
         self.drawing = false;
         self.right_drawing = false;
@@ -144,11 +143,10 @@ impl App {
                 }
                 self.history = History::new();
                 self.scratch.clear();
-                self.selected_widget = None;
+                self.sel = Sel::None;
                 self.select_drag = None;
-                self.sel_at_press = None;
-                self.clear_cell_selection();
-                self.gesture_sel = None;
+                self.marquee = None;
+                self.gesture_sel = Sel::None;
                 self.cursor = (0, 0);
                 self.viewport = (0, 0);
                 self.palette_scroll = 0;
@@ -516,7 +514,7 @@ mod tests {
         assert_eq!(app.file_path, None);
         assert!(!app.dirty);
         assert_eq!(app.doc.cell(2, 2), None, "blanked");
-        assert_eq!(app.history.selection(), None);
+        assert!(app.history.selection().is_empty());
     }
 
     #[test]

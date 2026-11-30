@@ -12,12 +12,11 @@ mod text;
 mod tools;
 mod widgets;
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use omaframe::draw;
-use omaframe::model::{Document, History, Layer, PaintColor, Rect};
+use omaframe::model::{Document, Ent, History, Layer, PaintColor, Rect, Sel};
 
 use crate::keys::{CommandPalette, Options};
 
@@ -180,31 +179,26 @@ pub struct App {
     /// Armed widget kind from the Widgets panel (next canvas drag stamps it;
     /// Shift keeps it armed for repeats).
     pub pending_widget: Option<String>,
-    pub selected_widget: Option<usize>,
-    /// In-progress select/stamp drag (a rubber-band uses anchor + `None`).
+    /// The live selection (entities and loose cells). One source of truth;
+    /// history snapshots it for undo.
+    pub sel: Sel,
+    /// In-progress select/stamp drag.
     select_drag: Option<SelectDrag>,
+    /// Live rubber-band rectangle while dragging over empty space.
+    pub marquee: Option<Rect>,
     /// Select-tool hover: the cell under the cursor and its pure pick. Frozen
     /// while a canvas drag is in flight.
     pub hover: Option<((i32, i32), Pick)>,
     /// Memo key for `hover`: generation, cell, modifiers and the state the
-    /// pick reads (selection rect, selected widget, multi-select flag).
+    /// pick reads (selection bbox + handle rect).
     hover_key: Option<HoverKey>,
     /// Alt was held during the last pointer move (`InsideSelection` preview).
     pub hover_alt: bool,
     /// The pointer is over the canvas (keyboard moves count as on-canvas).
     hover_on_canvas: bool,
-    /// Selection captured at press time (move-begin detection + rubber
-    /// adjust from the opposite corner).
-    sel_at_press: Option<Rect>,
     /// Selection captured at gesture start and committed into the undo entry,
     /// so undo restores what the user had before the gesture.
-    gesture_sel: Option<Rect>,
-    /// Exact cells of a multi-entity selection (Shift-click accumulation).
-    /// `None` means a plain rect whose move takes every active-layer cell
-    /// inside it.
-    sel_cells: Option<HashSet<(i32, i32)>>,
-    /// Widget entities in a multi-selection; their rects move with the cells.
-    pub sel_widgets: Vec<usize>,
+    gesture_sel: Sel,
     /// User options (panel toggles), persisted on change.
     pub options: Options,
     /// Command-palette overlay (`Ctrl-K` / `:` in vim).
@@ -280,16 +274,14 @@ impl App {
             text_start: None,
             pan_anchor: None,
             pending_widget: None,
-            selected_widget: None,
+            sel: Sel::None,
             select_drag: None,
+            marquee: None,
             hover: None,
             hover_key: None,
             hover_alt: false,
             hover_on_canvas: true,
-            sel_at_press: None,
-            gesture_sel: None,
-            sel_cells: None,
-            sel_widgets: Vec::new(),
+            gesture_sel: Sel::None,
             options: Options::load(),
             command: None,
             options_open: false,

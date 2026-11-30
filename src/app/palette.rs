@@ -320,7 +320,6 @@ impl App {
     pub fn pick_palette_char(&mut self, s: &str) {
         self.ch = s.to_string();
         if self.tool != Tool::Pencil {
-            self.clear_selection_state();
             // Route through the tool switch so a live text session commits.
             self.set_tool(Tool::Pencil);
         }

@@ -1027,7 +1027,7 @@ mod tests {
         app.start_stroke(0, 0, false);
         app.update_stroke(10, 10, false);
         app.end_stroke();
-        assert!(app.history.selection().is_some(), "selection live");
+        assert!(!app.history.selection().is_empty(), "selection live");
         let area = Rect::new(0, 0, 80, 24);
         let clear_of = |buf: &ratatui::buffer::Buffer, outer: Rect| {
             for dy in 0..outer.height {

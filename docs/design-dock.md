@@ -187,8 +187,12 @@ Notes:
 - Active row (tools, layers, tabs, dialog rows): full-bleed accent block,
   glyphs in `background`, hotkey in `red`; inactive rows are transparent
   (`foreground` glyphs, `dark_foreground` hotkey).
-- Selections on canvas: REVERSED body; the 8 drag-handle cells add BOLD +
-  accent fg; the cursor cell composes (never hides a selection).
+- Selections on canvas are a set of entities: every selected entity's own
+  cells render REVERSED (never one bbox over the whole set). Only a single
+  selected box or widget shows the 8 drag-handle cells (BOLD + accent fg).
+  The live rubber-band outline is accent fg + UNDERLINED on its border cells,
+  not a filled rect. The cursor cell composes (never hides a selection); a
+  copy flash adds BOLD to the selected cells.
 - Select hover (Select tool only): the picked entity's cells take accent fg
   + UNDERLINED (no inversion); a picked handle cell is a solid accent block
   (`accent` background, `background` foreground). Hover never changes a live
@@ -251,8 +255,8 @@ Notes:
 - Hover hints: on the Select tool, when no message is live and no
   modal/overlay is open, the line carries the hover pick — `Box 9×5 · drag`,
   `Word · drag`, `Line tip · drag to reshape`, `Widget button 8×1 · drag`,
-  `Line · drag to slide`, `Handle · drag to resize`,
-  `Selection 4×3 · drag`. Nothing shows when nothing is hovered.
+  `Line · drag`, `Handle · drag to resize`, `Selection 4×3 · drag`.
+  Nothing shows when nothing is hovered.
 - Dialog messages: the file dialog keeps its own inline error row while a
   dialog is open; failures raised there are mirrored to a sticky status
   error, so a message raised behind a modal is never invisible. The press

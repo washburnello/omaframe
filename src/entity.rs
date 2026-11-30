@@ -1022,6 +1022,101 @@ fn trace_attachment(layer: &Layer, pos: (i32, i32), dir: (i32, i32)) -> LineAtta
     }
 }
 
+/// Trace the whole connected polyline through a line seed: straight runs,
+/// bends, junctions, arrows and perpendicular stubs, following only mutually
+/// connecting glyphs. `blocked` cells (a box's footprint) terminate the walk,
+/// so a connector stops at the box it attaches to instead of absorbing it.
+/// Returns the cells sorted by `(y, x)`.
+pub fn trace_line_net(
+    layer: &Layer,
+    x: i32,
+    y: i32,
+    blocked: &HashSet<(i32, i32)>,
+) -> Option<Vec<(i32, i32)>> {
+    let line_ch = |ch: &str| is_border_glyph(ch) || is_arrow(ch);
+    if blocked.contains(&(x, y)) || !line_ch(&ch_at(layer, (x, y))) {
+        return None;
+    }
+    let mut seen: HashSet<(i32, i32)> = HashSet::new();
+    let mut stack = vec![(x, y)];
+    let mut out = Vec::new();
+    while let Some(p) = stack.pop() {
+        if !seen.insert(p) || blocked.contains(&p) {
+            continue;
+        }
+        let ch = ch_at(layer, p);
+        if !line_ch(&ch) {
+            continue;
+        }
+        out.push(p);
+        for d in ALL_DIRS {
+            let n = add_sat(p, d);
+            if n == p || seen.contains(&n) {
+                continue;
+            }
+            let nch = ch_at(layer, n);
+            if line_ch(&nch) && econnects(&ch, d) && econnects(&nch, opposite(d)) {
+                stack.push(n);
+            }
+        }
+    }
+    out.sort_unstable();
+    // One isolated glyph is raw art, not a line: a polyline needs at least
+    // one mutual connection.
+    (out.len() >= 2).then_some(out)
+}
+
+/// [`trace_line_net`] that never absorbs a detected box it touches: box
+/// cells are blocked and the walk restarted until the net is box-free.
+pub fn trace_line_entity(layer: &Layer, x: i32, y: i32) -> Option<Vec<(i32, i32)>> {
+    let cornerish = |ch: &str| {
+        matches!(
+            ch,
+            "┌" | "┐" | "└" | "┘" | "╭" | "╮" | "╯" | "╰" | "├" | "┤" | "┬" | "┴"
+                | "┼" | "╔" | "╗" | "╚" | "╝" | "┏" | "┓" | "┛" | "┗" | "+"
+        )
+    };
+    let mut blocked: HashSet<(i32, i32)> = HashSet::new();
+    for _ in 0..4 {
+        let net = trace_line_net(layer, x, y, &blocked)?;
+        let mut added = false;
+        // A closed box always has a corner/junction cell in the net; testing
+        // every net cell would make hover cost linear in box detection.
+        for &(cx, cy) in &net {
+            if !cornerish(&ch_at(layer, (cx, cy))) {
+                continue;
+            }
+            if let Some(hit) = find_box(layer, cx, cy) {
+                if hit.rect.w >= 2 && hit.rect.h >= 2 {
+                    for pos in cells_in_box(layer, &hit.rect) {
+                        added |= blocked.insert(pos);
+                    }
+                }
+            }
+        }
+        if !added {
+            return Some(net);
+        }
+    }
+    trace_line_net(layer, x, y, &blocked)
+}
+
+/// Connector patch from `anchor` (the first cell outside a box, in `out`
+/// direction) to a fixed `far` cell. Used when a moved line endpoint must
+/// stay attached to an unselected box.
+pub fn connector_patch(
+    anchor: (i32, i32),
+    out: (i32, i32),
+    far: (i32, i32),
+    far_cell: Option<Cell>,
+    blocked: &HashSet<(i32, i32)>,
+    colors: &HashMap<(i32, i32), Cell>,
+) -> Layer {
+    let mut patch = Layer::new();
+    draw_connector(&mut patch, anchor, far, out, far_cell, blocked, colors);
+    patch
+}
+
 /// Trace the straight run through a `─`/`│` seed plus its perpendicular
 /// attachments. A corner or junction seed (`┐ ├ ┼` …) traces the horizontal
 /// leg when it has one, else the vertical leg, so those cells pick their line

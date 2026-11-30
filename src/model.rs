@@ -461,6 +461,193 @@ impl Rect {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Selection
+// ---------------------------------------------------------------------------
+
+/// One selected entity. Entities are geometry references, not cell bags:
+/// resolving them against the document yields exactly the cells they own.
+/// A `Box`/`Word` covers every cell of its rect (border + interior text);
+/// a `Line` is the whole detected polyline; a `Widget` rides on its index
+/// and rect; `Cells` is loose raw art that belongs to no entity.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Ent {
+    Box { layer: usize, rect: Rect },
+    Word { layer: usize, rect: Rect },
+    Line { layer: usize, cells: Vec<(i32, i32)> },
+    Widget { idx: usize, rect: Rect },
+    Cells { layer: usize, cells: Vec<(i32, i32)> },
+}
+
+/// One layer-qualified loose cell.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct CellRef {
+    pub layer: usize,
+    pub pos: (i32, i32),
+}
+
+/// The live selection: the single source of truth for every selected
+/// entity. Empty (`None`) or a uniform set of entities and loose cells.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub enum Sel {
+    #[default]
+    None,
+    Set(Vec<Ent>),
+}
+
+impl Sel {
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Sel::None) || self.len() == 0
+    }
+
+    /// Number of selected entities (a loose-cell run counts as one).
+    pub fn len(&self) -> usize {
+        self.ents().len()
+    }
+
+    /// Number of cells the selection resolves to.
+    pub fn cell_count(&self) -> usize {
+        self.ents().iter().map(Ent::cell_count).sum()
+    }
+
+    pub fn ents(&self) -> &[Ent] {
+        match self {
+            Sel::None => &[],
+            Sel::Set(ents) => ents,
+        }
+    }
+
+    pub fn single(&self) -> Option<&Ent> {
+        match self {
+            Sel::Set(ents) if ents.len() == 1 => ents.first(),
+            _ => None,
+        }
+    }
+
+    /// Geometry bbox; `None` when nothing is selected.
+    pub fn bbox(&self) -> Option<Rect> {
+        let mut b: Option<Rect> = None;
+        for e in self.ents() {
+            let r = e.rect()?;
+            b = Some(match b {
+                None => r,
+                Some(p) => union_rect(&p, &r),
+            });
+        }
+        b
+    }
+
+    pub fn contains(&self, cell: (i32, i32)) -> bool {
+        self.ents().iter().any(|e| match e {
+            Ent::Widget { rect, .. } | Ent::Box { rect, .. } | Ent::Word { rect, .. } => {
+                rect.contains(cell.0, cell.1)
+            }
+            Ent::Line { cells, .. } | Ent::Cells { cells, .. } => cells.contains(&cell),
+        })
+    }
+
+    /// Drop widget entities whose index may have shifted (widget pruning).
+    pub fn drop_widgets(&mut self) {
+        if let Sel::Set(ents) = self {
+            ents.retain(|e| !matches!(e, Ent::Widget { .. }));
+            if ents.is_empty() {
+                *self = Sel::None;
+            }
+        }
+    }
+}
+
+impl Ent {
+    /// Cell count this entity contributes (widgets count their rect area).
+    pub fn cell_count(&self) -> usize {
+        match self {
+            Ent::Box { rect, .. } | Ent::Word { rect, .. } | Ent::Widget { rect, .. } => {
+                (rect.w as usize).saturating_mul(rect.h as usize)
+            }
+            Ent::Line { cells, .. } | Ent::Cells { cells, .. } => cells.len(),
+        }
+    }
+
+    pub fn rect(&self) -> Option<Rect> {
+        match self {
+            Ent::Box { rect, .. } | Ent::Word { rect, .. } | Ent::Widget { rect, .. } => {
+                Some(*rect)
+            }
+            Ent::Line { cells, .. } | Ent::Cells { cells, .. } => cells_bbox(cells),
+        }
+    }
+
+    pub fn layer(&self) -> Option<usize> {
+        match self {
+            Ent::Box { layer, .. }
+            | Ent::Word { layer, .. }
+            | Ent::Line { layer, .. }
+            | Ent::Cells { layer, .. } => Some(*layer),
+            Ent::Widget { .. } => None,
+        }
+    }
+
+    /// Translate the entity's geometry (widgets stay at the same index).
+    pub fn translated(&self, dx: i32, dy: i32) -> Ent {
+        let move_rect = |r: &Rect| {
+            Rect::new(
+                r.x.saturating_add(dx),
+                r.y.saturating_add(dy),
+                r.w,
+                r.h,
+            )
+        };
+        let move_cells = |cells: &[(i32, i32)]| -> Vec<(i32, i32)> {
+            cells
+                .iter()
+                .map(|(x, y)| (x.saturating_add(dx), y.saturating_add(dy)))
+                .collect()
+        };
+        match self {
+            Ent::Box { layer, rect } => Ent::Box {
+                layer: *layer,
+                rect: move_rect(rect),
+            },
+            Ent::Word { layer, rect } => Ent::Word {
+                layer: *layer,
+                rect: move_rect(rect),
+            },
+            Ent::Line { layer, cells } => Ent::Line {
+                layer: *layer,
+                cells: move_cells(cells),
+            },
+            Ent::Widget { idx, rect } => Ent::Widget {
+                idx: *idx,
+                rect: move_rect(rect),
+            },
+            Ent::Cells { layer, cells } => Ent::Cells {
+                layer: *layer,
+                cells: move_cells(cells),
+            },
+        }
+    }
+}
+
+fn cells_bbox(cells: &[(i32, i32)]) -> Option<Rect> {
+    let (&(x, y), rest) = cells.split_first()?;
+    let (mut x0, mut y0, mut x1, mut y1) = (x, y, x, y);
+    for &(cx, cy) in rest {
+        x0 = x0.min(cx);
+        y0 = y0.min(cy);
+        x1 = x1.max(cx);
+        y1 = y1.max(cy);
+    }
+    Some(Rect::from_points(x0, y0, x1, y1))
+}
+
+fn union_rect(a: &Rect, b: &Rect) -> Rect {
+    let x0 = a.x.min(b.x);
+    let y0 = a.y.min(b.y);
+    let x1 = a.right().max(b.right());
+    let y1 = a.bottom().max(b.bottom());
+    Rect::from_points(x0, y0, x1, y1)
+}
+
 /// Parametric widget stamp. `kind`, `label` and `style` are opaque strings:
 /// schema `style` values include state words like `"checked"`, which a
 /// border-style enum would lose. Widgets round-trip through load/save but
@@ -638,12 +825,11 @@ impl Document {
 /// desync.
 #[derive(Clone, Debug)]
 pub struct HistoryEntry {
-    /// Layer the diff applies to.
-    pub layer_idx: usize,
-    /// Inverse patch: `apply` it to undo.
-    pub diff: Layer,
+    /// Inverse patches, one per touched layer: `apply` each to undo. A
+    /// multi-layer gesture (a move spanning layers) is still one entry.
+    pub diffs: Vec<(usize, Layer)>,
     /// Selection captured before the gesture (restored on undo).
-    pub selection: Option<Rect>,
+    pub selection: Sel,
     /// Widget list before the gesture (`None` = untouched by it).
     pub widgets_before: Option<Vec<Widget>>,
     /// Layer stack and active index before the gesture (`None` = untouched).
@@ -657,8 +843,8 @@ pub struct HistoryEntry {
 pub struct History {
     undo: Vec<HistoryEntry>,
     redo: Vec<HistoryEntry>,
-    pending_selection: Option<Rect>,
-    selection: Option<Rect>,
+    pending_selection: Sel,
+    selection: Sel,
     /// Bumped on every applied commit/undo/redo. Cheap invalidation key for
     /// derived state that scans the document (the select-tool hover pick).
     generation: u64,
@@ -675,19 +861,18 @@ impl History {
     /// Any commit clears redo, even a no-op one.
     pub fn commit(&mut self, doc: &mut Document, patch: &Layer) -> bool {
         let layer_idx = doc.active;
-        let selection = self.pending_selection.take();
+        let selection = std::mem::take(&mut self.pending_selection);
         self.commit_layer(doc, layer_idx, patch, selection)
     }
 
     /// Commit `patch` to one layer with an explicit selection snapshot.
-    /// Cross-layer gestures commit one entry per affected layer, bottom-up.
     /// Returns false, touching nothing, when `layer_idx` is out of range.
     pub fn commit_layer(
         &mut self,
         doc: &mut Document,
         layer_idx: usize,
         patch: &Layer,
-        selection: Option<Rect>,
+        selection: Sel,
     ) -> bool {
         self.commit_full(doc, layer_idx, patch, selection, None)
     }
@@ -699,26 +884,44 @@ impl History {
         doc: &mut Document,
         layer_idx: usize,
         patch: &Layer,
-        selection: Option<Rect>,
+        selection: Sel,
         widgets_before: Option<Vec<Widget>>,
     ) -> bool {
-        if layer_idx >= doc.layers.len() {
+        self.commit_multi(
+            doc,
+            &[(layer_idx, patch.clone())],
+            selection,
+            widgets_before,
+        )
+    }
+
+    /// Commit one patch per touched layer as a single undo entry. Out-of-range
+    /// layer indices are ignored. A gesture that changes nothing pushes no
+    /// entry, but still clears redo.
+    pub fn commit_multi(
+        &mut self,
+        doc: &mut Document,
+        patches: &[(usize, Layer)],
+        selection: Sel,
+        widgets_before: Option<Vec<Widget>>,
+    ) -> bool {
+        self.redo.clear();
+        let mut diffs = Vec::new();
+        for (layer_idx, patch) in patches {
+            let Some(layer) = doc.layers.get_mut(*layer_idx) else {
+                continue;
+            };
+            if let Some(diff) = layer.layer.apply(patch) {
+                diffs.push((*layer_idx, diff));
+            }
+        }
+        // No cell change but a widget change still needs an entry (e.g. a
+        // stamp whose cells matched, or a pure relabel).
+        if diffs.is_empty() && widgets_before.is_none() {
             return false;
         }
-        let diff = match doc.layers[layer_idx].layer.apply(patch) {
-            Some(diff) => Some(diff),
-            // No cell change but a widget change still needs an entry
-            // (e.g. a stamp whose cells matched, or a pure relabel).
-            None if widgets_before.is_some() => Some(Layer::new()),
-            None => None,
-        };
-        self.redo.clear();
-        let Some(diff) = diff else {
-            return false;
-        };
         self.push_undo(HistoryEntry {
-            layer_idx,
-            diff,
+            diffs,
             selection,
             widgets_before,
             layers_before: None,
@@ -733,16 +936,18 @@ impl History {
         doc: &mut Document,
         layers_before: Vec<NamedLayer>,
         active_before: usize,
-        selection: Option<Rect>,
+        selection: Sel,
     ) -> bool {
         if doc.layers.is_empty() {
             return false;
         }
-        let selection = selection.or_else(|| self.pending_selection.take());
+        let selection = match std::mem::take(&mut self.pending_selection) {
+            Sel::None => selection,
+            pending => pending,
+        };
         self.push_undo(HistoryEntry {
             // The stack swap does the work; the cell diff stays empty.
-            layer_idx: 0,
-            diff: Layer::new(),
+            diffs: Vec::new(),
             selection,
             widgets_before: None,
             layers_before: Some((layers_before, active_before)),
@@ -783,14 +988,18 @@ impl History {
         let Some(entry) = from.pop() else {
             return false;
         };
-        if entry.layer_idx >= doc.layers.len() {
+        if entry.diffs.iter().any(|(idx, _)| *idx >= doc.layers.len()) {
             from.push(entry);
             return false;
         }
-        let inverse = doc.layers[entry.layer_idx]
-            .layer
-            .apply(&entry.diff)
-            .unwrap_or_default();
+        let mut inverse = Vec::with_capacity(entry.diffs.len());
+        for (layer_idx, diff) in &entry.diffs {
+            let back = doc.layers[*layer_idx]
+                .layer
+                .apply(diff)
+                .unwrap_or_default();
+            inverse.push((*layer_idx, back));
+        }
         let layers_swap = entry.layers_before.map(|(layers, active)| {
             let cur_layers = std::mem::replace(&mut doc.layers, layers);
             let cur_active = std::mem::replace(
@@ -803,9 +1012,8 @@ impl History {
             .widgets_before
             .map(|before| std::mem::replace(&mut doc.widgets, before));
         to.push(HistoryEntry {
-            layer_idx: entry.layer_idx,
-            diff: inverse,
-            selection: self.selection,
+            diffs: inverse,
+            selection: self.selection.clone(),
             widgets_before: widgets_swap,
             layers_before: layers_swap,
         });
@@ -831,23 +1039,28 @@ impl History {
 
     /// Capture the live selection as a gesture begins; the next
     /// [`History::commit`] stores it in the new entry.
-    pub fn set_pending_selection(&mut self, sel: Option<Rect>) {
+    pub fn set_pending_selection(&mut self, sel: Sel) {
         self.pending_selection = sel;
     }
 
     /// Live selection (what the select tool highlights).
-    pub fn selection(&self) -> Option<Rect> {
-        self.selection
+    pub fn selection(&self) -> &Sel {
+        &self.selection
+    }
+
+    /// Mutable live selection.
+    pub fn selection_mut(&mut self) -> &mut Sel {
+        &mut self.selection
     }
 
     /// Set the live selection.
-    pub fn set_selection(&mut self, sel: Option<Rect>) {
+    pub fn set_selection(&mut self, sel: Sel) {
         self.selection = sel;
     }
 
     /// Clear the live selection.
     pub fn clear_selection(&mut self) {
-        self.selection = None;
+        self.selection = Sel::None;
     }
 
     /// Number of undo entries.
@@ -1612,7 +1825,7 @@ mod tests {
     fn paint(doc: &mut Document, layer_idx: usize, x: i32, y: i32, ch: &str, fg: i8) -> bool {
         let mut patch = Layer::new();
         patch.set(x, y, cell(ch, fg, -1));
-        History::new().commit_layer(doc, layer_idx, &patch, None)
+        History::new().commit_layer(doc, layer_idx, &patch, Sel::None)
     }
 
     fn strip_sgr(s: &str) -> String {
@@ -1693,7 +1906,7 @@ mod tests {
             label: String::new(),
             style: String::new(),
         });
-        assert!(hist.commit_full(&mut doc, 1, &wpatch, None, Some(widgets_before)));
+        assert!(hist.commit_full(&mut doc, 1, &wpatch, Sel::None, Some(widgets_before)));
         assert!(hist.undo(&mut doc));
         assert!(doc.widgets.is_empty());
         assert!(hist.redo(&mut doc));
@@ -1706,7 +1919,7 @@ mod tests {
             visible: true,
             layer: Layer::new(),
         });
-        assert!(hist.commit_structure(&mut doc, layers_before, active_before, None));
+        assert!(hist.commit_structure(&mut doc, layers_before, active_before, Sel::None));
         assert!(hist.undo(&mut doc));
         assert_eq!(doc.layers.len(), 3);
     }
