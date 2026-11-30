@@ -1,26 +1,16 @@
 //! Control kinds: input, button, checkbox, radio, toggle, dropdown, slider,
 //! progress, sparkline, spinner, scrollbar, divider.
 
-use crate::model::{width_of, PaintColor};
+use crate::model::width_of;
 
-use crate::widgets::cellbuf::{fit_line, CellBuf};
+use crate::widgets::cellbuf::{CellBuf, Piece};
 use crate::widgets::RenderCtx;
-
-fn line_text(buf: &mut CellBuf, ctx: &RenderCtx, line: &str, role: &str, bg_role: Option<&str>) {
-    let line = fit_line(line, ctx.w);
-    let (fg, bg) = match bg_role {
-        Some(bg_role) => ctx.paint_on(role, bg_role),
-        None => ctx.paint(role),
-    };
-    buf.text(0, 0, ctx.w, &line, fg, bg);
-}
 
 /// A real field: dim brackets and fill, the value (or placeholder) between
 /// them, the caret after the text.
 fn render_fill_input(ctx: &RenderCtx, buf: &mut CellBuf) {
     let value = ctx.text("value");
     let placeholder = ctx.text("placeholder");
-    let focused = ctx.flag("focused");
     let caret = if ctx.flag("cursor") {
         ctx.glyph("input.cursor")
     } else {
@@ -28,50 +18,42 @@ fn render_fill_input(ctx: &RenderCtx, buf: &mut CellBuf) {
     };
     if ctx.w < 4 {
         let text = if value.is_empty() { placeholder } else { value };
-        let line = fit_line(
-            &format!(
-                "{}{text}{}",
-                ctx.glyph("input.box_l"),
-                ctx.glyph("input.box_r")
-            ),
-            ctx.w,
-        );
-        line_text(buf, ctx, &line, "text", None);
+        let line = format!("{}{}{}", ctx.glyph("input.box_l"), text, ctx.glyph("input.box_r"));
+        let pieces = vec![Piece::text(&line, "text")];
+        buf.line(0, 0, ctx.w, &pieces, ctx);
         return;
     }
-    let (dfg, dbg) = ctx.paint("dim");
-    let mut x = buf.text(0, 0, ctx.w, ctx.glyph("input.box_l"), dfg.clone(), dbg.clone());
-    x += buf.text(x as i32, 0, ctx.w.saturating_sub(x), " ", dfg.clone(), dbg.clone());
+    let mut x = buf.glyph(0, 0, "input.box_l", ctx, "dim");
+    x += buf.say(x as i32, 0, ctx.w.saturating_sub(x), " ", ctx, "dim");
     let interior = ctx.w - 4;
     let (text, role) = if value.is_empty() && !placeholder.is_empty() {
         (placeholder, "placeholder")
     } else {
-        (value, if focused { "accent" } else { "text" })
+        (value, if ctx.flag("focused") { "accent" } else { "text" })
     };
-    let text = fit_line(&format!("{text}{caret}"), interior)
-        .trim_end()
-        .to_string();
-    let (tfg, tbg) = ctx.paint(role);
-    x += buf.text(x as i32, 0, ctx.w.saturating_sub(x), &text, tfg, tbg);
+    let text = {
+        let fitted = crate::widgets::cellbuf::fit_line(&format!("{text}{caret}"), interior);
+        fitted.trim_end().to_string()
+    };
+    x += buf.say(x as i32, 0, ctx.w.saturating_sub(x), &text, ctx, role);
     let used = width_of(&text);
     if interior > used {
-        let glyph = if value.is_empty() && placeholder.is_empty() {
-            ctx.glyph("input.fill")
+        let pad = interior - used;
+        if value.is_empty() && placeholder.is_empty() {
+            x += buf.glyph_run(x as i32, 0, pad, "input.fill", ctx, "dim");
         } else {
-            " "
-        };
-        let pad = glyph.repeat(interior - used);
-        x += buf.text(x as i32, 0, ctx.w.saturating_sub(x), &pad, dfg.clone(), dbg.clone());
+            x += buf.say(
+                x as i32,
+                0,
+                ctx.w.saturating_sub(x),
+                &" ".repeat(pad),
+                ctx,
+                "dim",
+            );
+        }
     }
-    x += buf.text(x as i32, 0, ctx.w.saturating_sub(x), " ", dfg.clone(), dbg.clone());
-    buf.text(
-        x as i32,
-        0,
-        ctx.w.saturating_sub(x),
-        ctx.glyph("input.box_r"),
-        dfg,
-        dbg,
-    );
+    x += buf.say(x as i32, 0, ctx.w.saturating_sub(x), " ", ctx, "dim");
+    buf.glyph(x as i32, 0, "input.box_r", ctx, "dim");
 }
 
 pub(crate) fn render_input(ctx: &RenderCtx, buf: &mut CellBuf) {
@@ -89,132 +71,110 @@ pub(crate) fn render_input(ctx: &RenderCtx, buf: &mut CellBuf) {
         render_fill_input(ctx, buf);
         return;
     }
-    let line = match style {
-        "plain" => {
-            if value.is_empty() && !placeholder.is_empty() {
-                placeholder.to_string()
-            } else {
-                format!("{value}{caret}")
-            }
-        }
-        "box" => {
-            let body = if value.is_empty() && !placeholder.is_empty() {
-                placeholder.to_string()
-            } else {
-                format!("{value}{caret}")
-            };
-            format!(
-                "{} {body} {}",
-                ctx.glyph("input.box_v"),
-                ctx.glyph("input.box_v")
-            )
-        }
+    let role = if focused { "accent" } else { "text" };
+    let body = if value.is_empty() && !placeholder.is_empty() {
+        placeholder.to_string()
+    } else {
+        format!("{value}{caret}")
+    };
+    let spaced_body = format!(" {body} ");
+    let spaced_placeholder = format!(" {placeholder} ");
+    let value_lead = format!(" {value}");
+    let value_padded = format!(" {value} ");
+    let pieces: Vec<Piece> = match style {
+        "plain" => vec![Piece::text(&body, role)],
+        "box" => vec![
+            Piece::slot("input.box_v", role),
+            Piece::text(&spaced_body, role),
+            Piece::slot("input.box_v", role),
+        ],
         _ => {
-            if value.is_empty() {
-                if placeholder.is_empty() {
-                    format!(
-                        "{}{}{}",
-                        ctx.glyph("input.box_l"),
-                        ctx.glyph("input.fill").repeat(8),
-                        ctx.glyph("input.box_r")
-                    )
-                } else {
-                    format!(
-                        "{} {placeholder} {}",
-                        ctx.glyph("input.box_l"),
-                        ctx.glyph("input.box_r")
-                    )
-                }
+            if value.is_empty() && placeholder.is_empty() {
+                vec![
+                    Piece::slot("input.box_l", role),
+                    Piece::repeat("input.fill", 8, role),
+                    Piece::slot("input.box_r", role),
+                ]
+            } else if value.is_empty() {
+                vec![
+                    Piece::slot("input.box_l", role),
+                    Piece::text(&spaced_placeholder, role),
+                    Piece::slot("input.box_r", role),
+                ]
+            } else if cursor && !caret.is_empty() {
+                vec![
+                    Piece::slot("input.box_l", role),
+                    Piece::text(&value_lead, role),
+                    Piece::slot("input.cursor", role),
+                    Piece::text(" ", role),
+                    Piece::slot("input.box_r", role),
+                ]
             } else {
-                format!(
-                    "{} {value}{caret} {}",
-                    ctx.glyph("input.box_l"),
-                    ctx.glyph("input.box_r")
-                )
+                vec![
+                    Piece::slot("input.box_l", role),
+                    Piece::text(&value_padded, role),
+                    Piece::slot("input.box_r", role),
+                ]
             }
         }
     };
-    let role = if focused { "accent" } else { "text" };
-    line_text(buf, ctx, &line, role, None);
+    buf.line(0, 0, ctx.w, &pieces, ctx);
 }
 
 pub(crate) fn render_button(ctx: &RenderCtx, buf: &mut CellBuf) {
     let label = ctx.text("label");
     let focused = ctx.flag("focused");
     let style = ctx.text("style");
-    let (line, bg_role) = match style {
-        "rounded" => (
-            format!(
-                "{} {label} {}",
-                ctx.glyph("button.rounded_l"),
-                ctx.glyph("button.rounded_r")
-            ),
-            None,
-        ),
-        "block" => (
-            format!(
-                "{} {label} {}",
-                ctx.glyph("button.block"),
-                ctx.glyph("button.block")
-            ),
-            Some("selected_bg"),
-        ),
-        "compact" => (
-            format!(
-                "{}{label}{}",
-                ctx.glyph("button.bracket_l"),
-                ctx.glyph("button.bracket_r")
-            ),
-            None,
-        ),
+    let spaced = format!(" {label} ");
+    let pieces: Vec<Piece> = match style {
+        "rounded" => vec![
+            Piece::slot("button.rounded_l", "text"),
+            Piece::text(&spaced, "text"),
+            Piece::slot("button.rounded_r", "text"),
+        ],
+        "block" => vec![
+            Piece::slot("button.block", "selected_fg").on("selected_bg"),
+            Piece::text(&spaced, "selected_fg").on("selected_bg"),
+            Piece::slot("button.block", "selected_fg").on("selected_bg"),
+        ],
+        "compact" => vec![
+            Piece::slot("button.bracket_l", "text"),
+            Piece::text(label, "text"),
+            Piece::slot("button.bracket_r", "text"),
+        ],
         _ => {
             if focused {
-                (
-                    format!(
-                        "{}{label}{}",
-                        ctx.glyph("button.focus_l"),
-                        ctx.glyph("button.focus_r")
-                    ),
-                    Some("selected_bg"),
-                )
+                vec![
+                    Piece::slot("button.focus_l", "selected_fg").on("selected_bg"),
+                    Piece::text(label, "selected_fg").on("selected_bg"),
+                    Piece::slot("button.focus_r", "selected_fg").on("selected_bg"),
+                ]
             } else {
-                (
-                    format!(
-                        "{} {label} {}",
-                        ctx.glyph("button.bracket_l"),
-                        ctx.glyph("button.bracket_r")
-                    ),
-                    None,
-                )
+                vec![
+                    Piece::slot("button.bracket_l", "text"),
+                    Piece::text(&spaced, "text"),
+                    Piece::slot("button.bracket_r", "text"),
+                ]
             }
         }
     };
-    let role = if style == "block" || focused {
-        "selected_fg"
-    } else {
-        "text"
-    };
-    line_text(buf, ctx, &line, role, bg_role);
+    buf.line(0, 0, ctx.w, &pieces, ctx);
 }
 
 pub(crate) fn render_checkbox(ctx: &RenderCtx, buf: &mut CellBuf) {
     let label = ctx.text("label");
     let checked = ctx.flag("checked");
-    let mark = if checked {
-        ctx.glyph("check.on")
-    } else {
-        ctx.glyph("check.off")
-    };
-    let line = format!(
-        "{}{}{} {label}",
-        ctx.glyph("check.box_l"),
-        mark,
-        ctx.glyph("check.box_r")
-    );
-    line_text(buf, ctx, &line, "text", None);
+    let mark = if checked { "check.on" } else { "check.off" };
+    let spaced = format!(" {label}");
+    let pieces = vec![
+        Piece::slot("check.box_l", "text"),
+        Piece::slot(mark, "text"),
+        Piece::slot("check.box_r", "text"),
+        Piece::text(&spaced, "text"),
+    ];
+    buf.line(0, 0, ctx.w, &pieces, ctx);
     if checked {
-        let (fg, bg) = ctx.paint("ok");
-        buf.put(1, 0, mark, fg, bg);
+        buf.glyph(1, 0, mark, ctx, "ok");
     }
 }
 
@@ -222,22 +182,22 @@ pub(crate) fn render_radio(ctx: &RenderCtx, buf: &mut CellBuf) {
     let label = ctx.text("label");
     let selected = ctx.flag("selected");
     let ascii = ctx.text("style") == "ascii";
-    let (mark, other) = if ascii {
-        (ctx.glyph("radio.ascii_on"), ctx.glyph("radio.ascii_off"))
+    let (on, off) = if ascii {
+        ("radio.ascii_on", "radio.ascii_off")
     } else {
-        (ctx.glyph("radio.on"), ctx.glyph("radio.off"))
+        ("radio.on", "radio.off")
     };
-    let mark = if selected { mark } else { other };
-    let line = format!(
-        "{}{}{} {label}",
-        ctx.glyph("radio.box_l"),
-        mark,
-        ctx.glyph("radio.box_r")
-    );
-    line_text(buf, ctx, &line, "text", None);
+    let mark = if selected { on } else { off };
+    let spaced = format!(" {label}");
+    let pieces = vec![
+        Piece::slot("radio.box_l", "text"),
+        Piece::slot(mark, "text"),
+        Piece::slot("radio.box_r", "text"),
+        Piece::text(&spaced, "text"),
+    ];
+    buf.line(0, 0, ctx.w, &pieces, ctx);
     if selected {
-        let (fg, bg) = ctx.paint("ok");
-        buf.put(1, 0, mark, fg, bg);
+        buf.glyph(1, 0, mark, ctx, "ok");
     }
 }
 
@@ -245,43 +205,33 @@ pub(crate) fn render_toggle(ctx: &RenderCtx, buf: &mut CellBuf) {
     let label = ctx.text("label");
     let on = ctx.flag("on");
     let ascii = ctx.text("style") == "ascii";
-    let line = if ascii {
-        if on {
-            format!(
-                "{}{}{}",
-                ctx.glyph("toggle.box_l"),
-                ctx.glyph("toggle.ascii_on"),
-                ctx.glyph("toggle.box_r")
-            )
-        } else {
-            format!(
-                "{}{}{}",
-                ctx.glyph("toggle.box_l"),
-                ctx.glyph("toggle.ascii_off"),
-                ctx.glyph("toggle.box_r")
-            )
-        }
+    let spaced = format!(" {label}");
+    let mut pieces = if ascii {
+        let mark = if on { "toggle.ascii_on" } else { "toggle.ascii_off" };
+        vec![
+            Piece::slot("toggle.box_l", "text"),
+            Piece::slot(mark, "text"),
+            Piece::slot("toggle.box_r", "text"),
+        ]
     } else {
         let (l, r) = if on {
-            (ctx.glyph("toggle.on_l"), ctx.glyph("toggle.on_r"))
+            ("toggle.on_l", "toggle.on_r")
         } else {
-            (ctx.glyph("toggle.off_l"), ctx.glyph("toggle.off_r"))
+            ("toggle.off_l", "toggle.off_r")
         };
-        format!(
-            "{}{l}{r}{}",
-            ctx.glyph("toggle.box_l"),
-            ctx.glyph("toggle.box_r")
-        )
+        vec![
+            Piece::slot("toggle.box_l", "text"),
+            Piece::slot(l, "text"),
+            Piece::slot(r, "text"),
+            Piece::slot("toggle.box_r", "text"),
+        ]
     };
-    let line = if label.is_empty() {
-        line
-    } else {
-        format!("{line} {label}")
-    };
-    line_text(buf, ctx, &line, "text", None);
+    if !label.is_empty() {
+        pieces.push(Piece::text(&spaced, "text"));
+    }
+    buf.line(0, 0, ctx.w, &pieces, ctx);
     if on && !ascii {
-        let (fg, bg) = ctx.paint("ok");
-        buf.put(1, 0, ctx.glyph("toggle.on_l"), fg, bg);
+        buf.glyph(1, 0, "toggle.on_l", ctx, "ok");
     }
 }
 
@@ -290,31 +240,43 @@ pub(crate) fn render_dropdown(ctx: &RenderCtx, buf: &mut CellBuf) {
     let open = ctx.flag("open");
     let focused = ctx.flag("focused");
     let arrow = if open {
-        ctx.glyph("dropdown.open")
+        "dropdown.open"
     } else {
-        ctx.glyph("dropdown.closed")
+        "dropdown.closed"
     };
-    let (l, r) = if focused {
-        (ctx.glyph("dropdown.focus_l"), ctx.glyph("dropdown.focus_r"))
+    let (l, r, role) = if focused {
+        ("dropdown.focus_l", "dropdown.focus_r", "accent")
     } else {
-        (ctx.glyph("dropdown.box_l"), ctx.glyph("dropdown.box_r"))
+        ("dropdown.box_l", "dropdown.box_r", "text")
     };
-    let line = if focused {
-        format!("{l}{value} {arrow}{r}")
+    let spaced = format!(" {value} ");
+    let pieces = if focused {
+        vec![
+            Piece::slot(l, role),
+            Piece::text(value, role),
+            Piece::text(" ", role),
+            Piece::slot(arrow, role),
+            Piece::slot(r, role),
+        ]
     } else {
-        format!("{l} {value} {arrow} {r}")
+        vec![
+            Piece::slot(l, role),
+            Piece::text(&spaced, role),
+            Piece::slot(arrow, role),
+            Piece::text(" ", role),
+            Piece::slot(r, role),
+        ]
     };
-    let role = if focused { "accent" } else { "text" };
-    line_text(buf, ctx, &line, role, None);
+    buf.line(0, 0, ctx.w, &pieces, ctx);
 }
 
 pub(crate) fn render_slider(ctx: &RenderCtx, buf: &mut CellBuf) {
     let value = ctx.int("value").clamp(0, 100);
     let ends = ctx.flag("ends");
     let thumb = match ctx.text("thumb") {
-        "block" => ctx.glyph("slider.thumb_block"),
-        "bar" => ctx.glyph("slider.thumb_bar"),
-        _ => ctx.glyph("slider.thumb_circle"),
+        "block" => "slider.thumb_block",
+        "bar" => "slider.thumb_bar",
+        _ => "slider.thumb_circle",
     };
     let ends_w = usize::from(ends) * 2;
     let interior = ctx.w.saturating_sub(ends_w);
@@ -323,33 +285,21 @@ pub(crate) fn render_slider(ctx: &RenderCtx, buf: &mut CellBuf) {
     }
     let mut x = 0usize;
     if ends {
-        let (fg, bg) = ctx.paint("dim");
-        x += buf.text(0, 0, ctx.w, ctx.glyph("slider.end_l"), fg, bg);
+        x += buf.glyph(0, 0, "slider.end_l", ctx, "dim");
     }
     let pos = (((interior.saturating_sub(1)) as f64) * value as f64 / 100.0).round() as usize;
-    let (tfg, tbg) = ctx.paint("accent");
-    let (ffg, fbg) = ctx.paint("fill");
-    let (efg, ebg) = ctx.paint("dim");
     for i in 0..interior {
-        let (glyph, fg, bg) = if i == pos {
-            (thumb, tfg.clone(), tbg.clone())
+        let (slot, role) = if i == pos {
+            (thumb, "accent")
         } else if i < pos {
-            (ctx.glyph("slider.fill"), ffg.clone(), fbg.clone())
+            ("slider.fill", "fill")
         } else {
-            (ctx.glyph("slider.track"), efg.clone(), ebg.clone())
+            ("slider.track", "dim")
         };
-        x += buf.text(x as i32, 0, ctx.w.saturating_sub(x), glyph, fg, bg);
+        x += buf.glyph(x as i32, 0, slot, ctx, role);
     }
     if ends {
-        let (fg, bg) = ctx.paint("dim");
-        buf.text(
-            x as i32,
-            0,
-            ctx.w.saturating_sub(x),
-            ctx.glyph("slider.end_r"),
-            fg,
-            bg,
-        );
+        buf.glyph(x as i32, 0, "slider.end_r", ctx, "dim");
     }
 }
 
@@ -372,42 +322,32 @@ pub(crate) fn render_progress(ctx: &RenderCtx, buf: &mut CellBuf) {
             }
         }
     };
-    let (lfg, lbg) = ctx.paint("dim");
-    let (ffg, fbg) = ctx.paint("fill");
-    let (efg, ebg) = ctx.paint("empty");
     if style == "block" || style == "segmented" {
-        let (fill_g, empty_g) = if style == "segmented" {
-            (
-                ctx.glyph("progress.seg_fill"),
-                ctx.glyph("progress.seg_empty"),
-            )
+        let (fill_slot, empty_slot) = if style == "segmented" {
+            ("progress.seg_fill", "progress.seg_empty")
         } else {
-            (
-                ctx.glyph("progress.block_fill"),
-                ctx.glyph("progress.block_empty"),
-            )
+            ("progress.block_fill", "progress.block_empty")
         };
         let bar_w = w.saturating_sub(width_of(&suffix));
         let fill = ((value as f64 / 100.0) * bar_w as f64).round() as usize;
         for i in 0..bar_w {
-            let (g, fg, bg) = if i < fill {
-                (fill_g, ffg.clone(), fbg.clone())
+            let (slot, role) = if i < fill {
+                (fill_slot, "fill")
             } else {
-                (empty_g, efg.clone(), ebg.clone())
+                (empty_slot, "empty")
             };
-            buf.text(i as i32, 0, 1, g, fg, bg);
+            buf.glyph_run(i as i32, 0, 1, slot, ctx, role);
         }
-        let (tfg, tbg) = ctx.paint("text");
-        buf.text(bar_w as i32, 0, w.saturating_sub(bar_w), &suffix, tfg, tbg);
+        buf.say(bar_w as i32, 0, w.saturating_sub(bar_w), &suffix, ctx, "text");
         return;
     }
     if w == 1 {
-        let (g, fg, bg) = if value > 0 {
-            (ctx.glyph("progress.fill"), ffg, fbg)
+        let (slot, role) = if value > 0 {
+            ("progress.fill", "fill")
         } else {
-            (ctx.glyph("progress.empty"), efg, ebg)
+            ("progress.empty", "empty")
         };
-        buf.put(0, 0, g, fg, bg);
+        buf.glyph_run(0, 0, 1, slot, ctx, role);
         return;
     }
     let suffix_w = width_of(&suffix);
@@ -422,26 +362,17 @@ pub(crate) fn render_progress(ctx: &RenderCtx, buf: &mut CellBuf) {
     };
     let fill = ((value as f64 / 100.0) * bar_w as f64).round() as usize;
     let mut x = 0usize;
-    x += buf.text(x as i32, 0, w, ctx.glyph("progress.box_l"), lfg, lbg);
+    x += buf.glyph(x as i32, 0, "progress.box_l", ctx, "dim");
     for i in 0..bar_w {
-        let (g, fg, bg) = if i < fill {
-            (ctx.glyph("progress.fill"), ffg.clone(), fbg.clone())
+        let (slot, role) = if i < fill {
+            ("progress.fill", "fill")
         } else {
-            (ctx.glyph("progress.empty"), efg.clone(), ebg.clone())
+            ("progress.empty", "empty")
         };
-        x += buf.text(x as i32, 0, w.saturating_sub(x), g, fg, bg);
+        x += buf.glyph(x as i32, 0, slot, ctx, role);
     }
-    let (rfg, rbg) = ctx.paint("dim");
-    x += buf.text(
-        x as i32,
-        0,
-        w.saturating_sub(x),
-        ctx.glyph("progress.box_r"),
-        rfg,
-        rbg,
-    );
-    let (tfg, tbg) = ctx.paint("text");
-    buf.text(x as i32, 0, w.saturating_sub(x), &suffix, tfg, tbg);
+    x += buf.glyph(x as i32, 0, "progress.box_r", ctx, "dim");
+    buf.say(x as i32, 0, w.saturating_sub(x), &suffix, ctx, "text");
 }
 
 pub(crate) fn render_sparkline(ctx: &RenderCtx, buf: &mut CellBuf) {
@@ -460,17 +391,16 @@ pub(crate) fn render_sparkline(ctx: &RenderCtx, buf: &mut CellBuf) {
     if min > max {
         return;
     }
-    let set = if ctx.text("style") == "braille" {
-        ctx.glyph("spark.braille")
+    let slot = if ctx.text("style") == "braille" {
+        "spark.braille"
     } else {
-        ctx.glyph("spark.blocks")
+        "spark.blocks"
     };
-    let glyphs: Vec<char> = set.chars().collect();
+    let glyphs: Vec<char> = ctx.glyph(slot).chars().collect();
     if glyphs.is_empty() {
         return;
     }
     let n = glyphs.len();
-    let (fg, bg) = ctx.paint("fill");
     for (i, v) in values.iter().take(ctx.w).enumerate() {
         let Some(v) = v.as_int() else { continue };
         let level = if max == min {
@@ -479,13 +409,7 @@ pub(crate) fn render_sparkline(ctx: &RenderCtx, buf: &mut CellBuf) {
             (((v - min) as f64 / (max - min) as f64) * (n - 1) as f64).round() as usize
         }
         .min(n - 1);
-        buf.put(
-            i as i32,
-            0,
-            &glyphs[level].to_string(),
-            fg.clone(),
-            bg.clone(),
-        );
+        buf.glyph_token(i as i32, 0, &glyphs[level].to_string(), slot, ctx, "fill");
     }
 }
 
@@ -501,20 +425,11 @@ pub(crate) fn render_spinner(ctx: &RenderCtx, buf: &mut CellBuf) {
         return;
     }
     let frame = ctx.int("frame").max(0) as usize % frames.len();
-    let (fg, bg) = ctx.paint("accent");
-    let mut x = buf.text(0, 0, ctx.w, &frames[frame].to_string(), fg, bg);
+    let mut x = buf.glyph_token(0, 0, &frames[frame].to_string(), slot, ctx, "accent");
     let label = ctx.text("label");
     if !label.is_empty() && x < ctx.w {
-        x += buf.text(
-            x as i32,
-            0,
-            ctx.w.saturating_sub(x),
-            " ",
-            PaintColor::theme("foreground"),
-            None,
-        );
-        let (lfg, lbg) = ctx.paint("text");
-        buf.text(x as i32, 0, ctx.w.saturating_sub(x), label, lfg, lbg);
+        x += buf.say(x as i32, 0, ctx.w.saturating_sub(x), " ", ctx, "text");
+        buf.say(x as i32, 0, ctx.w.saturating_sub(x), label, ctx, "text");
     }
 }
 
@@ -523,30 +438,23 @@ pub(crate) fn render_scrollbar(ctx: &RenderCtx, buf: &mut CellBuf) {
     let horizontal = ctx.text("axis") == "horizontal";
     let pos = ctx.int("thumb_pos").clamp(0, 100) as usize;
     let len = ctx.int("thumb_len").clamp(1, 100) as usize;
-    let (tfg, tbg) = ctx.paint("thumb");
-    let (rfg, rbg) = ctx.paint("track");
     if horizontal {
         let (l, r, thumb, track) = if ascii {
             (
-                ctx.glyph("scroll.ascii_left"),
-                ctx.glyph("scroll.ascii_right"),
-                ctx.glyph("scroll.ascii_thumb"),
-                ctx.glyph("scroll.ascii_track"),
+                "scroll.ascii_left",
+                "scroll.ascii_right",
+                "scroll.ascii_thumb",
+                "scroll.ascii_track",
             )
         } else {
-            (
-                ctx.glyph("scroll.left"),
-                ctx.glyph("scroll.right"),
-                ctx.glyph("scroll.thumb"),
-                ctx.glyph("scroll.track"),
-            )
+            ("scroll.left", "scroll.right", "scroll.thumb", "scroll.track")
         };
         if ctx.w == 1 {
-            buf.put(0, 0, l, tfg, tbg);
+            buf.glyph(0, 0, l, ctx, "thumb");
             return;
         }
-        buf.put(0, 0, l, rfg.clone(), rbg.clone());
-        buf.put(ctx.w as i32 - 1, 0, r, rfg.clone(), rbg.clone());
+        buf.glyph(0, 0, l, ctx, "track");
+        buf.glyph(ctx.w as i32 - 1, 0, r, ctx, "track");
         let interior = ctx.w.saturating_sub(2);
         let thumb_n = ((interior * len + 50) / 100).max(1).min(interior);
         let start = if interior > thumb_n {
@@ -555,37 +463,32 @@ pub(crate) fn render_scrollbar(ctx: &RenderCtx, buf: &mut CellBuf) {
             0
         };
         for i in 0..interior {
-            let (g, fg, bg) = if i >= start && i < start + thumb_n {
-                (thumb, tfg.clone(), tbg.clone())
+            let (slot, role) = if i >= start && i < start + thumb_n {
+                (thumb, "thumb")
             } else {
-                (track, rfg.clone(), rbg.clone())
+                (track, "track")
             };
-            buf.put(1 + i as i32, 0, g, fg, bg);
+            buf.glyph(1 + i as i32, 0, slot, ctx, role);
         }
         return;
     }
     let (up, down, thumb, track) = if ascii {
         (
-            ctx.glyph("scroll.ascii_up"),
-            ctx.glyph("scroll.ascii_down"),
-            ctx.glyph("scroll.ascii_thumb"),
-            ctx.glyph("scroll.ascii_track"),
+            "scroll.ascii_up",
+            "scroll.ascii_down",
+            "scroll.ascii_thumb",
+            "scroll.ascii_track",
         )
     } else {
-        (
-            ctx.glyph("scroll.up"),
-            ctx.glyph("scroll.down"),
-            ctx.glyph("scroll.thumb"),
-            ctx.glyph("scroll.track"),
-        )
+        ("scroll.up", "scroll.down", "scroll.thumb", "scroll.track")
     };
     let x = (if ctx.w > 1 { ctx.w / 2 } else { 0 }) as i32;
     if ctx.h == 1 {
-        buf.put(x, 0, up, tfg, tbg);
+        buf.glyph(x, 0, up, ctx, "thumb");
         return;
     }
-    buf.put(x, 0, up, rfg.clone(), rbg.clone());
-    buf.put(x, ctx.h as i32 - 1, down, rfg.clone(), rbg.clone());
+    buf.glyph(x, 0, up, ctx, "track");
+    buf.glyph(x, ctx.h as i32 - 1, down, ctx, "track");
     let interior = ctx.h.saturating_sub(2);
     let thumb_n = ((interior * len + 50) / 100).max(1).min(interior);
     let start = if interior > thumb_n {
@@ -594,41 +497,39 @@ pub(crate) fn render_scrollbar(ctx: &RenderCtx, buf: &mut CellBuf) {
         0
     };
     for i in 0..interior {
-        let (g, fg, bg) = if i >= start && i < start + thumb_n {
-            (thumb, tfg.clone(), tbg.clone())
+        let (slot, role) = if i >= start && i < start + thumb_n {
+            (thumb, "thumb")
         } else {
-            (track, rfg.clone(), rbg.clone())
+            (track, "track")
         };
-        buf.put(x, 1 + i as i32, g, fg, bg);
+        buf.glyph(x, 1 + i as i32, slot, ctx, role);
     }
 }
 
 pub(crate) fn render_divider(ctx: &RenderCtx, buf: &mut CellBuf) {
     let rule = match ctx.text("style") {
-        "heavy" => ctx.glyph("divider.heavy"),
-        "double" => ctx.glyph("divider.double"),
-        "ascii" => ctx.glyph("divider.ascii"),
-        _ => ctx.glyph("divider.light"),
+        "heavy" => "divider.heavy",
+        "double" => "divider.double",
+        "ascii" => "divider.ascii",
+        _ => "divider.light",
     };
     let label = ctx.text("label");
-    let (rfg, rbg) = ctx.paint("border");
     if ctx.text("orientation") == "vertical" {
         let x = (if ctx.w > 1 { ctx.w / 2 } else { 0 }) as i32;
         for y in 0..ctx.h {
-            buf.put(x, y as i32, rule, rfg.clone(), rbg.clone());
+            buf.glyph(x, y as i32, rule, ctx, "border");
         }
         return;
     }
     for y in 0..ctx.h {
-        buf.fill(0, y as i32, ctx.w, rule, rfg.clone(), rbg.clone());
+        buf.glyph_run(0, y as i32, ctx.w, rule, ctx, "border");
     }
     if !label.is_empty() && ctx.h > 0 {
         let text = format!(" {label} ");
         let tw = width_of(&text);
         if tw + 2 <= ctx.w {
             let start = (ctx.w - tw) / 2;
-            let (lfg, lbg) = ctx.paint("title");
-            buf.text(start as i32, 0, tw, &text, lfg, lbg);
+            buf.say(start as i32, 0, tw, &text, ctx, "title");
         }
     }
 }

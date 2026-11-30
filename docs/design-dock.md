@@ -179,7 +179,8 @@ Notes:
 - Headers: ` ~{Group}~` (one leading space, tildes, `dark_foreground`);
   `  -empty-` transparent-bg row; `  ~add_layer~` action row.
 - Menu File row: `File: {~shortened path}{*}`, path truncated to fit;
-  `untitled` when pathless; `~` shortens `$HOME`.
+  `untitled` when pathless; `~` shortens `$HOME`. In style-template mode the
+  row names the style and the mode instead: `File: style: {name} (template){*}`.
 - Hotkey letters render capitalized (`Pencil`, `Box`) while matching
   case-insensitively.
 
@@ -287,6 +288,8 @@ list (no multi-edit).
 
 ### 11.1 Widgets list (no single widget selected)
 
+Style-template mode replaces this list with the slot panel (§11.4).
+
 - Same box as before: capped at 7 outer rows, 18 inner columns, sitting
   between palette and layers. The list itself scrolls inside it.
 - Row 0 is the style picker: `◂ {style} … ▸ ▦` (arrows in
@@ -344,6 +347,9 @@ list (no multi-edit).
   Overridden names are `accent`; resolved (not overridden) names are
   `light_foreground`. Left-click cycles through `theme::paint_names()`
   (the Colors panel list), right-click removes the instance override.
+  A legacy `fg` prop (migrated v1/v2 art) reads and inks as an override on
+  the `text` row; editing that row migrates the prop into `roles.text`,
+  and right-click reset clears both so the style's `text` role shows.
 - A focused row (keyboard navigation) paints its label in `accent`.
 
 ### 11.3 Editing and undo
@@ -363,6 +369,40 @@ list (no multi-edit).
 - Undo/redo chords discard a live edit first (the keyboard edit is not
   yet an entry); other Ctrl chords commit it so save/export sees it.
 
+### 11.4 Style-template mode (slot panel)
+
+Opening a style template (`Ctrl-K` → `edit widget style`, or `E` in the
+browser) turns the canvas into the style's editor and the Widgets box into
+the slot panel. The built-in `omarchy` asks for a copy's name first.
+
+- Canvas: every kit kind is laid out at its standard (default) size as plain
+  paint on the `Template` layer, with the kind's name above each sample on
+  the `Labels` layer (`dark_foreground` text, nothing else). Samples flow
+  left-to-right inside ~74 cells in registry order, grouped Containers /
+  Data / Controls with a blank row between groups. The drawing tools,
+  palette, colors, layers and the rest of the chrome are unchanged.
+- File row: `File: style: {name} (template){*}`; the dirty `*` marks edits.
+  Save (menu, `Ctrl-S`) writes the style file instead of an `.oframe`;
+  `Ctrl-Shift-S` asks for a new style name. New/Open/quit leave template
+  mode through the usual unsaved guard.
+- Widgets box: the same 7 outer rows, titled `Slots`, read-only:
+  - row 0: the sample under the pointer/cursor (` {kind}`, accent BOLD)
+    with its slot count right-aligned in `dark_foreground`; the first sample
+    when the pointer is off every sample. Inline style editing does not
+    apply here.
+  - row 1: the hovered cell's slot name in `light_foreground`, `text
+    content` in `dark_foreground` for label/item cells, `move over a
+    sample` when the pointer is off every sample.
+  - row 2: the slot's glyph, then its fg role, then ` on {bg role}` when the
+    cell's background came from a role (`╭ border`,
+    `NORMAL on mode bg`).
+  - rows 3+: the sample's slots, one per row: ` {glyph} {slot}` with the
+    `border.` prefix dropped (` ╭ rounded.tl`); the hovered slot is
+    `accent`. The wheel scrolls this list.
+  - No style picker, search row, kind rows or scrollbar; clicks in the box
+    do nothing, and the panel never reports text edits (only slots and role
+    inks are extractable).
+
 ## 12. Widget browser
 
 A modal across styles, opened from the palette (`browse widgets`) or the
@@ -372,9 +412,10 @@ A modal across styles, opened from the palette (`browse widgets`) or the
   `min(28, h-2)`, at least 53×13, recedes (dark-foreground chrome, no
   panel title) with `Browse widgets` in the top border.
 - Inner rows below the border: content band, then a one-row action band
-  (`Enter stamp`, `D duplicate`, `R rename`, `X delete`; keys in
+  (`Enter stamp`, `D duplicate`, `R rename`, `X delete`, `E edit`; keys in
   `light_foreground`, labels in `dark_foreground`). Rename/delete are
-  hidden for the built-in style.
+  hidden for the built-in style; `E edit` on it asks for a copy's name
+  first.
 - Left column: 18 inner cells with an `│` divider in
   `lighter_background`. Styles: built-in `omarchy` first, then the library
   A–Z. The selected row is a full-bleed `accent` block; the window follows
@@ -391,7 +432,8 @@ A modal across styles, opened from the palette (`browse widgets`) or the
 - Keyboard: `↑↓` move in the focused column, `←→` step widgets (or switch
   from the style column to the grid), `Tab`/`Shift-Tab` switch columns,
   `Enter` arms the widget and closes, `Esc` closes, `d`/`r`/`x` act on the
-  selected style, `PageUp`/`PageDown` scroll.
+  selected style, `e` opens its template (see §11.4), `PageUp`/`PageDown`
+  scroll.
 - Mouse: click selects, double-click arms (or the action row's `stamp`),
   wheel scrolls the pane under the pointer.
 

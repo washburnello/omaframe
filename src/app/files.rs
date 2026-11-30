@@ -29,6 +29,9 @@ pub enum AfterSave {
     Load,
     New,
     Quit,
+    /// Open a style template; the style name waits in
+    /// `App::pending_template`.
+    StyleTemplate,
 }
 
 pub struct DirEntry {
@@ -796,8 +799,16 @@ pub fn config_file(name: &str) -> Option<PathBuf> {
 }
 
 impl App {
-    /// `File: …` menu row: full path (`~`-shortened) with dirty star.
+    /// `File: …` menu row: full path (`~`-shortened) with dirty star. In
+    /// style-template mode it names the style and the mode instead.
     pub fn full_path_label(&self) -> String {
+        if let Some(template) = &self.template {
+            return format!(
+                "style: {} (template){}",
+                template.style,
+                if self.dirty { "*" } else { "" }
+            );
+        }
         let base = match &self.file_path {
             Some(p) => {
                 let s = p.display().to_string();

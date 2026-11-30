@@ -97,7 +97,10 @@ list back.
 | `+ add` row | append an item |
 
 Clicking a bool toggles it; an enum cycles forward on left-click and
-backwards on right-click. Every committed change is one undo entry.
+backwards on right-click. Every committed change is one undo entry. The
+`text` colour row also covers a legacy `fg` prop (art migrated from v1/v2
+files): editing it moves the ink into `roles.text`, and resetting it clears
+both, so the widget follows its style again.
 `Ctrl-Z` / `Ctrl-Y` discard a live edit before undoing/redoing; other
 `Ctrl` chords commit it first.
 
@@ -119,6 +122,7 @@ and leaves. (`/` still belongs to the palette search.)
 | `Enter` / double-click | arm the selected widget and close |
 | `Esc` | close |
 | `d` / `r` / `x` | duplicate / rename / delete the selected style |
+| `e` | edit the selected style's template on the canvas (`Ctrl-K` → `edit widget style` does the same) |
 | `PageUp` / `PageDown` | page the focused pane |
 | click a style | select it (previews and the stamp style follow) |
 | wheel | scroll the pane under the pointer |
@@ -137,6 +141,7 @@ resolved on top of `omarchy`. Styles live in
 |---|---|
 | cycle the stamp style | click `◂` / `▸` on the style picker |
 | open the browser | click the style name or `▦` |
+| edit the style on the canvas | `Ctrl-K` → `edit widget style`, or `e` in the browser (see below) |
 | duplicate the current style | `Ctrl-K` → `duplicate style` (inline name editor) |
 | rename a library style | `Ctrl-K` → `rename style` |
 | delete a library style | `Ctrl-K` → `delete style` (press twice) |
@@ -148,6 +153,32 @@ style it uses, so it still renders when the library file is gone; the
 refresh action replaces those embedded copies with the library versions as
 one undo entry.
 
+### Editing a style on the canvas
+
+`edit widget style` (palette or `e` in the browser) opens a **template
+document**: every kit kind laid out at its standard size as plain paint,
+with the kind names above the samples on a `Labels` layer. The built-in
+`omarchy` is read-only, so it asks for a copy's name first; that duplicate
+opens once the name is committed.
+
+The canvas is a normal document while the template is open: every drawing
+tool, the palette, colors, undo and layers work as usual. The right-hand box
+becomes the `Slots` panel and reads out the kind, glyph slot and role of the
+cell under the pointer or keyboard cursor.
+
+| Key / action | Meaning |
+|---|---|
+| `Ctrl-S` / menu Save | write the style file (glyph slots and role inks read back from the samples) |
+| `Ctrl-Shift-S` / SaveAs | write the style under a new name |
+| `Ctrl-N` / `Ctrl-O` / `Ctrl-Q` | leave the template through the usual unsaved-work guard |
+| drawing tools | edit the sample art directly; text edits are ignored on save |
+| wheel over `Slots` | scroll the sample's slot list |
+
+A save reports the majority result when slot positions disagree
+(`style {name}: {kind} · {slot}: N different glyphs, used X`). Ramp slots
+(sparkline levels, spinner frames) cannot be reconstructed from single cells
+and are left alone; edit the JSON for those.
+
 ## Palette-only actions
 
 These have no bare key; use `Ctrl-K`, the rail, or the palette panel:
@@ -157,7 +188,8 @@ These have no bare key; use `Ctrl-K`, the rail, or the palette panel:
 - previous / next palette character
 - next / previous widget kind, stamp armed widget
 - browse widgets, next / previous widget style
-- duplicate / rename / delete style, update widget styles from library
+- edit widget style, duplicate / rename / delete style, update widget styles
+  from library
 - layer add / delete / rename / visibility
 - file and preview actions
 

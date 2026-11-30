@@ -85,6 +85,7 @@ pub enum Action {
     DuplicateStyle,
     RenameStyle,
     DeleteStyle,
+    EditWidgetStyle,
     UpdateStylesFromLibrary,
     // files
     New,
@@ -171,6 +172,7 @@ pub fn action_label(a: Action) -> &'static str {
         Action::DuplicateStyle => "duplicate style",
         Action::RenameStyle => "rename style",
         Action::DeleteStyle => "delete style",
+        Action::EditWidgetStyle => "edit widget style",
         Action::UpdateStylesFromLibrary => "update widget styles from library",
         Action::New => "new file",
         Action::Open => "open file",
@@ -245,6 +247,7 @@ pub fn catalog() -> Vec<Action> {
         Action::FlattenWidget,
         Action::BrowseWidgets, Action::NextWidgetStyle, Action::PrevWidgetStyle,
         Action::DuplicateStyle, Action::RenameStyle, Action::DeleteStyle,
+        Action::EditWidgetStyle,
         Action::UpdateStylesFromLibrary,
         Action::New, Action::Open, Action::Save, Action::SaveAs, Action::Export,
         Action::Quit, Action::TogglePreview, Action::OpenOptions, Action::OpenHelp,
@@ -549,6 +552,10 @@ pub fn apply(app: &mut App, action: Action) -> bool {
         Action::DeleteStyle => {
             let name = app.widget_style.clone();
             app.delete_style_request(&name);
+        }
+        Action::EditWidgetStyle => {
+            let name = app.widget_style.clone();
+            app.edit_style_request(&name);
         }
         Action::UpdateStylesFromLibrary => app.update_styles_from_library(),
         Action::New => app.new_file_request(),

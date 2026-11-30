@@ -15,6 +15,15 @@ pub struct StyleNameEdit {
     pub kind: StyleEditKind,
     pub source: String,
     pub buffer: String,
+    /// Commit writes the open style template under this name (template
+    /// "Save As") instead of copying a style.
+    pub template_save: bool,
+    /// Commit opens the new style's template (editing the built-in style
+    /// duplicates first, then edits the copy).
+    pub then_edit: bool,
+    /// The buffer still holds the suggested name: the first keystroke
+    /// replaces it instead of appending.
+    pub suggested: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -82,6 +91,10 @@ impl App {
 
     /// Cycle the picker style (reloading the library first, like opening it).
     pub fn cycle_widget_style(&mut self, dir: i32) {
+        if self.template.is_some() {
+            self.set_status("style template · Ctrl-S saves the style · Ctrl-N leaves");
+            return;
+        }
         self.reload_styles(true);
         let names = self.style_names();
         if names.is_empty() {
@@ -166,7 +179,7 @@ impl App {
         self.style_edit.is_some()
     }
 
-    fn start_style_edit(&mut self, kind: StyleEditKind, source: String, buffer: String) {
+    pub(super) fn start_style_edit(&mut self, kind: StyleEditKind, source: String, buffer: String) {
         self.commit_inspector_edit();
         self.set_sel(Sel::None);
         self.widgets_search_focused = false;
@@ -174,6 +187,9 @@ impl App {
             kind,
             source,
             buffer,
+            template_save: false,
+            then_edit: false,
+            suggested: true,
         });
     }
 
@@ -209,7 +225,13 @@ impl App {
 
     pub fn style_edit_push(&mut self, c: char) {
         if let Some(edit) = self.style_edit.as_mut() {
-            if !c.is_control() && edit.buffer.len() < 32 {
+            if c.is_control() {
+                return;
+            }
+            if std::mem::take(&mut edit.suggested) {
+                edit.buffer.clear();
+            }
+            if edit.buffer.len() < 32 {
                 edit.buffer.push(c);
             }
         }
@@ -217,7 +239,11 @@ impl App {
 
     pub fn style_edit_pop(&mut self) {
         if let Some(edit) = self.style_edit.as_mut() {
-            edit.buffer.pop();
+            if std::mem::take(&mut edit.suggested) {
+                edit.buffer.clear();
+            } else {
+                edit.buffer.pop();
+            }
         }
     }
 
@@ -238,10 +264,15 @@ impl App {
             self.set_error("style name: use letters, digits, - and _ (not 'omarchy')");
             return false;
         }
-        if self.styles.contains(&name) || self.doc.styles.contains_key(&name) {
+        if name != edit.source
+            && (self.styles.contains(&name) || self.doc.styles.contains_key(&name))
+        {
             self.set_error(format!("style '{name}' already exists"));
             self.style_edit = Some(StyleNameEdit { buffer: name, ..edit });
             return false;
+        }
+        if edit.template_save {
+            return self.commit_template_save_as(&edit, &name);
         }
         match edit.kind {
             StyleEditKind::Duplicate => {
@@ -252,6 +283,9 @@ impl App {
                         self.reload_styles(false);
                         self.widget_style = name.clone();
                         self.set_status(format!("duplicated style as '{name}' ({})", path.display()));
+                        if edit.then_edit {
+                            self.edit_style_request(&name);
+                        }
                     }
                     Err(e) => {
                         self.style_edit = Some(StyleNameEdit { buffer: name, ..edit });

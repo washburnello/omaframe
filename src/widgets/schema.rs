@@ -1058,10 +1058,13 @@ pub fn normalize_props(kind: &str, props: &mut BTreeMap<String, PropValue>) {
             _ => {}
         }
     }
+    // Ink props are optional: absent `fg` means the kind's `text` role (and
+    // then the style's) chooses the ink; absent `bg` means transparent.
+    // Migrated v1/v2 widgets pin both explicitly and keep their old look.
     match props.get("fg") {
         Some(PropValue::Text(name)) if !name.is_empty() => {}
         _ => {
-            props.insert("fg".to_string(), PropValue::Text("foreground".to_string()));
+            props.remove("fg");
         }
     }
     match props.get("bg") {

@@ -2,20 +2,38 @@
 
 use crate::model::width_of;
 
-use crate::widgets::cellbuf::{fit_line, Border, CellBuf};
+use crate::widgets::cellbuf::{Border, CellBuf, Piece};
 use crate::widgets::{record_bool, record_text, RenderCtx};
 
-/// One title-row cell: glyph plus role.
+/// One title-row cell: glyph, role, and the skin slot it came from (absent
+/// for the title text and the spacing that pads it).
 struct TitleCell {
     ch: String,
     role: &'static str,
+    slot: Option<String>,
 }
 
-fn push_rule(out: &mut Vec<TitleCell>, glyph: &str, n: usize, role: &'static str) {
+fn text_cell(ch: &str, role: &'static str) -> TitleCell {
+    TitleCell {
+        ch: ch.to_string(),
+        role,
+        slot: None,
+    }
+}
+
+fn slot_cell(ch: &str, slot: String, role: &'static str) -> TitleCell {
+    TitleCell {
+        ch: ch.to_string(),
+        role,
+        slot: Some(slot),
+    }
+}
+
+fn push_rule(out: &mut Vec<TitleCell>, glyph: &str, n: usize, role: &'static str, slot: Option<&str>) {
     for _ in 0..n {
-        out.push(TitleCell {
-            ch: glyph.to_string(),
-            role,
+        out.push(match slot {
+            Some(slot) => slot_cell(glyph, slot.to_string(), role),
+            None => text_cell(glyph, role),
         });
     }
 }
@@ -28,24 +46,16 @@ fn title_row(ctx: &RenderCtx, b: &Border, with_close: bool) -> Vec<TitleCell> {
     let close = ctx.text("close");
     let pad = ctx.int("padding").clamp(0, 8) as usize + 1;
     let label_len = width_of(label);
+    let h_slot = b.slot("h");
     let mut out = Vec::with_capacity(w);
     if w < 2 {
-        out.push(TitleCell {
-            ch: b.tl.to_string(),
-            role: "border",
-        });
+        out.push(slot_cell(b.tl, b.slot("tl"), "border"));
         return out;
     }
     if w < 6 {
-        out.push(TitleCell {
-            ch: b.tl.to_string(),
-            role: "border",
-        });
-        push_rule(&mut out, b.h, w - 2, "border");
-        out.push(TitleCell {
-            ch: b.tr.to_string(),
-            role: "border",
-        });
+        out.push(slot_cell(b.tl, b.slot("tl"), "border"));
+        push_rule(&mut out, b.h, w - 2, "border", Some(&h_slot));
+        out.push(slot_cell(b.tr, b.slot("tr"), "border"));
         return out;
     }
     let base = 2 + 2 * pad + label_len;
@@ -55,15 +65,9 @@ fn title_row(ctx: &RenderCtx, b: &Border, with_close: bool) -> Vec<TitleCell> {
         _ => 0,
     };
     let closable = decoration > 0 && w > base + decoration;
-    out.push(TitleCell {
-        ch: b.tl.to_string(),
-        role: "border",
-    });
-    out.push(TitleCell {
-        ch: b.h.to_string(),
-        role: "border",
-    });
-    push_rule(&mut out, " ", pad, "border");
+    out.push(slot_cell(b.tl, b.slot("tl"), "border"));
+    out.push(slot_cell(b.h, h_slot.clone(), "border"));
+    push_rule(&mut out, " ", pad, "border", None);
     let budget = if closable {
         w - base - decoration
     } else {
@@ -76,69 +80,56 @@ fn title_row(ctx: &RenderCtx, b: &Border, with_close: bool) -> Vec<TitleCell> {
         if taken + cw > budget {
             break;
         }
-        out.push(TitleCell {
-            ch: ch.to_string(),
-            role: "title",
-        });
+        out.push(text_cell(&ch.to_string(), "title"));
         taken += cw;
     }
-    push_rule(&mut out, " ", pad, "border");
+    push_rule(&mut out, " ", pad, "border", None);
     if closable {
         let fill = w - out.len() - decoration;
         let post = usize::from(fill > 0 && decoration == 4);
         if decoration == 4 {
-            push_rule(&mut out, b.h, fill - post, "border");
-            out.push(TitleCell {
-                ch: ctx.glyph("close.box_l").to_string(),
-                role: "dim",
-            });
-            out.push(TitleCell {
-                ch: ctx.glyph("close.mark").to_string(),
-                role: "err",
-            });
-            out.push(TitleCell {
-                ch: ctx.glyph("close.box_r").to_string(),
-                role: "dim",
-            });
-            push_rule(&mut out, b.h, post, "border");
+            push_rule(&mut out, b.h, fill - post, "border", Some(&h_slot));
+            out.push(slot_cell(ctx.glyph("close.box_l"), "close.box_l".into(), "dim"));
+            out.push(slot_cell(ctx.glyph("close.mark"), "close.mark".into(), "err"));
+            out.push(slot_cell(ctx.glyph("close.box_r"), "close.box_r".into(), "dim"));
+            push_rule(&mut out, b.h, post, "border", Some(&h_slot));
         } else {
-            push_rule(&mut out, b.h, fill, "border");
-            out.push(TitleCell {
-                ch: ctx.glyph("close.glyph").to_string(),
-                role: "close",
-            });
+            push_rule(&mut out, b.h, fill, "border", Some(&h_slot));
+            out.push(slot_cell(ctx.glyph("close.glyph"), "close.glyph".into(), "close"));
         }
     } else {
         let fill = w.saturating_sub(out.len() + 1);
-        push_rule(&mut out, b.h, fill, "border");
+        push_rule(&mut out, b.h, fill, "border", Some(&h_slot));
     }
-    out.push(TitleCell {
-        ch: b.tr.to_string(),
-        role: "border",
-    });
+    out.push(slot_cell(b.tr, b.slot("tr"), "border"));
     out
 }
 
 fn draw_title(buf: &mut CellBuf, ctx: &RenderCtx, row: &[TitleCell]) {
     for (x, cell) in row.iter().enumerate() {
-        let (fg, bg) = ctx.paint(cell.role);
-        buf.put(x as i32, 0, &cell.ch, fg, bg);
+        match &cell.slot {
+            Some(slot) => {
+                buf.glyph(x as i32, 0, slot, ctx, cell.role);
+            }
+            None => {
+                buf.say(x as i32, 0, 1, &cell.ch, ctx, cell.role);
+            }
+        }
     }
 }
 
 fn draw_sides(buf: &mut CellBuf, ctx: &RenderCtx, b: &Border) {
-    let (fg, bg) = ctx.paint("border");
+    let slot = b.slot("v");
     for y in 1..ctx.h.saturating_sub(1) {
-        buf.put(0, y as i32, b.v, fg.clone(), bg.clone());
-        buf.put(ctx.w as i32 - 1, y as i32, b.v, fg.clone(), bg.clone());
+        buf.glyph(0, y as i32, &slot, ctx, "border");
+        buf.glyph(ctx.w as i32 - 1, y as i32, &slot, ctx, "border");
     }
 }
 
 fn draw_bottom(buf: &mut CellBuf, ctx: &RenderCtx, b: &Border, footer: &str) {
     let y = ctx.h as i32 - 1;
-    let (fg, bg) = ctx.paint("border");
-    buf.put(0, y, b.bl, fg.clone(), bg.clone());
-    buf.put(ctx.w as i32 - 1, y, b.br, fg.clone(), bg.clone());
+    buf.glyph(0, y, &b.slot("bl"), ctx, "border");
+    buf.glyph(ctx.w as i32 - 1, y, &b.slot("br"), ctx, "border");
     let inner = ctx.w.saturating_sub(2);
     let text = if footer.is_empty() {
         String::new()
@@ -148,21 +139,20 @@ fn draw_bottom(buf: &mut CellBuf, ctx: &RenderCtx, b: &Border, footer: &str) {
     let tw = width_of(&text);
     if tw > 0 && tw <= inner {
         let start = 1 + (inner - tw) / 2;
-        buf.fill(1, y, inner, b.h, fg.clone(), bg.clone());
+        buf.glyph_run(1, y, inner, &b.slot("h"), ctx, "border");
         buf.blank(start as i32, y, tw);
-        let (tfg, tbg) = ctx.paint("dim");
-        buf.text(start as i32, y, inner, &text, tfg, tbg);
+        buf.say(start as i32, y, inner, &text, ctx, "dim");
     } else {
-        buf.fill(1, y, inner, b.h, fg, bg);
+        buf.glyph_run(1, y, inner, &b.slot("h"), ctx, "border");
     }
 }
 
 pub(crate) fn render_window(ctx: &RenderCtx, buf: &mut CellBuf) {
     let b = ctx.border(ctx.text("border"));
     if ctx.w == 1 {
-        let (fg, bg) = ctx.paint("border");
+        let slot = b.slot("v");
         for y in 0..ctx.h {
-            buf.put(0, y as i32, b.v, fg.clone(), bg.clone());
+            buf.glyph(0, y as i32, &slot, ctx, "border");
         }
         return;
     }
@@ -178,9 +168,9 @@ pub(crate) fn render_window(ctx: &RenderCtx, buf: &mut CellBuf) {
 pub(crate) fn render_dialog(ctx: &RenderCtx, buf: &mut CellBuf) {
     let b = ctx.border(ctx.text("border"));
     if ctx.w < 2 {
-        let (fg, bg) = ctx.paint("border");
+        let slot = b.slot("v");
         for y in 0..ctx.h {
-            buf.put(0, y as i32, b.v, fg.clone(), bg.clone());
+            buf.glyph(0, y as i32, &slot, ctx, "border");
         }
         return;
     }
@@ -198,18 +188,17 @@ pub(crate) fn render_dialog(ctx: &RenderCtx, buf: &mut CellBuf) {
     let inner_w = ctx.w.saturating_sub(2);
     let mut y = 1usize;
     // Message lines.
-    let (tfg, tbg) = ctx.paint("text");
     for line in crate::widgets::cellbuf::wrap(ctx.text("message"), inner_w.saturating_sub(2)) {
         if y + 1 >= ctx.h {
             break;
         }
-        buf.text(
+        buf.say(
             inner_x + 1,
             y as i32,
             inner_w.saturating_sub(1),
             &line,
-            tfg.clone(),
-            tbg.clone(),
+            ctx,
+            "text",
         );
         y += 1;
     }
@@ -221,7 +210,7 @@ pub(crate) fn render_dialog(ctx: &RenderCtx, buf: &mut CellBuf) {
     if buttons.is_empty() {
         return;
     }
-    let mut parts: Vec<(String, bool, String, String)> = Vec::new();
+    let mut parts: Vec<(String, bool, &str, &str)> = Vec::new();
     for item in buttons.iter().take(16) {
         let Some(rec) = item.as_record() else {
             continue;
@@ -229,19 +218,19 @@ pub(crate) fn render_dialog(ctx: &RenderCtx, buf: &mut CellBuf) {
         let label = record_text(rec, "label");
         let focused = record_bool(rec, "focused");
         let (l, r) = if focused {
-            (ctx.glyph("button.focus_l"), ctx.glyph("button.focus_r"))
+            ("button.focus_l", "button.focus_r")
         } else {
-            (ctx.glyph("button.bracket_l"), ctx.glyph("button.bracket_r"))
+            ("button.bracket_l", "button.bracket_r")
         };
-        parts.push((
-            format!("{l} {label} {r}"),
-            focused,
-            l.to_string(),
-            r.to_string(),
-        ));
+        parts.push((label.to_string(), focused, l, r));
     }
     let gap = 2usize;
-    let total: usize = parts.iter().map(|(s, _, _, _)| width_of(s)).sum::<usize>()
+    let total: usize = parts
+        .iter()
+        .map(|(label, _, l, r)| {
+            width_of(ctx.glyph(l)) + 1 + width_of(label) + 1 + width_of(ctx.glyph(r))
+        })
+        .sum::<usize>()
         + gap * parts.len().saturating_sub(1);
     let mut x = if total < inner_w {
         inner_x + ((inner_w - total) / 2) as i32
@@ -249,18 +238,26 @@ pub(crate) fn render_dialog(ctx: &RenderCtx, buf: &mut CellBuf) {
         inner_x
     };
     let by = (ctx.h - 2) as i32;
-    for (text, focused, _, _) in parts {
+    for (label, focused, l_slot, r_slot) in parts {
         if x >= (ctx.w - 1) as i32 {
             break;
         }
         let max = (ctx.w as i32 - 1 - x).max(0) as usize;
-        let shown = fit_line(&text, width_of(&text).min(max));
-        let (fg, bg) = if focused {
-            ctx.paint_on("selected_fg", "selected_bg")
-        } else {
-            ctx.paint("text")
-        };
-        let used = buf.text(x, by, max, &shown, fg, bg);
+        let role = if focused { "selected_fg" } else { "text" };
+        let bg = if focused { Some("selected_bg") } else { None };
+        let mut pieces = vec![
+            Piece::slot(l_slot, role),
+            Piece::text(" ", role),
+            Piece::text(&label, role),
+            Piece::text(" ", role),
+            Piece::slot(r_slot, role),
+        ];
+        if let Some(bg) = bg {
+            pieces = pieces.into_iter().map(|p| p.on(bg)).collect();
+        }
+        // The fit clips exactly like the pre-provenance button line did.
+        let natural = width_of(ctx.glyph(l_slot)) + 1 + width_of(&label) + 1 + width_of(ctx.glyph(r_slot));
+        let used = buf.line(x, by, natural.min(max), &pieces, ctx);
         x += used as i32 + gap as i32;
     }
 }
@@ -278,34 +275,31 @@ pub(crate) fn render_tabs(ctx: &RenderCtx, buf: &mut CellBuf) {
     let top = position != "bottom" || ctx.h == 1;
     let y = if top { 0 } else { ctx.h.saturating_sub(1) };
     if style == "bracket" {
-        let mut line = format!("{} ", ctx.glyph("tabs.bracket_l"));
+        let mut pieces = vec![Piece::slot("tabs.bracket_l", "text"), Piece::text(" ", "text")];
         for (i, item) in items.iter().take(32).enumerate() {
             if i > 0 {
-                line.push(' ');
-                line.push_str(sep);
-                line.push(' ');
+                pieces.push(Piece::text(" ", "text"));
+                pieces.push(Piece::text(sep, "text"));
+                pieces.push(Piece::text(" ", "text"));
             }
-            line.push_str(item.as_str().unwrap_or(""));
+            pieces.push(Piece::text(item.as_str().unwrap_or(""), "text"));
         }
-        line.push_str(&format!(" {}", ctx.glyph("tabs.bracket_r")));
-        let line = fit_line(&line, ctx.w);
-        let (fg, bg) = ctx.paint("text");
-        buf.text(0, y as i32, ctx.w, &line, fg, bg);
+        pieces.push(Piece::text(" ", "text"));
+        pieces.push(Piece::slot("tabs.bracket_r", "text"));
+        buf.line(0, y as i32, ctx.w, &pieces, ctx);
     } else {
         let mut x = 0usize;
-        let pipe = ctx.glyph("tabs.plain_pipe");
         for (i, item) in items.iter().take(32).enumerate() {
             if i > 0 {
-                let (sfg, sbg) = ctx.paint("dim");
-                x += buf.text(x as i32, y as i32, ctx.w.saturating_sub(x), pipe, sfg, sbg);
+                x += buf.glyph(x as i32, y as i32, "tabs.plain_pipe", ctx, "dim");
             }
             let text = format!(" {} ", item.as_str().unwrap_or(""));
-            let (fg, bg) = if i == active {
-                ctx.paint_on("selected_fg", "selected_bg")
+            let max = ctx.w.saturating_sub(x);
+            if i == active {
+                x += buf.say_on(x as i32, y as i32, max, &text, ctx, "selected_fg", "selected_bg");
             } else {
-                ctx.paint("text")
-            };
-            x += buf.text(x as i32, y as i32, ctx.w.saturating_sub(x), &text, fg, bg);
+                x += buf.say(x as i32, y as i32, max, &text, ctx, "text");
+            }
             if x >= ctx.w {
                 break;
             }
@@ -314,8 +308,7 @@ pub(crate) fn render_tabs(ctx: &RenderCtx, buf: &mut CellBuf) {
     // A rule under top tabs / above bottom tabs when the rect is taller.
     if ctx.h > 1 {
         let by = if top { 1 } else { ctx.h.saturating_sub(2) };
-        let (fg, bg) = ctx.paint("border");
-        buf.fill(0, by as i32, ctx.w, ctx.border("light").h, fg, bg);
+        buf.glyph_run(0, by as i32, ctx.w, "border.light.h", ctx, "border");
     }
 }
 
@@ -323,30 +316,28 @@ pub(crate) fn render_group(ctx: &RenderCtx, buf: &mut CellBuf) {
     let label = ctx.text("label");
     let collapsed = ctx.flag("collapsed");
     let marker = if collapsed {
-        ctx.glyph("group.closed")
+        "group.closed"
     } else {
-        ctx.glyph("group.open")
+        "group.open"
     };
     match ctx.text("border") {
         "none" => {
-            let (mfg, mbg) = ctx.paint("dim");
-            let used = buf.text(0, 0, ctx.w, marker, mfg, mbg);
-            let (fg, bg) = ctx.paint("title");
-            buf.text(
+            let used = buf.glyph(0, 0, marker, ctx, "dim");
+            buf.say(
                 used as i32 + 1,
                 0,
                 ctx.w.saturating_sub(used + 1),
                 label,
-                fg,
-                bg,
+                ctx,
+                "title",
             );
         }
         "box" => {
             let b = ctx.border("rounded");
-            let (bfg, bbg) = ctx.paint("border");
             if ctx.w < 2 {
+                let slot = b.slot("v");
                 for y in 0..ctx.h {
-                    buf.put(0, y as i32, b.v, bfg.clone(), bbg.clone());
+                    buf.glyph(0, y as i32, &slot, ctx, "border");
                 }
                 return;
             }
@@ -359,21 +350,18 @@ pub(crate) fn render_group(ctx: &RenderCtx, buf: &mut CellBuf) {
             }
         }
         _ => {
-            let (mfg, mbg) = ctx.paint("dim");
-            let used = buf.text(0, 0, ctx.w, marker, mfg, mbg);
-            let (lfg, lbg) = ctx.paint("title");
+            let used = buf.glyph(0, 0, marker, ctx, "dim");
             let mut x = used + 1;
-            x += buf.text(x as i32, 0, ctx.w.saturating_sub(x), label, lfg, lbg);
+            x += buf.say(x as i32, 0, ctx.w.saturating_sub(x), label, ctx, "title");
             if x < ctx.w {
-                let (rfg, rbg) = ctx.paint("border");
-                buf.put(x as i32, 0, " ", rfg.clone(), rbg.clone());
-                buf.fill(
+                buf.say(x as i32, 0, 1, " ", ctx, "border");
+                buf.glyph_run(
                     (x + 1) as i32,
                     0,
                     ctx.w.saturating_sub(x + 1),
-                    ctx.glyph("group.rule"),
-                    rfg,
-                    rbg,
+                    "group.rule",
+                    ctx,
+                    "border",
                 );
             }
         }

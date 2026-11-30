@@ -152,6 +152,10 @@ impl App {
     /// Open the browser: rescan the library, list built-in first then A–Z,
     /// start on the current picker style.
     pub fn open_widget_browser(&mut self) {
+        if self.template.is_some() {
+            self.set_status("style template · Ctrl-S saves the style · Ctrl-N leaves");
+            return;
+        }
         self.commit_inspector_edit();
         self.reload_styles(true);
         let styles = self.style_names();
@@ -303,6 +307,15 @@ impl App {
             return;
         };
         self.delete_style_request(&name);
+    }
+
+    /// `E` in the browser: close it and open the selected style's template.
+    pub fn browser_edit(&mut self) {
+        let Some(name) = self.browser_style_name().map(str::to_string) else {
+            return;
+        };
+        self.close_widget_browser();
+        self.edit_style_request(&name);
     }
 
     /// Mouse wheel / keyboard paging inside the current pane.

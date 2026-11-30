@@ -16,8 +16,12 @@ impl App {
     }
 
     /// Explicit save (Ctrl-S): writes to the bound path, or opens a SaveAs
-    /// dialog when pathless (returns false in that case).
+    /// dialog when pathless (returns false in that case). In a style
+    /// template it writes the style file instead of a document.
     pub fn save(&mut self) -> bool {
+        if self.template.is_some() {
+            return self.save_template();
+        }
         let Some(path) = self.file_path.clone() else {
             self.open_save_as_dialog();
             return false;
@@ -88,7 +92,7 @@ impl App {
     }
 
     /// Fresh blank 80×24 canvas: unbound (save later via Save/SaveAs),
-    /// clean, cursor home, no selection.
+    /// clean, cursor home, no selection. Also leaves style-template mode.
     pub fn new_blank(&mut self) {
         self.doc = Document::new("untitled", 80, 24);
         self.overlay_cache.invalidate();
@@ -101,6 +105,10 @@ impl App {
         self.palette_scroll = 0;
         self.file_path = None;
         self.dirty = false;
+        self.template = None;
+        self.pending_template = None;
+        self.template_scroll = 0;
+        self.template_hover = None;
         self.sel = Sel::None;
         self.select_drag = None;
         self.marquee = None;
@@ -114,8 +122,13 @@ impl App {
 
     /// Open the SaveAs dialog (re-bind the current document on confirm).
     /// Never clears [`Self::after_save`]: a pathless Save choice chains
-    /// through here and resumes afterwards.
+    /// through here and resumes afterwards. In a style template it asks for
+    /// a new style name instead.
     pub fn open_save_as_dialog(&mut self) {
+        if self.template.is_some() {
+            self.template_save_as_request();
+            return;
+        }
         // Commit typed text before the gesture cancel clears its preview.
         self.commit_text();
         self.cancel_active_gesture();
@@ -140,6 +153,10 @@ impl App {
                 self.doc = doc;
                 self.overlay_cache.invalidate();
                 self.file_path = Some(abs.clone());
+                self.template = None;
+                self.pending_template = None;
+                self.template_scroll = 0;
+                self.template_hover = None;
                 if let Some(parent) = abs.parent() {
                     let parent = parent.to_path_buf();
                     self.remember_dir(&parent);
@@ -183,7 +200,7 @@ impl App {
 
     /// Menu → Save: normal save, or a SaveAs dialog when pathless.
     pub fn menu_save(&mut self) {
-        if self.file_path.is_some() {
+        if self.file_path.is_some() || self.template.is_some() {
             self.save();
         } else {
             self.open_save_as_dialog();
@@ -207,7 +224,8 @@ impl App {
     }
 
     /// Unpark the intent behind the unsaved-work choice: Load re-enters
-    /// the (now clean or saved) Load path, New blanks, Quit quits.
+    /// the (now clean or saved) Load path, New blanks, Quit quits, and a
+    /// parked style template opens its canvas.
     fn finish_after_save(&mut self, next: AfterSave) {
         match next {
             AfterSave::Load => self.open_load_dialog(),
@@ -215,15 +233,29 @@ impl App {
             AfterSave::Quit => {
                 self.should_quit = true;
             }
+            AfterSave::StyleTemplate => {
+                if let Some(name) = self.pending_template.take() {
+                    self.open_style_template(&name);
+                }
+            }
         }
     }
 
     /// Unsaved choice → Save: bound docs save in place; pathless docs chain
-    /// through SaveAs and resume the parked intent on confirm.
+    /// through SaveAs and resume the parked intent on confirm. A style
+    /// template saves its style file.
     pub fn unsaved_save(&mut self) {
         let Some(next) = self.unsaved else {
             return;
         };
+        if self.template.is_some() {
+            if self.save_template() {
+                self.unsaved = None;
+                self.after_save = None;
+                self.finish_after_save(next);
+            }
+            return;
+        }
         let Some(path) = self.file_path.clone() else {
             self.unsaved = None;
             self.after_save = Some(next);
@@ -270,6 +302,7 @@ impl App {
     /// Unsaved choice → Cancel: stay exactly where we were.
     pub fn unsaved_cancel(&mut self) {
         self.unsaved = None;
+        self.pending_template = None;
         self.set_status("cancelled");
     }
 

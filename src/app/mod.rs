@@ -11,6 +11,7 @@ mod inspector;
 mod layers;
 mod palette;
 mod styles;
+mod template;
 mod text;
 mod tools;
 mod widgets;
@@ -207,6 +208,17 @@ pub struct App {
     pub pending_delete_style: Option<(String, Instant)>,
     /// Widget browser modal (cross-style previews).
     pub browser: Option<WidgetBrowser>,
+    /// Live style-template editing session: the samples, their provenance
+    /// and the style name the canvas will save back to. Never saved into an
+    /// `.oframe` file; `None` outside template mode.
+    pub template: Option<omaframe::widgets::template::StyleTemplate>,
+    /// Slot-panel list scroll in template mode.
+    pub template_scroll: usize,
+    /// Cell over a template sample under the pointer (panel readout).
+    pub template_hover: Option<(i32, i32)>,
+    /// Style name parked behind an unsaved-work choice (see
+    /// [`AfterSave::StyleTemplate`]).
+    pub pending_template: Option<String>,
     /// Last widget-browser card click, for double-click arming.
     pub last_browser_click: Option<(usize, Instant)>,
     /// Inspector state for the single selected widget (see [`Inspector`]).
@@ -343,6 +355,10 @@ impl App {
             style_edit: None,
             pending_delete_style: None,
             browser: None,
+            template: None,
+            template_scroll: 0,
+            template_hover: None,
+            pending_template: None,
             last_browser_click: None,
             inspector: Inspector::default(),
             inspector_visible: 8,

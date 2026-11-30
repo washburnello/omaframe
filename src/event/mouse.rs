@@ -123,7 +123,10 @@ fn check_scroll_thumbs(
     ) {
         return Some(d);
     }
-    if app.inspected_widget_id().is_some() {
+    if app.template.is_some() {
+        // The slot panel has no draggable bar.
+        None
+    } else if app.inspected_widget_id().is_some() {
         grab(
             app::ScrollBar::Widgets,
             areas.widget_rows,
@@ -260,8 +263,14 @@ pub(crate) fn handle_mouse(
                 return;
             }
             match ui::hit_canvas(areas, app, col, row) {
-                Some(pos) => app.hover_to(pos, alt),
-                None => app.hide_hover(),
+                Some(pos) => {
+                    app.set_template_hover(Some(pos));
+                    app.hover_to(pos, alt);
+                }
+                None => {
+                    app.set_template_hover(None);
+                    app.hide_hover();
+                }
             }
         }
         _ => {}
@@ -327,6 +336,7 @@ fn handle_browser_mouse(
                     ui::BrowserAction::Duplicate => app.browser_duplicate(),
                     ui::BrowserAction::Rename => app.browser_rename(),
                     ui::BrowserAction::Delete => app.browser_delete(),
+                    ui::BrowserAction::Edit => app.browser_edit(),
                 }
                 return;
             }
@@ -372,6 +382,9 @@ fn handle_canvas_click(    app: &mut App,
     shift: bool,
     alt: bool,
 ) {
+    if app.template.is_some() {
+        app.set_template_hover(Some(pos));
+    }
     if app.tool == Tool::Pan {
         app.start_pan(col, row);
     } else if app.pending_widget.is_some() {
@@ -432,6 +445,10 @@ fn handle_tools_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) ->
 fn handle_widgets_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) -> bool {
     // The inline style-name editor owns the panel while it is live.
     if app.style_edit_active() {
+        return ui::over_widgets(areas, col, row);
+    }
+    // Template mode turns the box into the read-only slot panel.
+    if app.template.is_some() {
         return ui::over_widgets(areas, col, row);
     }
     if app.inspected_widget_id().is_some() {
@@ -713,7 +730,10 @@ fn handle_wheel(
             areas.layer_rows.height as usize,
         );
     } else if ui::over_widgets(areas, col, row) {
-        if app.inspected_widget_id().is_some() {
+        if app.template.is_some() {
+            let visible = areas.widget_rows.height.saturating_sub(3) as usize;
+            app.scroll_template_slots(dir, visible);
+        } else if app.inspected_widget_id().is_some() {
             if app.inspector_edit_is_int() {
                 app.inspector_cursor(dir);
             } else {

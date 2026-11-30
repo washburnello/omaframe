@@ -238,9 +238,11 @@ its art from `kind`, `rect`, `props` and `roles`.
   whose paint should be able to win over it.
 - `props`: validated against the kind's field schema on load and stamp.
   Missing fields get defaults, wrong types fall back to the default, integers
-  clamp, unknown keys are kept but ignored. `fg` (theme name, default
-  `foreground`) paints body text; `bg` (theme name, omit for transparent)
-  paints the whole background.
+  clamp, unknown keys are kept but ignored. `fg` (theme name) and `bg` (theme
+  name) are **optional** ink props: omit them and the style's roles decide
+  the colours (`fg` absence means the `text` role). Fresh app stamps omit
+  both; migrated v1/v2 widgets pin them to keep their old look. Per-instance
+  colour changes belong in `roles`, not `props`.
 - `roles`: per-instance role overrides (`role -> theme name`). Roles: `border`,
   `title`, `text`, `dim`, `accent`, `selected_fg`, `selected_bg`, `ok`,
   `warn`, `err`, `separator`, `fill`, `empty`, `thumb`, `track`, `cursor`,
@@ -384,5 +386,54 @@ Library actions in the app: duplicate (writes a full copy), rename, delete
 (two-step), and `update widget styles from library` (replaces embedded copies
 with the library versions, one undo entry). Bad files are skipped with a
 status-line error naming them; a file named `omarchy` loses to the built-in.
+
+### 7.1 Editing a style from the app (canvas template)
+
+`Ctrl-K` → `edit widget style`, or `e` in the widget browser, opens the
+selected style as a **template document**: every kit kind at its default size
+flattened to plain paint on the `Template` layer, kind names above the samples
+on the `Labels` layer. The built-in `omarchy` first asks for a copy's name
+(duplicate, then its template opens). Tools, palette, colors and undo all work
+normally; the right-hand box becomes the read-only `Slots` panel showing the
+kind, glyph slot and role under the pointer/cursor.
+
+`Ctrl-S` reads the edited samples back and writes the style file, not an
+`.oframe`; `Ctrl-Shift-S` writes it under a new name. Leaving (New/Open/quit)
+goes through the unsaved-work guard. Extraction rules worth knowing as an
+agent:
+
+- each glyph slot takes the majority glyph from the cells it occupied
+  (disagreement warns `kind · slot: N different glyphs, used X`);
+- each role takes the majority theme name from the ink of the cells it
+  painted; background roles are extracted too;
+- edits to text content (labels, items) are ignored (one info message);
+- ramp slots (`spark.blocks`, `spark.braille`, `spinner.*`) are skipped —
+  one cell cannot stand for a whole ramp;
+- only values that differ from `omarchy` are written; overrides for slots the
+  template did not exercise are kept;
+- glyph and role edits land in that kind's skin, so editing the `window`
+  sample never changes a `dialog`.
+
+### 7.2 Editing the JSON directly
+
+Agents can bypass the canvas and write the file (it is the same resolved
+format Save produces):
+
+1. Start from `omarchy` plus the overrides you want; omitted slots/roles fall
+   back, so a one-line style is valid.
+2. Use the exact slot names from §6/§7 (`border.rounded.tl`,
+   `button.bracket_l`, `check.on`, `progress.fill`, …); unknown slots are
+   ignored. Border slots follow the kind's `border` prop
+   (`border.rounded.h`, `border.heavy.tl`, …).
+3. Role values must be live theme names (`border`, `title`, `text`, `dim`,
+   `accent`, `selected_fg`, `selected_bg`, `ok`, `warn`, `err`, `foreground`,
+   `dark_foreground`, `light_foreground`, `background`, `accent`, …).
+4. Write `~/.config/omaframe/styles/<name>.json` with `"version": 1`; a
+   document that uses the style embeds a full copy in its `styles` map, so a
+   `.oframe` edited by hand should change that embedded copy too (or drop it
+   and re-stamp/reload).
+5. Multi-glyph values are allowed (`tree.tee` = `├─`, `toggle.ascii_on` =
+   `ON`, ramps like `spark.blocks` = `" ▁▂▃▄▅▆▇█"`); the template editor
+   leaves ramps alone, so set those here.
 
 

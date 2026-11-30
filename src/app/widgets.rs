@@ -43,6 +43,10 @@ impl App {
     }
 
     pub fn focus_widgets_search(&mut self) {
+        if self.template.is_some() {
+            self.set_status("style template · the slot panel owns this box · Ctrl-S saves");
+            return;
+        }
         if self.inspected_widget_id().is_some() {
             self.set_status("widget search · clear the selection to filter the list");
             return;
@@ -91,6 +95,10 @@ impl App {
     /// Arm a widget kind from the Widgets tab: the next canvas drag stamps
     /// it (click = default size). Shift keeps it armed for repeats.
     pub fn arm_widget(&mut self, kind: &str) {
+        if self.template.is_some() {
+            self.set_status("style template · draw with the normal tools · Ctrl-S saves the style");
+            return;
+        }
         if widgets::kind_for(kind).is_none() {
             // Never leave a previous kind armed behind a failed lookup.
             self.pending_widget = None;
@@ -150,18 +158,11 @@ impl App {
         layer
     }
 
-    /// Props for a fresh instance: catalog label/style and state defaults,
-    /// with the current ink and background pots.
+    /// Props for a fresh instance: catalog defaults plus state defaults.
+    /// No `fg`/`bg`: the style's roles decide a widget's colours, and
+    /// per-instance changes go through the inspector's `roles` overrides.
     fn stamp_props(&self, kind: &str) -> std::collections::BTreeMap<String, PropValue> {
-        let mut props = widgets::default_props(kind);
-        props.insert(
-            "fg".to_string(),
-            PropValue::Text(self.ink().name().to_string()),
-        );
-        if let Some(bg) = &self.bg {
-            props.insert("bg".to_string(), PropValue::Text(bg.name().to_string()));
-        }
-        props
+        widgets::default_props(kind)
     }
 
     /// Innermost container on `layer` fully enclosing `rect`.

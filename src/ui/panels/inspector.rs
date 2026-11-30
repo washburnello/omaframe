@@ -183,7 +183,11 @@ pub(crate) fn render_inspector(f: &mut Frame, areas: &LayoutAreas, app: &App, t:
                 spans.push(Span::styled(text, dim_style));
             }
             InspRow::Role(role) => {
-                let overridden = widget.roles.contains_key(role);
+                // A legacy `fg` prop pins body text just like an instance
+                // role does, so it reads as an override too.
+                let overridden = widget.roles.contains_key(role)
+                    || (role == "text"
+                        && widget.text("fg").is_some_and(|name| !name.is_empty()));
                 let label = truncate_ellipsis(&format!(" {}", role_label(role)), 9);
                 let value = truncate_ellipsis(
                     &widgets::role_name(widget, role),

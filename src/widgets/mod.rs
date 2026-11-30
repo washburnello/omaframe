@@ -21,6 +21,7 @@ mod migrate;
 pub mod schema;
 pub mod skin;
 pub mod style;
+pub mod template;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -30,6 +31,7 @@ use cellbuf::{Border, CellBuf};
 use skin::Skin;
 
 pub(crate) use migrate::migrate_legacy;
+pub use cellbuf::{Cells, Piece, Prov, ProvMap};
 pub use schema::{
     default_props as schema_default_props, fields, normalize_props, ColType, DefaultValue, Field,
     FieldType, ListItem, RecordCol, Scalar,
@@ -570,6 +572,24 @@ pub fn role_name_in(widget: &WidgetInstance, style: &Style, role: &str) -> Strin
     "foreground".to_string()
 }
 
+/// A role's theme name for one kind under a style, ignoring instance props
+/// (template samples carry none). Used to tell a new style value from the
+/// built-in `omarchy` one.
+pub fn resolved_role(kind: &str, role: &str, style: &Style) -> String {
+    if let Some(name) = style.skin(kind).and_then(|skin| skin.role(role)) {
+        return name.to_string();
+    }
+    if let Some(name) = style.role(role) {
+        return name.to_string();
+    }
+    if let Some(kind) = kind_for(kind) {
+        if let Some((_, name)) = kind.roles.iter().find(|(r, _)| *r == role) {
+            return (*name).to_string();
+        }
+    }
+    "foreground".to_string()
+}
+
 /// Default props for a freshly armed kind: schema defaults plus the base ink.
 pub fn default_props(kind: &str) -> BTreeMap<String, PropValue> {
     let mut props = schema::default_props(kind);
@@ -625,8 +645,22 @@ pub fn cells_for_style(
     props: &BTreeMap<String, PropValue>,
     style: &Style,
 ) -> Vec<((i32, i32), Cell)> {
+    cells_with_prov(kind, w, h, props, style).0
+}
+
+/// One render plus, for every stored cell, the skin glyph slot and role names
+/// that produced it. This is the pre-change cell output with provenance
+/// switched on; style-template builds use it to remember what each sample
+/// cell means before the art becomes plain paint.
+pub fn cells_with_prov(
+    kind: &str,
+    w: u32,
+    h: u32,
+    props: &BTreeMap<String, PropValue>,
+    style: &Style,
+) -> (Cells, ProvMap) {
     let Some(entry) = kind_for(kind) else {
-        return Vec::new();
+        return (Vec::new(), BTreeMap::new());
     };
     let mut props = props.clone();
     schema::normalize_props(kind, &mut props);
@@ -642,9 +676,9 @@ pub fn cells_for_style(
         style_roles: &style.roles,
         kind_roles: entry.roles,
     };
-    let mut buf = CellBuf::new(ctx.w, ctx.h);
+    let mut buf = CellBuf::tracking(ctx.w, ctx.h);
     (entry.render)(&ctx, &mut buf);
-    buf.into_cells()
+    buf.into_parts()
 }
 
 /// One widget's absolute cells at its current rect (default style).

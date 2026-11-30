@@ -537,8 +537,9 @@ app overlay cache key includes the style-library generation, so a reload
 retints every widget.
 
 Per instance, `style_set` names the style; missing or `omarchy` is the
-built-in. Stamping writes the picker's style and copies that style's full
-definition into `doc.styles`; the inspector's `style` row cycles it (one undo
+built-in. Stamping writes the picker's style, pins no `fg`/`bg` props (the
+style's roles decide colours; migrated v1/v2 widgets keep their own), and
+copies that style's full definition into `doc.styles`; the inspector's `style` row cycles it (one undo
 entry), also embedding the definition. On save every non-built-in style any
 instance uses is written to the top-level `styles` map (full glyphs/roles).
 On load those embedded copies render even if the library differs or is
@@ -609,3 +610,88 @@ they carry a background, so paint underneath reads through. Lists, tables,
 trees and menus show as many rows as fit and put an ellipsis in the last
 column when they overflow. 1×1 and hostile huge rects render without
 panicking.
+
+## 12. Style templates
+
+A style template is a normal document whose canvas is a style. Opening one
+(`edit widget style`, or `e` in the widget browser) builds every kit kind,
+flattens it to paint, and remembers what each painted cell meant; Save reads
+the paint back and writes the style file.
+
+### 12.1 Provenance
+
+Renderers paint through `CellBuf` (`src/widgets/cellbuf.rs`). When a template
+build asks for it (`CellBuf::tracking`), every stored cell also records a
+`Prov`:
+
+- `slot`: the skin glyph slot whose glyph was painted (`border.rounded.tl`,
+  `button.bracket_l`, …), or `None` for text content (labels, items, numbers);
+- `token`: the exact text painted from that slot, so a multi-cell glyph
+  (`tree.tee` = `├─`) is read back whole;
+- `origin`: the grid cell the token started at (paths clipped by a narrow
+  rect record the fragment that was actually painted);
+- `fg_role` / `bg_role`: the role names that chose the inks (`border`,
+  `selected_bg`, …; `None` for literal or instance ink);
+- `was`: the cell's glyph at build time, so text edits can be told apart.
+
+Glyph helpers (`glyph`, `glyph_run`, `glyph_token`), text helpers (`say`,
+`say_on`) and the fitted-line painter (`line` with `Piece`s) all record
+provenance; normal rendering pays one `Option` check per cell. `fit_line`
+tracks the source char of every output cell so a piece-painted line
+attributes padding and clipping correctly.
+
+### 12.2 Template layout
+
+`widgets::template::build(style)` in `src/widgets/template.rs`:
+
+- kinds in registry order, each rendered from `default_props(kind)` at its
+  default (`default_size`) dimensions. Ink roles come from the style, never
+  from instance props, so role edits are observable.
+- samples flow left-to-right inside 74 cells, advancing by
+  `max(sample width, kind-name width) + 3`; wrapping (or a new category)
+  starts a new row with two blank rows; groups are Containers, Data,
+  Controls in that order.
+- the sample's art goes on the `Template` layer (flattened, plain `Cell`),
+  the kind name above it on the `Labels` layer in `dark_foreground`; no slot
+  hints are painted (the slot panel shows them). The `Template` layer is
+  active so drawing tools edit it.
+- the binding (`StyleTemplate`) holds the style name, each sample's origin
+  and size, and its provenance map; it lives in `App::template` and is never
+  serialized.
+
+### 12.3 Extraction
+
+`widgets::template::extract(template, art, current_style)`:
+
+1. For every provenance cell, read the edited `Template` layer.
+2. Glyph slots: group by `(slot, origin)`; each origin is one sample of the
+   slot's painted token, read back for the token's char count (an erased
+   cell reads as a space). The most common value wins; ties go to the
+   built-in glyph, then the lexicographically smallest.
+3. A value whose char count differs from the slot's current glyph is a ramp
+   sample (sparkline levels, spinner frames) and is skipped — a single cell
+   cannot reconstruct a whole ramp. Unchanged ramp cells stay silent; an
+   edited one warns.
+4. Roles: tally the `fg` theme name of cells a role painted (and the `bg`
+   theme name for a background role). Majority as above.
+5. Apply to a clone of the current style: a value equal to `omarchy`'s
+   removes the override, anything else sets the kind's `skin.glyphs` /
+   `skin.roles`. Overrides for slots/roles the template did not exercise are
+   left untouched.
+6. Text-content cells (no slot) that changed are counted, not applied.
+
+Every disagreement is reported once with the kind and slot/role and the
+majority value (`window · border.rounded.h: 2 different glyphs, used ━`).
+Clean saves report only `saved style {name}`; text-only edits add
+`text edits ignored`.
+
+### 12.4 Writing the style
+
+`template::overrides(style)` diffs the edited style against the built-in
+`omarchy` style (style-wide roles, then per-kind glyphs and roles) and emits
+a `StyleDef` with only those entries. `style::overwrite_style` writes
+`~/.config/omaframe/styles/<name>.json` (replacing the file; SaveAs refuses
+an existing name) and the app rescans the library, bumping the style
+generation so every open document re-renders. The template document itself is
+never written.
+

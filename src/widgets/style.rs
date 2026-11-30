@@ -242,6 +242,25 @@ pub fn write_style(style: &Style) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Write a style definition (overrides only) to `<name>.json`, replacing an
+/// existing file. Style-template saves use this: the file is the style.
+pub fn overwrite_style(def: &StyleDef) -> Result<PathBuf, String> {
+    let name = def.name.trim();
+    if !valid_style_name(name) {
+        return Err(format!(
+            "'{name}' is not a valid style name (use letters, digits, - and _)"
+        ));
+    }
+    let dir = styles_dir().ok_or_else(|| "no config dir".to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join(format!("{name}.json"));
+    let mut def = def.clone();
+    def.name = name.to_string();
+    let text = serde_json::to_string_pretty(&def).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
 /// Remove a library style file. Missing files are an error, so delete can
 /// report that there was nothing to remove.
 pub fn remove_style_file(name: &str) -> Result<PathBuf, String> {

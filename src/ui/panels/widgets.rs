@@ -138,6 +138,10 @@ pub(crate) fn render_widgets_panel(
     app: &App,
     t: &theme::Theme,
 ) {
+    if app.template.is_some() {
+        render_slots(f, areas, app, t);
+        return;
+    }
     if app.inspected_widget_id().is_some() {
         super::inspector::render_inspector(f, areas, app, t);
         return;
@@ -409,6 +413,129 @@ fn preview_spans(
     spans
 }
 
+/// Template mode's box: the cell under the pointer/cursor on a sample, and
+/// the sample's slot list. Read-only — the canvas is the editor while a
+/// template is open.
+pub(crate) fn render_slots(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) {
+    let outer = outer_of(areas.widget_rows);
+    let w = areas.widget_rows.width as usize;
+    let gh = areas.widget_rows.height as usize;
+    if outer.height < 3 || w == 0 {
+        return;
+    }
+    panel_frame(f, outer, "Slots", false, t);
+    let accent = Style::default()
+        .fg(tool_var(t, "accent"))
+        .add_modifier(Modifier::BOLD);
+    let body = Style::default().fg(tool_var(t, "foreground"));
+    let value = Style::default().fg(tool_var(t, "light_foreground"));
+    let dim = Style::default().fg(tool_var(t, "dark_foreground"));
+    let readout = app.template_readout();
+    let sample = app.template_panel_sample();
+    let style_name = app
+        .template
+        .as_ref()
+        .map(|t| t.style.clone())
+        .unwrap_or_default();
+    let mut lines: Vec<Line> = Vec::new();
+    // Row 0: the sample under the pointer (or the first one).
+    let (title, count) = match sample {
+        Some(sample) => (
+            truncate_ellipsis(&format!(" {}", sample.kind), w.saturating_sub(4)),
+            format!("{} ", app.template_slot_rows().len()),
+        ),
+        None => (truncate_ellipsis(&format!(" {style_name}"), w.saturating_sub(4)), String::new()),
+    };
+    let used = disp_w(&title);
+    let count = if used + disp_w(&count) <= w {
+        count
+    } else {
+        String::new()
+    };
+    let pad = w.saturating_sub(used + disp_w(&count));
+    lines.push(Line::from(vec![
+        Span::styled(title, accent),
+        Span::styled(" ".repeat(pad), Style::default()),
+        Span::styled(count, dim),
+    ]));
+    // Rows 1-2: the hovered cell's slot, glyph and roles.
+    let mut slot_line = vec![Span::styled(" ", Style::default())];
+    match &readout {
+        Some(readout) if readout.slot.is_some() => {
+            slot_line.push(Span::styled(
+                truncate_to(&readout.slot.clone().unwrap(), w.saturating_sub(1)),
+                value,
+            ));
+        }
+        Some(_) => {
+            slot_line.push(Span::styled("text content", dim));
+        }
+        None => {
+            slot_line.push(Span::styled(
+                truncate_to("move over a sample", w.saturating_sub(1)),
+                dim,
+            ));
+        }
+    }
+    lines.push(Line::from(slot_line));
+    let mut role_line = vec![Span::styled(" ", Style::default())];
+    if let Some(readout) = &readout {
+        if let Some(glyph) = &readout.glyph {
+            role_line.push(Span::styled(format!("{glyph} "), value));
+        }
+        let role = readout.fg_role.clone().unwrap_or_else(|| "ink".to_string());
+        role_line.push(Span::styled(truncate_to(&role, 8), body));
+        if let Some(bg) = &readout.bg_role {
+            role_line.push(Span::styled(" on ", dim));
+            role_line.push(Span::styled(truncate_to(bg, 5), body));
+        }
+    }
+    lines.push(Line::from(role_line));
+    // Remaining rows: the sample's slot list (its current glyph + slot).
+    let list_h = gh.saturating_sub(3);
+    let rows = app.template_slot_rows();
+    let scroll = clamp_scroll(app.template_scroll, rows.len(), list_h);
+    let hovered = readout.as_ref().and_then(|r| r.slot.clone());
+    for r in 0..list_h {
+        let Some((slot, glyph, role)) = rows.get(scroll + r) else {
+            lines.push(Line::from(""));
+            continue;
+        };
+        let compact = slot.strip_prefix("border.").unwrap_or(slot);
+        let role = role.clone().unwrap_or_else(|| "-".to_string());
+        // Glyph + slot left, role right when the row has the room; a border
+        // slot falls back to its last segment (`tl`) to keep the role.
+        let tail = compact.rsplit('.').next().unwrap_or(compact);
+        let mut left = format!(" {glyph} {compact}");
+        if disp_w(&left) + 1 + disp_w(&role) > w {
+            let shorter = format!(" {glyph} {tail}");
+            if disp_w(&shorter) + 1 + disp_w(&role) <= w {
+                left = shorter;
+            }
+        }
+        let show_role = disp_w(&left) + 1 + disp_w(&role) <= w;
+        let name_style = if hovered.as_deref() == Some(slot.as_str()) {
+            accent
+        } else {
+            body
+        };
+        let mut spans = vec![Span::styled(left.clone(), name_style)];
+        let mut used = disp_w(&left);
+        if show_role {
+            let pad = w.saturating_sub(used + disp_w(&role));
+            spans.push(Span::styled(" ".repeat(pad), Style::default()));
+            used += pad;
+            spans.push(Span::styled(role.clone(), dim));
+            used += disp_w(&role);
+        }
+        if used < w {
+            spans.push(Span::styled(" ".repeat(w - used), Style::default()));
+        }
+        lines.push(Line::from(spans));
+    }
+    f.render_widget(Paragraph::new(lines), areas.widget_rows);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,3 +586,4 @@ mod tests {
         assert_eq!(app.widgets_scroll, 0);
     }
 }
+

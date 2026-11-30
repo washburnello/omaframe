@@ -152,6 +152,7 @@ fn handle_browser_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         KeyCode::Char('d' | 'D') => app.browser_duplicate(),
         KeyCode::Char('r' | 'R') => app.browser_rename(),
         KeyCode::Char('x' | 'X') => app.browser_delete(),
+        KeyCode::Char('e' | 'E') => app.browser_edit(),
         _ => {}
     }
 }

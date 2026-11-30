@@ -70,6 +70,7 @@ pub enum BrowserAction {
     Duplicate,
     Rename,
     Delete,
+    Edit,
 }
 
 /// Action-row items `(action, key, label)`. Render and hit-testing share it.
@@ -78,6 +79,7 @@ pub const BROWSER_ACTIONS: &[(BrowserAction, &str, &str)] = &[
     (BrowserAction::Duplicate, "D", "duplicate"),
     (BrowserAction::Rename, "R", "rename"),
     (BrowserAction::Delete, "X", "delete"),
+    (BrowserAction::Edit, "E", "edit"),
 ];
 
 fn action_rects(layout: &BrowserLayout) -> Vec<(BrowserAction, Rect)> {

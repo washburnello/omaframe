@@ -991,6 +991,11 @@ impl App {
         let next = (idx + dir).rem_euclid(names.len() as i32) as usize;
         let name = names[next].clone();
         self.widget_edit(id, |widget| {
+            if role == "text" {
+                // A legacy `fg` prop pins body text; migrate it into the
+                // instance role so this edit takes effect.
+                widget.props.remove("fg");
+            }
             widget.roles.insert(role.to_string(), name);
         });
     }
@@ -1002,6 +1007,10 @@ impl App {
         };
         self.widget_edit(id, |widget| {
             widget.roles.remove(role);
+            if role == "text" {
+                // Reset means "use the style again", legacy ink included.
+                widget.props.remove("fg");
+            }
         });
     }
 
