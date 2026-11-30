@@ -8,8 +8,7 @@ Omarchy-first. Mouse-friendly. No vim bindings. Clean, simple, intuitive.
 
 > Fork of [lewish/asciiflow](https://github.com/lewish/asciiflow),
 > reimagined from a web app as a native terminal wireframing tool.
-> See [`plan.md`](./plan.md) for the full vision, architecture, and phased
-> build plan.
+> See [`AGENTS.md`](./AGENTS.md) for the stack, build and project map.
 
 ## Vision
 
@@ -29,18 +28,31 @@ canvas, no fake zoom, no proportional fonts on the canvas.
 
 ## Status
 
-**Wave 1: Rust rewrite in progress on this branch** (`omaframe-tui`).
+The native TUI ships today: pencil, erase, box, line/arrow, color, fill,
+dropper, text and select/move tools plus pan; a palette with Basic, Blocks,
+Symbols and Glyphs tabs; live Omarchy theme colours; layers; parametric
+widget stamps; explicit `.oframe` open/save with unsaved-work guards; and
+text, Markdown and ANSI export with clipboard support.
 
-- The native TUI (Rust + Ratatui + crossterm) is being built on this branch.
-- The legacy web code in `client/` (Bazel build) is untouched.
-- `plan.md` is the source of truth for scope and phases; start there.
+```bash
+cargo build                         # debug build
+cargo run --bin omaframe            # TUI (needs a TTY)
+cargo run --bin omaframe-export -- --open testdata/demo.oframe --export txt
+cargo test
+cargo clippy --all-targets -- -D warnings
+```
+
+`omaframe-export` is the headless CLI: `--export {txt|md|ansi}`, `--to OUT`,
+`--selection x,y,w,h`, `--copy`, and `--theme {default|live|PATH}` /
+`--no-theme`.
 
 ## Repo layout
 
-- `plan.md` — vision, architecture, UX design, phased build plan.
-- `assets/` — seed data: `nerd.txt` (curated Nerd Font glyph list),
-  `widgets.toml` (widget stamp catalog, see `plan.md` §4.4).
-- `client/` — legacy asciiflow web app (Bazel). Untouched by the rewrite.
+- `AGENTS.md` — stack, build commands, architecture and the docs map.
+- `assets/` — glyph data (`glyphs.txt`, `nerd.txt`) and `widgets.toml`.
+- `docs/` — UI contract (`design-dock.md`, `keyboard.md`), model and tools
+  notes, and current decisions.
+- `client/` — legacy asciiflow web app (Bazel). Not used by the TUI.
 
 ## License
 

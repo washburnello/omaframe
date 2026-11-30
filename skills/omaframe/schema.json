@@ -12,17 +12,16 @@
     },
     "name": {
       "type": "string",
-      "minLength": 1,
-      "description": "Human-readable wireframe name, e.g. \"settings-panel\"."
+      "description": "Human-readable wireframe name, e.g. \"settings-panel\". Sanitized on load/save: newlines become spaces, backticks become apostrophes, other control characters are dropped (an all-control name therefore loads as \"\")."
     },
     "grid": {
       "type": "object",
-      "description": "Fixed cell grid. 1 cell = 1 terminal character cell.",
+      "description": "Fixed cell grid. 1 cell = 1 terminal character cell. 500x200 are advisory soft caps only (the app warns); the loader accepts larger grids and the viewport clips at render time.",
       "required": ["w", "h"],
       "additionalProperties": false,
       "properties": {
-        "w": {"type": "integer", "minimum": 1, "maximum": 500},
-        "h": {"type": "integer", "minimum": 1, "maximum": 200}
+        "w": {"type": "integer", "minimum": 1, "maximum": 4294967295},
+        "h": {"type": "integer", "minimum": 1, "maximum": 4294967295}
       }
     },
     "layers": {
@@ -34,7 +33,7 @@
         "required": ["name", "visible", "cells"],
         "additionalProperties": false,
         "properties": {
-          "name": {"type": "string", "minLength": 1},
+          "name": {"type": "string"},
           "visible": {"type": "boolean"},
           "cells": {
             "type": "array",
@@ -44,13 +43,11 @@
               "required": ["x", "y", "ch", "fg", "bg"],
               "additionalProperties": false,
               "properties": {
-                "x": {"type": "integer", "minimum": 0},
-                "y": {"type": "integer", "minimum": 0},
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
                 "ch": {
                   "type": "string",
-                  "minLength": 1,
-                  "maxLength": 2,
-                  "description": "One character (a base char plus at most one combining mark / variation selector). Null and space are never stored: they are transparent."
+                  "description": "One spacing character, or a base char plus one combining mark (at most two chars, and two only when the pair still occupies one cell). Empty, space and NUL are transparent spellings: accepted on load, dropped, never written. Control characters are rejected."
                 },
                 "fg": {
                   "anyOf": [
@@ -65,6 +62,16 @@
                     {"type": "string", "pattern": "^([a-z][a-z0-9_]*|#[0-9a-fA-F]{6})$"}
                   ],
                   "description": "Background color: -1 = transparent, else like fg (slot, theme variable, or frozen hex)."
+                },
+                "bold": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Bold text attribute (text tool Bold toggle). Omitted = false."
+                },
+                "italic": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Italic text attribute (text tool Italic toggle). Omitted = false."
                 }
               }
             }
@@ -82,11 +89,10 @@
         "properties": {
           "kind": {
             "type": "string",
-            "minLength": 1,
             "description": "Widget kind, e.g. button, input, checkbox, progress, panel, tabs."
           },
-          "x": {"type": "integer", "minimum": 0},
-          "y": {"type": "integer", "minimum": 0},
+          "x": {"type": "integer"},
+          "y": {"type": "integer"},
           "w": {"type": "integer", "minimum": 1},
           "h": {"type": "integer", "minimum": 1},
           "label": {"type": "string"},
@@ -107,7 +113,6 @@
     },
     "paletteTab": {
       "type": "string",
-      "minLength": 1,
       "description": "Last-active Palette tab name, e.g. \"outlines\"."
     },
     "activeLayer": {

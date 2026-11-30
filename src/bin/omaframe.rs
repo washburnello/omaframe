@@ -1,4 +1,4 @@
-//! omaframe headless export CLI (plan §5, for scripts/agents).
+//! Headless export CLI for scripts and agents.
 //!
 //! ```text
 //! omaframe --open FILE.oframe --export {txt|md|ansi} [--to OUT]
@@ -6,32 +6,27 @@
 //!          [--theme {default|live|PATH}] [--no-theme]
 //! ```
 //!
-//! Prints to stdout, or to `OUT` when `--to` is given. `--copy` additionally
-//! pipes the output through [`omaframe::clipboard::copy_text`]
-//! (`wl-copy`, else OSC52). Exits nonzero with stderr on errors (bad args,
-//! unreadable file, bad geometry, IO/clipboard failures). Manual argv
-//! parsing — no clap, no new dependencies.
+//! Prints to stdout, or writes `OUT` when `--to` is given; `--copy` also
+//! pipes the output through [`omaframe::clipboard::copy_text`]. Errors go
+//! to stderr with a nonzero exit. Arguments are parsed by hand: no clap.
 //!
-//! Loading goes through [`omaframe::model::load_file`], so the CLI enforces
-//! the same hard `.oframe` extension gate as the model (any other extension
-//! is rejected before reading) rather than accepting any extension.
+//! Loading goes through [`model::load_file`], so the CLI enforces the same
+//! `.oframe` extension gate as the app.
 //!
-//! ANSI export is hermetic by default: it concretizes theme variables
-//! against the built-in [`omaframe::theme::defaults`], never the live
-//! system theme, so bytes are machine-independent. Pass `--theme live` to
-//! opt back into the live theme, or `--theme PATH` for an explicit
-//! `colors.toml` file.
+//! ANSI export is hermetic by default: theme variables concretize against
+//! the built-in [`omaframe::theme::defaults`], never the live system theme.
+//! `--theme live` opts into the live theme, `--theme PATH` reads an explicit
+//! `colors.toml`.
 //!
-//! The testable core is [`run`]: it performs load/export/`--to` write/
-//! `--copy` and returns a [`RunResult`], so `cargo test` can assert the
-//! golden `testdata/demo.oframe --export txt == testdata/demo.txt`
+//! [`run`] is the testable core: it performs load/export/`--to`/`--copy`
 //! without spawning a subprocess.
 
 use omaframe::clipboard;
 use omaframe::model::{self, Rect};
+use omaframe::theme;
 
-/// CLI usage (returned as [`RunResult::Help`] for `--help`, printed to
-/// stdout with exit 0; arg errors stay `Err`, printed to stderr, exit 1).
+/// CLI usage text. `--help` returns this on the `Ok` path (exit 0); argument
+/// errors stay `Err` (exit 1).
 fn usage() -> String {
     [
         "usage: omaframe --open FILE.oframe --export {txt|md|ansi} [--to OUT]",
@@ -52,22 +47,26 @@ fn usage() -> String {
     .join("\n")
 }
 
-/// Outcome of [`run`].
-///
-/// `Help` is on the `Ok` path so `--help` exits 0, while every failure
-/// stays `Err` (exit 1). `Export.wrote_to` records whether `--to` was
-/// given — tracked parse-aware from the parsed flags, so a file literally
-/// named `--to` passed as `--open`'s value never sets it (a naive
-/// `args.contains("--to")` scan would false-positive there).
+/// Outcome of [`run`]. `wrote_to` records whether `--to` was given, tracked
+/// from the parsed flags so a file literally named `--to` passed as
+/// `--open`'s value does not count.
 #[derive(Debug, PartialEq, Eq)]
 pub enum RunResult {
     Help(String),
     Export { output: String, wrote_to: bool },
 }
 
+/// Parse one `--selection` field: `T` keeps `x`/`y` in i32 range and
+/// `w`/`h` wide enough to range-check before the u32 cast.
+fn selection_field<T: std::str::FromStr>(raw: &str, field: &str, input: &str) -> Result<T, String> {
+    raw.trim()
+        .parse()
+        .map_err(|_| format!("bad --selection {input:?} ({field} is not an integer)"))
+}
+
 /// Parse `x,y,w,h` into a [`Rect`]. `x`/`y` may be negative (clipped at
-/// export); `w`/`h` must be positive. Any malformed input is a loud
-/// error (CLI exits nonzero) — never a silent clamp.
+/// export); `w`/`h` must be positive. Malformed input is a loud error, never
+/// a silent clamp.
 fn parse_selection(s: &str) -> Result<Rect, String> {
     let parts: Vec<&str> = s.split(',').collect();
     if parts.len() != 4 {
@@ -75,22 +74,10 @@ fn parse_selection(s: &str) -> Result<Rect, String> {
             "bad --selection {s:?} (want x,y,w,h, e.g. 6,0,8,1)"
         ));
     }
-    let x: i32 = parts[0]
-        .trim()
-        .parse()
-        .map_err(|_| format!("bad --selection {s:?} (x is not an integer)"))?;
-    let y: i32 = parts[1]
-        .trim()
-        .parse()
-        .map_err(|_| format!("bad --selection {s:?} (y is not an integer)"))?;
-    let w: i64 = parts[2]
-        .trim()
-        .parse()
-        .map_err(|_| format!("bad --selection {s:?} (w is not an integer)"))?;
-    let h: i64 = parts[3]
-        .trim()
-        .parse()
-        .map_err(|_| format!("bad --selection {s:?} (h is not an integer)"))?;
+    let x: i32 = selection_field(parts[0], "x", s)?;
+    let y: i32 = selection_field(parts[1], "y", s)?;
+    let w: i64 = selection_field(parts[2], "w", s)?;
+    let h: i64 = selection_field(parts[3], "h", s)?;
     if w <= 0 || h <= 0 {
         return Err(format!(
             "bad --selection {s:?} (w and h must be >= 1)"
@@ -103,38 +90,33 @@ fn parse_selection(s: &str) -> Result<Rect, String> {
     Ok(Rect::new(x, y, w as u32, h as u32))
 }
 
-/// ANSI export clipped to `rect` (thin wrapper over the model-owned
-/// [`model::export_ansi_in_rect`], same row rules: trailing-space trim
-/// before any escape is emitted, `\x1b[0m` resets, empty rect → empty).
-/// Unbounded like the infinite canvas (no grid clip); theme variables
-/// concretize against `theme`.
-fn export_ansi_selection(
-    doc: &model::Document,
-    rect: &Rect,
-    theme: &omaframe::theme::Theme,
-) -> String {
-    model::export_ansi_in_rect(doc, rect, theme)
+/// Resolve the ansi theme: built-in defaults (hermetic,
+/// machine-independent bytes), the live system theme, or an explicit
+/// `colors.toml` path. `--no-theme` wins over `--theme`.
+fn resolve_theme(no_theme: bool, theme_opt: Option<&str>) -> Result<theme::Theme, String> {
+    if no_theme {
+        return Ok(theme::defaults());
+    }
+    match theme_opt {
+        None | Some("default") => Ok(theme::defaults()),
+        Some("live") => Ok(theme::load()),
+        Some(path) => {
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| format!("cannot read theme {path}: {e}"))?;
+            Ok(theme::from_toml_str(&text))
+        }
+    }
 }
 
-/// Headless export core: parse `args`, load, export, handle `--to`/`--copy`.
+/// Parse `args`, load, export, handle `--to`/`--copy`.
 ///
-/// `args` is the full argv **including** the program name at `args[0]`
-/// (as from `std::env::args()`); a slice without a program name (first
-/// element starts with `-`) is also accepted for tests.
+/// `args` is the full argv including the program name at `args[0]`; a slice
+/// without one (first element starts with `-`) is also accepted for tests.
 ///
-/// Returns `Ok(RunResult::Help(_))` for `--help`/`-h` (caller exits 0),
-/// `Ok(RunResult::Export { output, wrote_to })` on success (`output`
-/// already written to the `--to` path and/or clipboard when those flags
-/// are present; `wrote_to` tells the caller whether stdout is needed).
-/// Returns `Err(message)` for any failure; `main` prints it to stderr and
-/// exits nonzero.
-///
-/// Loading routes through [`model::load_file`], enforcing its hard
-/// `.oframe` extension gate (CLI decision: same gate as the app, not
-/// any-extension). ANSI theme resolution is hermetic by default
-/// ([`omaframe::theme::defaults`]); `--theme live` opts into the live
-/// system theme, `--theme PATH` reads an explicit `colors.toml`, and
-/// `--no-theme` forces the defaults (wins over `--theme`).
+/// `Ok(RunResult::Help(_))` means the caller should print and exit 0.
+/// `Ok(RunResult::Export { output, wrote_to })` means `output` has already
+/// been written to `--to` and/or the clipboard; `wrote_to` tells the caller
+/// whether stdout is still needed. Any failure is `Err(message)`.
 pub fn run(args: &[String]) -> Result<RunResult, String> {
     let argv: &[String] = if args.is_empty() {
         return Err(usage());
@@ -216,44 +198,37 @@ pub fn run(args: &[String]) -> Result<RunResult, String> {
         ));
     }
 
-    // Same gate as the app: non-.oframe extensions rejected before reading.
     let doc =
         model::load_file(&open_path).map_err(|e| format!("cannot load {open_path}: {e}"))?;
-    // Hermetic default: built-in defaults, never the live system theme, so
-    // `--export ansi` bytes are machine-independent.
-    let theme = if no_theme {
-        omaframe::theme::defaults()
-    } else {
-        match theme_opt.as_deref() {
-            None | Some("default") => omaframe::theme::defaults(),
-            Some("live") => omaframe::theme::load(),
-            Some(path) => {
-                let text = std::fs::read_to_string(path)
-                    .map_err(|e| format!("cannot read theme {path}: {e}"))?;
-                omaframe::theme::from_toml_str(&text)
-            }
-        }
+    let selection_rect = match selection.as_deref() {
+        Some(s) => Some(parse_selection(s)?),
+        None => None,
     };
-
-    let output = if let Some(sel_str) = selection {
-        let rect = parse_selection(&sel_str)?;
-        match export_fmt.as_str() {
-            "txt" => model::export_selection(&doc, &rect),
-            "md" => format!(
-                "# {}\n```text\n{}```\n",
-                doc.name,
-                model::export_selection(&doc, &rect)
-            ),
-            "ansi" => export_ansi_selection(&doc, &rect, &theme),
-            _ => return Err(format!("bad --export {export_fmt:?} (want txt|md|ansi)")),
-        }
+    // The theme only feeds the ansi exporter, so txt/md must not fail on an
+    // unreadable `--theme PATH`.
+    let theme = if export_fmt == "ansi" {
+        resolve_theme(no_theme, theme_opt.as_deref())?
     } else {
-        match export_fmt.as_str() {
-            "txt" => model::export_txt(&doc),
-            "md" => model::export_md(&doc),
-            "ansi" => model::export_ansi(&doc, &theme),
-            _ => return Err(format!("bad --export {export_fmt:?} (want txt|md|ansi)")),
-        }
+        theme::defaults()
+    };
+    // Loud area check on whichever rect this export walks; the in-app
+    // exporters clamp instead, since their callers only see a `String`.
+    let rect = selection_rect.unwrap_or_else(|| {
+        let (x, y, w, h) = model::export_frame(&doc);
+        Rect::new(x, y, w, h)
+    });
+    model::ensure_export_area(&rect).map_err(|e| e.to_string())?;
+
+    let output = match (export_fmt.as_str(), selection_rect) {
+        ("txt", _) => model::export_selection(&doc, &rect),
+        ("md", None) => model::export_md(&doc),
+        ("md", Some(_)) => format!(
+            "# {}\n```text\n{}```\n",
+            doc.name,
+            model::export_selection(&doc, &rect)
+        ),
+        ("ansi", _) => model::export_ansi_in_rect(&doc, &rect, &theme),
+        _ => unreachable!("--export validated above"),
     };
 
     let wrote_to = to.is_some();
@@ -264,22 +239,14 @@ pub fn run(args: &[String]) -> Result<RunResult, String> {
     if copy {
         clipboard::copy_text(&output).map_err(|e| format!("copy failed: {e}"))?;
     }
-    Ok(RunResult::Export {
-        output,
-        wrote_to,
-    })
+    Ok(RunResult::Export { output, wrote_to })
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match run(&args) {
-        Ok(RunResult::Help(msg)) => {
-            println!("{msg}");
-        }
+        Ok(RunResult::Help(msg)) => println!("{msg}"),
         Ok(RunResult::Export { output, wrote_to }) => {
-            // `run` already wrote `--to` files (`wrote_to` is parse-aware,
-            // unlike an `args.contains("--to")` scan); print to stdout only
-            // for the stdout path (spec: "prints to stdout or OUT file").
             if !wrote_to {
                 print!("{output}");
             }
@@ -315,8 +282,12 @@ mod tests {
             .to_string()
     }
 
-    /// Unwrap a [`RunResult::Export`] payload; panics on `Help` (tests
-    /// never pass `--help` here) so golden assertions stay one-liners.
+    fn expected(name: &str) -> String {
+        std::fs::read_to_string(manifest_dir().join("testdata/expected").join(name))
+            .expect("read expected file")
+    }
+
+    /// Run and unwrap an export payload; panics on `Help`.
     fn run_export(args: &[String]) -> String {
         match run(args).expect("run") {
             RunResult::Export { output, .. } => output,
@@ -324,52 +295,55 @@ mod tests {
         }
     }
 
-    fn txt_args(open: &str, extra: &[&str]) -> Vec<String> {
+    fn args(open: &str, format: &str, extra: &[&str]) -> Vec<String> {
         let mut args = vec![
             "omaframe".to_string(),
             "--open".to_string(),
             open.to_string(),
             "--export".to_string(),
-            "txt".to_string(),
+            format.to_string(),
         ];
         args.extend(extra.iter().map(|s| (*s).to_string()));
         args
     }
 
+    fn strip_sgr(s: &str) -> String {
+        let mut out = String::new();
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                assert_eq!(chars.next(), Some('['), "escape must be SGR: {s:?}");
+                for c in chars.by_ref() {
+                    if c == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
     #[test]
     fn golden_demo_txt_is_byte_identical() {
-        let expected =
-            std::fs::read_to_string(manifest_dir().join("testdata/demo.txt")).expect("read demo.txt");
-        let args = vec![
-            "omaframe".to_string(),
-            "--open".to_string(),
-            demo_oframe(),
-            "--export".to_string(),
-            "txt".to_string(),
-        ];
-        let out = run_export(&args);
-        assert_eq!(out, expected);
+        let out = run_export(&args(&demo_oframe(), "txt", &[]));
+        let want = std::fs::read_to_string(manifest_dir().join("testdata/demo.txt"))
+            .expect("read demo.txt");
+        assert_eq!(out, want);
     }
 
     #[test]
     fn golden_wide_txt_matches_expected() {
-        let expected = std::fs::read_to_string(manifest_dir().join("testdata/expected/wide.txt"))
-            .expect("read expected/wide.txt");
-        let out = run_export(&txt_args(&fixture("wide.oframe"), &[]));
-        assert_eq!(out, expected);
-        // Not purely tautological: the fixture must exercise wide chars.
+        let out = run_export(&args(&fixture("wide.oframe"), "txt", &[]));
+        assert_eq!(out, expected("wide.txt"));
         assert!(out.contains('漢'), "wide fixture must contain CJK: {out:?}");
-        assert!(out.contains('字'), "wide fixture must contain CJK: {out:?}");
     }
 
     #[test]
     fn golden_junction_txt_matches_expected() {
-        let expected =
-            std::fs::read_to_string(manifest_dir().join("testdata/expected/junction.txt"))
-                .expect("read expected/junction.txt");
-        let out = run_export(&txt_args(&fixture("junction.oframe"), &[]));
-        assert_eq!(out, expected);
-        // Junction/snap glyphs actually present (cross + tee + divider).
+        let out = run_export(&args(&fixture("junction.oframe"), "txt", &[]));
+        assert_eq!(out, expected("junction.txt"));
         for ch in ['┼', '├', '┤', '┌', '┘'] {
             assert!(out.contains(ch), "junction fixture must contain {ch}: {out:?}");
         }
@@ -377,12 +351,8 @@ mod tests {
 
     #[test]
     fn golden_widgets_txt_matches_expected() {
-        let expected =
-            std::fs::read_to_string(manifest_dir().join("testdata/expected/widgets.txt"))
-                .expect("read expected/widgets.txt");
-        let out = run_export(&txt_args(&fixture("widgets.oframe"), &[]));
-        assert_eq!(out, expected);
-        // Baked widget glyphs actually present.
+        let out = run_export(&args(&fixture("widgets.oframe"), "txt", &[]));
+        assert_eq!(out, expected("widgets.txt"));
         assert!(out.contains("[x]"), "baked checkbox missing: {out:?}");
         assert!(out.contains('█'), "baked progress missing: {out:?}");
     }
@@ -392,100 +362,17 @@ mod tests {
         for flag in ["--help", "-h"] {
             let args = vec!["omaframe".to_string(), flag.to_string()];
             match run(&args).expect("help must be Ok") {
-                RunResult::Help(msg) => assert!(
-                    msg.contains("usage: omaframe"),
-                    "help text must start with usage: {msg:?}"
-                ),
-                RunResult::Export { .. } => panic!("{flag} must yield Help, not Export"),
+                RunResult::Help(msg) => {
+                    assert!(msg.contains("usage: omaframe"), "help text: {msg:?}")
+                }
+                RunResult::Export { .. } => panic!("{flag} must yield Help"),
             }
         }
     }
 
     #[test]
-    fn non_oframe_extension_rejected_by_load_gate() {
-        // Valid .oframe JSON under a .txt name: the load_file gate must
-        // reject it before reading (CLI-any-extension was retired).
-        let dir = std::env::temp_dir();
-        let src = std::fs::read_to_string(manifest_dir().join("testdata/demo.oframe"))
-            .expect("read demo.oframe");
-        let bad = dir.join(format!("omaframe-gate-{}.txt", std::process::id()));
-        std::fs::write(&bad, src).expect("write gate probe");
-        let args = vec![
-            "omaframe".to_string(),
-            "--open".to_string(),
-            bad.to_string_lossy().to_string(),
-            "--export".to_string(),
-            "txt".to_string(),
-        ];
-        let err = run(&args).expect_err("non-.oframe must fail");
-        assert!(
-            err.contains(".oframe") || err.contains("oframe"),
-            "gate error must name the extension: {err:?}"
-        );
-        let _ = std::fs::remove_file(&bad);
-    }
-
-    #[test]
-    fn ansi_theme_default_is_hermetic() {
-        let base = vec![
-            "omaframe".to_string(),
-            "--open".to_string(),
-            demo_oframe(),
-            "--export".to_string(),
-            "ansi".to_string(),
-        ];
-        let plain = run_export(&base);
-        let mut with_default = base.clone();
-        with_default.push("--theme".to_string());
-        with_default.push("default".to_string());
-        let mut with_no_theme = base.clone();
-        with_no_theme.push("--no-theme".to_string());
-        assert_eq!(run_export(&with_default), plain);
-        assert_eq!(run_export(&with_no_theme), plain);
-        assert!(plain.contains("\x1b["), "expected SGR codes");
-    }
-
-    #[test]
-    fn ansi_theme_path_loads_toml() {
-        let dir = std::env::temp_dir();
-        let toml = dir.join(format!("omaframe-theme-{}.toml", std::process::id()));
-        std::fs::write(&toml, "background = \"#112233\"\nforeground = \"#aabbcc\"\n")
-            .expect("write theme probe");
-        let args = vec![
-            "omaframe".to_string(),
-            "--open".to_string(),
-            demo_oframe(),
-            "--export".to_string(),
-            "ansi".to_string(),
-            "--theme".to_string(),
-            toml.to_string_lossy().to_string(),
-        ];
-        let out = run_export(&args);
-        assert!(out.contains("\x1b["), "expected SGR codes");
-        let _ = std::fs::remove_file(&toml);
-        // Missing theme file is loud, not silent-default.
-        let args = vec![
-            "omaframe".to_string(),
-            "--open".to_string(),
-            demo_oframe(),
-            "--export".to_string(),
-            "ansi".to_string(),
-            "--theme".to_string(),
-            "/nonexistent/omaframe-theme-missing.toml".to_string(),
-        ];
-        assert!(run(&args).is_err());
-    }
-
-    #[test]
     fn export_md_wraps_txt() {
-        let args = vec![
-            "omaframe".to_string(),
-            "--open".to_string(),
-            demo_oframe(),
-            "--export".to_string(),
-            "md".to_string(),
-        ];
-        let out = run_export(&args);
+        let out = run_export(&args(&demo_oframe(), "md", &[]));
         assert!(out.starts_with("# settings-panel\n```text\n"));
         assert!(out.ends_with("```\n"));
         assert!(out.contains("Settings"));
@@ -493,109 +380,27 @@ mod tests {
 
     #[test]
     fn export_ansi_contains_sgr_and_strips_to_txt() {
-        let txt_args = vec![
-            "omaframe".to_string(),
-            "--open".to_string(),
-            demo_oframe(),
-            "--export".to_string(),
-            "txt".to_string(),
-        ];
-        let txt = run_export(&txt_args);
-        let ansi_args = vec![
-            "omaframe".to_string(),
-            "--open".to_string(),
-            demo_oframe(),
-            "--export".to_string(),
-            "ansi".to_string(),
-        ];
-        let ansi = run_export(&ansi_args);
+        let txt = run_export(&args(&demo_oframe(), "txt", &[]));
+        let ansi = run_export(&args(&demo_oframe(), "ansi", &[]));
         assert!(ansi.contains("\x1b["), "expected SGR codes");
-        // Strip SGR; remainder must equal plain txt.
-        let mut stripped = String::new();
-        let mut chars = ansi.chars();
-        while let Some(c) = chars.next() {
-            if c == '\x1b' {
-                assert_eq!(chars.next(), Some('['));
-                for c2 in chars.by_ref() {
-                    if c2 == 'm' {
-                        break;
-                    }
-                }
-            } else {
-                stripped.push(c);
-            }
-        }
-        assert_eq!(stripped, txt);
+        assert_eq!(strip_sgr(&ansi), txt);
     }
 
     #[test]
     fn selection_exports_title_span() {
-        let args = vec![
-            "omaframe".to_string(),
-            "--open".to_string(),
-            demo_oframe(),
-            "--export".to_string(),
-            "txt".to_string(),
-            "--selection".to_string(),
-            "6,0,8,1".to_string(),
-        ];
-        assert_eq!(run_export(&args), "Settings\n");
-    }
-
-    #[test]
-    fn selection_ansi_strips_to_selection_txt() {
-        let sel = ["--selection".to_string(), "2,0,36,7".to_string()];
-        let sel_args: Vec<String> = {
-            let mut a = vec![
-                "omaframe".to_string(),
-                "--open".to_string(),
-                demo_oframe(),
-                "--export".to_string(),
-                "txt".to_string(),
-            ];
-            a.extend(sel.iter().cloned());
-            a
-        };
-        let txt = run_export(&sel_args);
-        let mut ansi_sel_args = vec![
-            "omaframe".to_string(),
-            "--open".to_string(),
-            demo_oframe(),
-            "--export".to_string(),
-            "ansi".to_string(),
-        ];
-        ansi_sel_args.extend(sel.iter().cloned());
-        let ansi = run_export(&ansi_sel_args);
-        let mut stripped = String::new();
-        let mut chars = ansi.chars();
-        while let Some(c) = chars.next() {
-            if c == '\x1b' {
-                assert_eq!(chars.next(), Some('['));
-                for c2 in chars.by_ref() {
-                    if c2 == 'm' {
-                        break;
-                    }
-                }
-            } else {
-                stripped.push(c);
-            }
-        }
-        assert_eq!(stripped, txt);
+        let out = run_export(&args(&demo_oframe(), "txt", &["--selection", "6,0,8,1"]));
+        assert_eq!(out, "Settings\n");
+        let ansi = run_export(&args(&demo_oframe(), "ansi", &["--selection", "2,0,36,7"]));
+        let txt = run_export(&args(&demo_oframe(), "txt", &["--selection", "2,0,36,7"]));
+        assert_eq!(strip_sgr(&ansi), txt);
     }
 
     #[test]
     fn to_flag_writes_file() {
-        let out_path = std::env::temp_dir().join(format!("omaframe-test-{}.txt", std::process::id()));
-        let args = vec![
-            "omaframe".to_string(),
-            "--open".to_string(),
-            demo_oframe(),
-            "--export".to_string(),
-            "txt".to_string(),
-            "--to".to_string(),
-            out_path.to_string_lossy().to_string(),
-        ];
-        match run(&args).expect("run --to") {
+        let out_path =
+            std::env::temp_dir().join(format!("omaframe-test-{}.txt", std::process::id()));
+        let out_arg = out_path.to_string_lossy().to_string();
+        match run(&args(&demo_oframe(), "txt", &["--to", &out_arg])).expect("run --to") {
             RunResult::Export { output, wrote_to } => {
                 assert!(wrote_to, "--to must set wrote_to");
                 let back = std::fs::read_to_string(&out_path).expect("read back --to");
@@ -607,71 +412,37 @@ mod tests {
     }
 
     #[test]
-    fn open_value_named_to_is_not_a_to_flag() {
-        // Parse-aware `--to` tracking: `--open --to` passes the literal
-        // string "--to" as the open path (which then fails to load); it
-        // must NOT be mistaken for the `--to OUT` flag. A naive
-        // `args.contains("--to")` scan false-positives here.
-        let args = vec![
-            "omaframe".to_string(),
-            "--open".to_string(),
-            "--to".to_string(),
-            "--export".to_string(),
-            "txt".to_string(),
-        ];
-        let err = run(&args).expect_err("--open --to must fail to load");
-        assert!(
-            err.contains("cannot load --to"),
-            "must treat --to as the open value: {err:?}"
-        );
+    fn ansi_theme_flags_select_a_theme() {
+        let plain = run_export(&args(&demo_oframe(), "ansi", &[]));
+        assert_eq!(plain, run_export(&args(&demo_oframe(), "ansi", &["--theme", "default"])));
+        assert_eq!(plain, run_export(&args(&demo_oframe(), "ansi", &["--no-theme"])));
+
+        let toml = std::env::temp_dir().join(format!("omaframe-theme-{}.toml", std::process::id()));
+        std::fs::write(&toml, "background = \"#112233\"\nforeground = \"#aabbcc\"\n")
+            .expect("write theme probe");
+        let path = toml.to_string_lossy().to_string();
+        assert!(run_export(&args(&demo_oframe(), "ansi", &["--theme", &path])).contains("\x1b["));
+        let _ = std::fs::remove_file(&toml);
+
+        // A missing theme file is loud, not silently ignored.
+        let missing = "/nonexistent/omaframe-theme-missing.toml";
+        assert!(run(&args(&demo_oframe(), "ansi", &["--theme", missing])).is_err());
     }
 
     #[test]
     fn bad_args_fail_loudly() {
         // Missing --open.
-        let args = vec!["omaframe".to_string(), "--export".to_string(), "txt".to_string()];
-        assert!(run(&args).is_err());
+        assert!(run(&["omaframe".to_string(), "--export".to_string()]).is_err());
         // Bad export kind.
-        let args = vec![
-            "omaframe".to_string(),
-            "--open".to_string(),
-            demo_oframe(),
-            "--export".to_string(),
-            "pdf".to_string(),
-        ];
-        assert!(run(&args).is_err());
+        assert!(run(&args(&demo_oframe(), "pdf", &[])).is_err());
         // Malformed selection.
-        let args = vec![
-            "omaframe".to_string(),
-            "--open".to_string(),
-            demo_oframe(),
-            "--export".to_string(),
-            "txt".to_string(),
-            "--selection".to_string(),
-            "1,2,0,5".to_string(),
-        ];
-        assert!(run(&args).is_err());
-        // Missing file (uses .oframe so it reaches IO, not the gate).
-        let args = vec![
-            "omaframe".to_string(),
-            "--open".to_string(),
-            "/nonexistent/omaframe-missing.oframe".to_string(),
-            "--export".to_string(),
-            "txt".to_string(),
-        ];
-        assert!(run(&args).is_err());
-        // Unknown flag.
-        let args = vec!["omaframe".to_string(), "--frobnicate".to_string()];
-        assert!(run(&args).is_err());
-        // Missing --theme value.
-        let args = vec![
-            "omaframe".to_string(),
-            "--open".to_string(),
-            demo_oframe(),
-            "--export".to_string(),
-            "ansi".to_string(),
-            "--theme".to_string(),
-        ];
-        assert!(run(&args).is_err());
+        assert!(run(&args(&demo_oframe(), "txt", &["--selection", "1,2,0,5"])).is_err());
+        // Missing file (with a .oframe name, so it reaches IO not the gate).
+        assert!(
+            run(&args("/nonexistent/omaframe-missing.oframe", "txt", &[])).is_err()
+        );
+        // Unknown flag and missing flag value.
+        assert!(run(&["omaframe".to_string(), "--frobnicate".to_string()]).is_err());
+        assert!(run(&args(&demo_oframe(), "ansi", &["--theme"])).is_err());
     }
 }

@@ -1,316 +1,48 @@
-# Manager decisions (Wave 1 QA)
+# Decisions
 
-Recorded by manager during unattended build. These resolve open questions
-from `docs/tools-spec.md` and `skills/omaframe/` so Wave 2 agents are unblocked.
+Current product decisions, grouped by topic. Each is enforced by the code.
 
-## Spec questions (from docs/tools-spec.md)
+## Canvas and model
 
-- **Q1 heavy/double/rounded junction tables**: v1 ports the light-weight
-  tables only (as in TS). Styled boxes (heavy/double/rounded) are draw-only:
-  they render their own corners but do NOT auto-junction with neighbours.
-  Full per-style tables are a post-v1 issue.
-- **Q2 45° diagonals**: DEFERRED (upstream issue #43). Shift constrains lines
-  to axis-only. `╱╲╳` remain available as pencil/palette chars, not routed.
-- **Q3 oval outline**: slope-picked `─`/`│` as spec'd. Pencil-char ovals are
-  a post-v1 enhancement.
-- **Q4 right-click on canvas**: GRAB (eyedropper: copies ch+fg+bg into pencil),
-  matching Playscii. Painting with the bg pot happens via left-drag (the
-  pencil always paints ch+fg+bg from the pots). Right-click on a *palette
-  color* sets the bg pot.
-- **Q5 text Backspace**: clamps at session left edge (spec'd). Never eats
-  into pre-existing drawing.
-- **Q6 moveCells protect set**: protect moved cells (safer than TS). Box-move
-  semantics everywhere.
-- **Q7 pencil**: writes raw cells, no snap pass. Confirmed.
+- The canvas is infinite: coordinates are unbounded and may be negative. `Document.grid` is only the new-file hint and the minimum export frame, which expands to fit content around it.
+- Layers are sparse and compose top-wins. A cell is transparent when it is absent or its `ch` is empty, space or NUL; there are no blend modes.
+- Painting, erasing, snapping and undo all act on the active layer only.
+- A wide glyph lives at its anchor with a derived continuation guard; painting on the guard clears the anchor, so no orphan half-glyph survives.
+- Undo is one diff-stack entry per gesture, capped at 50. A new commit clears redo, even when it changed nothing.
 
-## Schema notes (from skills agent)
+## Junctions and shapes
 
-- `version: {const: 1}` stays hard for v1. Bump deliberately in v2.
-- Grid 500×200 stays a *soft* cap enforced warn-only in app code; the
-  schema `maximum` is tolerated but the loader must accept larger (current
-  `load_json` does — keep it).
-- `additionalProperties: false` stays strict for v1 (catches agent typos).
-- `widgets[]` ↔ baked-cells consistency is an app/test check, not schema.
-- `export_txt` skips fully-empty trailing rows (model behavior wins over
-  SKILL.md §2 wording; demo unaffected). SKILL.md to be amended in Wave 2
-  if the skill agent's text and model diverge anywhere else.
+- Auto-junctioning is light-glyph only (`─ │ ┌ ┐ └ ┘ ├ ┤ ┬ ┴ ┼`). Heavy, double, rounded and ASCII boxes draw their own corners but never junction with neighbours.
+- No 45° diagonals: lines are axis-aligned or a single-bend polyline. `╱ ╲ ╳` are palette characters only.
+- The oval rasterizer picks `─` / `│` by local slope; it emits no corner glyphs and does not snap.
+- Snap normalization is local: two passes over the patch and its one-ring neighbours, so a junction chain further away settles on a later stroke.
 
-## Wave 10: `.oframe` extension + explicit save model
+## Tools
 
-User: `.omaframe.json` is WAY too long; `.frame` collides (Frame3D,
-FrameMaker, Fabric.js, Frame.io); `.oframe` is clean. Also: strip the
-macOS autosave, keep it simple.
+- Pencil writes raw cells from the pots and never snaps; junctions appear only when a box, line or entity gesture runs the snap pass.
+- Box uses the active outline style (light, heavy, double, rounded, ascii). Shift or the square lock keeps it square with the anchor corner fixed.
+- Line is vertical-first by default; Shift or the axis-first lock flips the bend. An arrowhead points along the last leg's direction.
+- Text is an overwrite session. Enter, Esc and a tool switch commit it as one undo entry; Shift-Enter starts a new line. Backspace clamps at the session origin and rejoins a wrapped line; Delete erases at the cursor.
+- Eraser paints single-cell deletions along the drag and unsnaps the junctions it disconnects on commit. Erasing a widget's last cell drops the widget.
+- Fill floods connected same-colour content, or empty space, inside the visible viewport; one fill is capped at 20,000 cells and commits immediately.
+- Dropper picks the foreground pot on a click and the background pot on a secondary click. It never paints or switches tools.
+- Select and Move share one entity dispatch and keep the selection when switched between; leaving both for another tool clears it.
 
-- **Hard cutover to `.oframe`** (JSON content unchanged): loader rejects
-  anything else (`BadGrid` before reading); dialog lists `*.oframe` only;
-  Save appends the extension when missing/wrong
-  (`foo`/`foo.txt` → `foo.oframe`); doc naming strips the full suffix
-  (no more `foo.oframe.oframe`); `FILE_EXTENSION` const; demo file
-  renamed; skill/schema/docs/CLI updated.
-- **Explicit save model**: all `autosave()` call sites removed (strokes,
-  text, undo/redo, delete, quit, dialog confirm). Writes happen only on
-  Ctrl-S / menu Save / Save As / dialog confirm. Dirty dot marks
-  unwritten changes.
-- **Two-step overwrite**: SaveNew/SaveAs onto an existing path warns
-  `exists — Enter again to overwrite`; any target change clears the
-  pending state; cancel clears it too.
-- **Quit/load guards**: `request_quit()` — clean quits, dirty+bound
-  saves-then-quits, dirty+pathless opens Save As. Load/New dialogs save
-  first when dirty (or divert to Save As when pathless).
-- **Save As menu entry** (`┌─┐SaveAs┌─┐`, offsets re-derived + tested);
-  **last-dir memory** (`~/.config/omaframe/lastdir`, XDG-aware, read at
-  startup, written on every successful confirm).
-- QA: 80 tests green (rewrote autosave tests as no-autosave proofs +
-  new extension/overwrite/guard/loader tests), clippy clean, golden
-  intact, menu build reinstalled.
+## Files
 
-- **Data**: `assets/glyphs.txt` (1,788 glyphs) generated by
-  `scripts/build-glyphs.py` from Nerd 3.5.1 glyphnames: 1,818 FA +
-  310 Octicons categorized by ordered token rules + overrides
-  (20 categories; 87-codepoint Misc is deliberate: sports, math, legal…).
-  Gates: `fc-match` on the installed font + width-1. One drop (`U+26A1`
-  wide). `nerd.txt` kept for fs_glyphs + pencil icon.
-- **Model**: `Glyph{ch,name,category}`, `GLYPH_CATEGORIES` (All +
-  alphabetical), `OnceLock` cache, `palette_visible()` as the single
-  filtered source (category on tab 5, substring search everywhere).
-- **UI**: category stepper + universal search row (`n/m` counts,
-  `no match` state); scroll arrows unchanged (same filtered list).
-- **Keys**: `/` focuses search (any tab, Text tool exempt and keeps
-  typing `/`); focused capture mirrors dialog typing; `Esc` clears.
-- QA: 77 tests (data width/dupes/categories, filter, layout/hit),
-  clippy clean, golden intact, dumps verified, menu build reinstalled.
+- `.oframe` only: the loader rejects every other extension before reading, and Save appends the extension when it is missing or wrong.
+- Saving is explicit, never automatic; the dirty `*` marks unwritten changes.
+- A Save As onto an existing path needs a second Enter (`exists — Enter again to overwrite`); changing the target or cancelling clears the alarm. Plain Save rewrites the bound path directly.
+- Quit, New and Open guard unsaved work with Save / Discard / Cancel. A pathless document diverts to Save As.
+- New files use the `Background` / `Frames` / `Text` layers with `Frames` active. `Background` is the protected bottom layer: it cannot be renamed, deleted or reordered.
 
-User report: theme switch changed nothing. Root cause: `resolved_path`
-never tracked the ACTIVE theme — no `~/.config/omarchy/current/theme`
-symlink exists on this machine, so it fell back to the first-sorted file
-(`picotron`), while the system runs **Osaka Jade** via
-`~/.local/state/omarchy/current/theme/colors.toml` (regenerated per
-switch, name in sibling `theme.name`). The watcher was faithfully
-watching the wrong file.
+## Colour and theme
 
-- **Resolution fixed**: live state dir first, legacy symlink second,
-  sorted fallback third (pure `find_theme_path`, tested). `theme_name`
-  reads `theme.name` for state paths.
-- **Colors are variables now** (btop `$name` discipline):
-  `PaintColor::Theme(name)` resolves through the CURRENT theme at every
-  render/export — snapshots, then ANSI slot, then foreground. Files store
-  bare names (`"red"`); loader lowercases + validates shape; unknown names
-  render as fg (custom-theme keys welcome).
-- **Pico-8/Picotron deleted** (consts, groups, tests, skill mentions).
-  Five groups, all live refs. `Rgb` stays only for legacy files (no UI
-  creates it).
-- **Export takes `&Theme`**: slots keep classic codes (viewer-adaptive),
-  variables/RGB concretize to `38;2`/`48;2`. CLI loads the active theme.
-- **Default pencil = `Theme("foreground")`** so new strokes follow the
-  theme out of the box; fg/bg cycle still walks ANSI slots.
-- QA: 75 tests (incl. same-file-two-themes-different-output proof),
-  clippy clean, golden intact, dumps verified, menu build reinstalled.
-- Remaining: mid-session orange/brown have no ANSI slot (fg fallback);
-  Colors panel still has no jump-to-group shortcut.
+- A cell colour is a live theme variable, an ANSI slot, or frozen RGB (legacy files only). Chrome is always a live theme variable.
+- The Colors panel groups swatches as Background, Foreground, Accent, Colors and Brights.
+- App chrome follows the live Omarchy theme; canvas cells keep their own wireframe colours. The preview toggle changes only the canvas background surface.
 
-User corrections: their theme is NOT picotron (never assume); ANSI-safe
-clamping is a non-goal — RGB accuracy is; theme colors must be live.
+## Build
 
-- **Fallback honesty**: `defaults()` relabeled (values were always
-  Catppuccin-Mocha-ish, never picotron). Live systems override via load.
-- **Live theme reload**: `ThemeWatch` (path + mtime latch, testable core)
-  + 250ms event poll in main loop. Chrome, ANSI slots, and panel swatches
-  re-tint on `omarchy theme set`; frozen RGB cells untouched; status shows
-  `theme: {name}`.
-- **Gaps**: 1-cell spacers between panel columns (clicks fall through);
-  full-frame `Clear` first so gaps never smear on resize.
-- **Status bar deleted**: cursor cell → canvas top border right
-  (`┌─┐0,0┌──12,34┌─┐`); size + last message → bottom border
-  (`└─┘Size:WxH · msg└──┘`, word-boundary truncation). Dead helpers
-  (`file_label`, `active_layer_name`) removed.
-- **Colors scrollbar**: ▲▼ ends + ░ track + █ thumb (pure geom fn,
-  proportional jump on track click, arrows ±1, thumb clicks ignored).
-- **Nerd chrome**: tool rows `{icon} {Label}` with btop hotkey letter
-  (accent + underline, contrast-inverted on the active row); pencil gets
-  U+F040 (verified in nerd.txt); Rect/Pan fall back to dim `(d)`/`(space)`
-  suffixes. Colors markers ▶/●/◉; layers ▶ active + ●/○ visibility.
-  `LEFT_W` 14→15 to fit `pan (space)`.
-- QA: 75 tests, clippy clean, golden intact, headless dumps match the
-  wireframe, menu build reinstalled.
-
-- **PaintColor**: cells are `fg: PaintColor` (`Ansi(u8)` live theme slot |
-  `Rgb` frozen) + `bg: Option<PaintColor>` (`None` = transparent). Files
-  store ints (legacy, `-1` = transparent, still written for stability) or
-  `#rrggbb`. ANSI export uses `38;2`/`48;2` for RGB. Two model rules worth
-  remembering: (1) palette swatches are frozen RGB snapshots, canvas ANSI
-  slots stay live; (2) theme switching mid-session needs a restart (theme
-  loads once at startup — watcher is future work).
-- **Grouped Colors**: Backgrounds / Foregrounds / Accent / Colors /
-  Brights (theme snapshots) + Pico-8 + Picotron (constants). Headers scroll
-  with rows; F/B/# markers; left=fg, right=bg.
-- **macOS-style files**: New asks for a path FIRST (Save dialog), then
-  every stroke/text/undo/redo/delete autosaves. Ctrl-S = explicit save.
-  Inline path prompt deleted, replaced by the modal.
-- **File dialog**: centered modal, Cancel / +Folder (auto-numbered) /
-  Open|Save buttons, editable path row, Places sidebar (nerd glyphs,
-  existing dirs), Name/Size/Type/Modified list (dirs + *.omaframe.json),
-  click-select + click-again confirms, Enter/Esc/Up/Down/Backspace/Alt+Up.
-- **Chars**: Symbols 32→100 (arrows, triangles, bullets, suits, checks,
-  math), Outlines 27→41, Blocks 21→29; width-1 enforced by test,
-  fontconfig spot-checked, zero drops.
-- **Chrome**: active tool `►`, `Size:WxH` in canvas bottom border,
-  palette ▲▼ paging.
-- QA: 73 tests, clippy clean, golden intact, menu build reinstalled.
-- Known gaps: no Colors ▲▼ affordance; orange/brown unmapped; theme
-  watcher; widget stamps; command palette.
-
-- **Corner-flanked titles** everywhere: `┌─┐Tools┌──`, menu
-  `┌─┐New┌─┐Save┌─┐Load┌──`, canvas `┌─┐0,0┌──` (click rects re-derived
-  and tested: New +3/3, Save +9/4, Load +16/4).
-- **Layers panel** bottom-right (`┌─┐Layers┌──`), rows topmost-first with
-  eye + `*` active markers (click = select, first 2 cols = eye). Bottom
-  layers row removed; status bar kept (prompt home + cursor/fg-bg info).
-- **New-file layers** are now `Background/Frames/Text`, painting starts on
-  Frames; loads activate the top layer. `activeLayer` persisted (optional,
-  backward-compatible; old files load top-active) to keep save→load
-  round-trip stable. Schema + SKILL.md updated; demo file untouched as a
-  legacy fixture.
-- **Palette ▲▼ arrows**: last slot of first/last grid rows (prefix rows on
-  Widgets tab), click pages, render/hit share one hint helper. Fixed a
-  real overscroll bug found by the test (scroll clamped in row units —
-  `scroll_palette` now takes cols/visible).
-- **Colors swatches widened to 9 blocks** per mockup (markers kept:
-  `>`/`*`/`#`).
-- QA: 55 tests green (arrows render+hit, layers mapping, chrome
-  snapshot), clippy clean, golden intact, menu build reinstalled.
-- Deviation noted: Colors panel has no ▲▼ affordance yet (17 rows scroll
-  silently); status bar kept though absent from the mockup (prompt home).
-
-User supplied an ASCII wireframe for the app chrome; implemented as spec'd:
-
-- **Menu bar**: New / Save / Load embedded in the center column's top
-  border (clickable), `File: <full path>*` row below (`~`-shortened).
-  New keeps the path slot; Save without a path opens Save As.
-- **Inline path prompt** in the status bar (Load / Save As): type, Enter
-  confirms (stays open on error), Esc cancels. `~` + relative expansion.
-- **Colors panel** (left, under Tools): transparent row + 16 ANSI swatches
-  with `>` fg / `*` bg / `#` both markers; left-click fg, right-click bg,
-  wheel scrolls. Old palette fg/bg pots removed.
-- **Pan tool** (`_` / Space, 11th rail entry): left-drag pans anywhere;
-  middle-drag still pans. Space/Space-switch skips the Text tool (typing
-  unaffected).
-- **Boxed panels** with titles in borders; canvas origin (`ox,oy`) in its
-  top border; palette divider spans full width (`├┤`).
-- **Tab renames** (labels only, ids stable for file compat):
-  Outlines→Outline, Nerds→Glyphs.
-- **Theme ANSI mapping**: real Omarchy themes use named colors, so unset
-  `colorN` slots now fall back to names (1 red … 7 foreground, 9–15
-  brights, 0 muted, 8 dark_foreground); explicit colorN always wins.
-  Canvas/Colors swatches now follow the live Omarchy theme.
-- QA: 53 tests (incl. headless wireframe-chrome snapshot + prompt
-  round-trip + layout hit-region tests), clippy clean, golden intact,
-  menu build reinstalled.
-
-User reports: (1) rulers confusing → infinite canvas; (2) oval/rect should
-use the palette char; (3) highlighting not working.
-
-- **Rulers removed entirely** (`ui.rs`, `app.rs`, `main.rs`): no
-  `show_rulers`, no `toggle_rulers`, Ctrl+R unbound. The repeating 0–9
-  digits with no tens marker were the confusion; nothing replaces them.
-- **Infinite canvas**: viewport/cursor unclamped (may go negative), no `~`
-  filler rows, wheel pans vertical / Shift+wheel horizontal / middle-drag
-  pans anywhere. `Document.grid` is now the new-file hint + minimum export
-  frame only. Export (`txt`/`md`/`ansi`) expands the frame to content
-  bounds, never shrinks: in-grid files render byte-identically (golden
-  holds). `export_selection` no longer clips to the grid.
-- **Rect tool** (`Tool::Rect`, Alt+D): plain rectangle outline in the active
-  palette char + pots; Box stays the smart auto-junction tool. **Oval now
-  paints `ellipse_cells` with the palette char** (`draw_ellipse` kept for
-  compat/tests). `draw.rs` gained `rect_cells`/`ellipse_cells` (+3 tests,
-  incl. key-parity with `draw_ellipse`).
-- **Highlighting**: the select rubber-band had NO visual (only a status
-  line) — that was the bug. Canvas now tints live-selection cells with the
-  theme highlight bg, glyph preserved. (If the user meant painted-cell
-  colors or cursor instead, those paths verified working.)
-- QA: 46 tests green (incl. new bounds/frame + rect/oval-char tests),
-  clippy clean, golden byte-identical, release rebuilt + menu reinstalled.
-
-- `cargo test`: 42 passed, 0 failed (29 lib incl. golden demo, 7 app, 6 CLI).
-- `cargo clippy --all-targets`: clean, zero warnings.
-- Integration fix by manager: `src/bin/omaframe.rs` collided with
-  `src/main.rs` (duplicate bin name). Resolved in Cargo.toml with
-  `autobins = false` + `[[bin]] omaframe` (TUI) + `[[bin]] omaframe-export`
-  (headless CLI). No agent files changed for this.
-- Smoke: `omaframe-export --open testdata/demo.omaframe.json --export txt`
-  is byte-identical to `testdata/demo.txt`; `--export md` wraps correctly.
-- TUI with no TTY now exits with a friendly hint pointing at
-  `omaframe-export` (manager micro-fix in `src/main.rs`).
-- Theme probe: `~/.config/omarchy/current/theme` absent on this machine;
-  falls back to `themes/picotron/colors.toml` as designed.
-- Known gaps deferred to Phase 3: entity-aware select/move with handles,
-  widget stamps (tab reports "Phase 3"), full cellContext line heuristic,
-  live theme reload.
-
-- `cargo test`: 15 passed, 0 failed (incl. golden demo.json→demo.txt byte-identical).
-- `cargo clippy --all-targets`: 3 warnings, all fixed by manager (useless
-  conversion + 2× clone_on_copy in src/model.rs). Tree is clippy-clean.
-- `cargo build`: warning-free.
-
-## Wave 11: Phase 3 — handles + widget stamps
-Select tool grows from rubber-band-only to a full handle system; the
-Widgets tab works (no more "coming in Phase 3").
-
-- **Handles**: live selections render 8 drag points (corners + edge
-  midpoints, REVERSED|BOLD + accent over the inverted body). Corners on a
-  widget resize it; all other handles rubber-adjust from the opposite
-  corner; body drags move.
-- **Widget stamps** (`src/widgets.rs`): `assets/widgets.toml` parsed with
-  a purpose-built reader into specs; click a Widgets-tab name to arm,
-  drag on canvas to place (click = default size, Shift re-arms). Bakes
-  are parametric — panels rebuild borders, scrollbars scale tracks,
-  progress recomputes fill, dividers repeat, 1-row widgets extend rule
-  runs. Entities live in `doc.widgets[]` (already in the schema/golden
-  format); every stamp/move/resize is ONE undo entry via
-  `History::commit_full` (`widgets_before` snapshot swap in undo/redo).
-- **Moves**: rubber/widget bodies drag with a ghost preview and commit
-  erase+paint as one entry. Fixed a real order-dependence bug found by a
-  flaky test: erase-all-then-paint-all two-pass so overlapping
-  origin/target cells resolve deterministically regardless of HashMap
-  order (was ~65% fail rate, now 8/8 + 3 full suites stable).
-- **Line tips**: endpoint clicks (exactly-one-mutual-connection light
-  cells via `draw::line_endpoint`) reshape from the fixed neighbour with
-  snapping; stale tip erased on commit.
-- **Scope notes**: stamps work under any tool; resize never recolors
-  (re-bakes in the widget's own pots); widgets never snap; box attach
-  reflow and full cellContext axis heuristic remain deferred; move/tip
-  previews ghost the old position until release (single-commit tradeoff).
-- QA: 98 tests (50 lib + 42 bin + 6 CLI), clippy clean, golden intact.
-
-## WS1: Docs / CI / Packaging (2026-09-10)
-
-- **Edition 2021 vs 2024: stay on 2021.** Edition 2024 buys this crate
-  nothing (no `gen` blocks, no never-type fallthrough, no 2024-gated
-  syntax in use) and would churn every `src/*.rs` file owned by WS2–WS7.
-  Revisit post-v1 if a dependency requires it. Recorded in a `Cargo.toml`
-  comment next to the `edition` key.
-- **`rust-version = "1.88"`**: driven by ratatui 0.30's MSRV
-  (`rust-version = "1.88.0"` in the locked 0.30.2). Keep in sync on
-  `cargo update`; the `[lints.clippy] all = "warn"` table plus CI's
-  `-D warnings` keep local and CI lints identical.
-- **`[profile.release]` LTO + strip**: single static binary for AUR /
-  `omarchy install` distribution (plan §8); binary size matters there,
-  incremental/debug speed is unaffected.
-- **Bazelisk pinned to v1.29.0** (sha256 verified against the GitHub
-  release artifact `bazelisk-linux-amd64`) in `test.yaml`/`deploy.yaml`;
-  `npx playwright@1.58.2` stays pinned as before. CI also gains a Rust
-  job (`cargo test --locked`, `clippy --all-targets -- -D warnings`,
-  `cargo build --locked`); Bazel jobs unchanged.
-- **Docker digests** (verified via registry APIs, 2026-09-10):
-  `gcr.io/bazel-public/bazel:8.2.1` (= `.bazelversion`) and
-  `nginx:1.27-alpine`. Final stage runs as `USER nginx` with the default
-  listener moved to 8080 (unprivileged users cannot bind 80).
-- **Skill/model wording wins for the model**: `SKILL.md §2` now says
-  "skip fully-empty trailing rows" (was "emit all `grid.h` lines");
-  out-of-grid coords are loader-preserved/render-clipped, so the skill
-  tells agents to leave pre-existing ones alone. `model-api.md` gained a
-  §11 audit of the 7 `model.rs` DIVERGENCES (6 still true; #3 superseded
-  — the schema now persists `activeLayer`, but WS1 cannot edit `src/` to
-  fix the header note).
-- **Palette counts**: §7's `142 + ~100 Nerds + 12` is now
-  `142 + 1,788 Glyphs (20 data categories) + 12 widget kinds`
-  (`assets/glyphs.txt` data-line count).
+- Edition 2021 vs 2024: stay on 2021. Edition 2024 buys this crate nothing and would churn every source file.
+- MSRV 1.88, driven by ratatui 0.30. Release builds use LTO and strip for a single static binary.

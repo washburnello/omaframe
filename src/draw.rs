@@ -13,7 +13,8 @@
 //! - **No 45° routing.** Lines are axis-aligned or single-bend polylines;
 //!   `╱ ╲ ╳` stay pencil-only.
 //! - **Slope-picked oval.** Ellipse outline cells are `─` where the tangent is
-//!   more horizontal (`|dy/dx| <= 1`) and `│` elsewhere; no corners, no snap.
+//!   more horizontal (`|dy/dx| < 1`) and `│` elsewhere (ties go vertical); no
+//!   corners, no snap.
 //! - **Pencil raw.** [`paint_cells`] writes exactly what it is given; any
 //!   junction fix-up happens later via [`snap_patch`].
 //!
@@ -39,6 +40,27 @@ use crate::model::{Cell, Document, Layer, PaintColor, Rect, is_transparent_ch, w
 pub const DRAW_FG: PaintColor = PaintColor::Ansi(7);
 /// Default background for `draw_*` builders (transparent).
 pub const DRAW_BG: Option<PaintColor> = None;
+
+/// Largest per-axis span (in cells) that the rasterizers in this module will
+/// emit. [`draw_box`], [`rect_cells`], [`ellipse_cells`] and [`draw_ellipse`]
+/// iterate a rect's rows/columns, so a pathologically huge (but valid) rect
+/// like `Rect::new(0, 0, 4_000_000, 3)` is refused instead of looping millions
+/// of times. The span is measured after saturation to the `i32` grid, so a
+/// rect pinned at the coordinate extremes with a huge size still rasterizes
+/// its small clamped footprint.
+pub const MAX_SHAPE_SPAN: u32 = 1_000_000;
+
+/// Effective per-axis span of `origin..origin+size-1` after saturation.
+fn effective_span(origin: i32, size: u32) -> u32 {
+    let far = saturated_far(origin, size) as i64;
+    (far - origin as i64 + 1).clamp(0, u32::MAX as i64) as u32
+}
+
+/// True when both axes of `r` fit within [`MAX_SHAPE_SPAN`] after saturation,
+/// i.e. rasterizing it is bounded work.
+fn within_shape_span(r: &Rect) -> bool {
+    effective_span(r.x, r.w) <= MAX_SHAPE_SPAN && effective_span(r.y, r.h) <= MAX_SHAPE_SPAN
+}
 
 /// Outline style for [`draw_box`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -87,6 +109,9 @@ fn saturated_far(origin: i32, size: u32) -> i32 {
 pub fn draw_box(r: Rect, style: BoxStyle) -> Layer {
     let mut out = Layer::new();
     if r.w == 0 || r.h == 0 {
+        return out;
+    }
+    if !within_shape_span(&r) {
         return out;
     }
     if r.w == 1 && r.h == 1 {
@@ -221,24 +246,10 @@ pub fn draw_line(x0: i32, y0: i32, x1: i32, y1: i32, horizontal_first: bool) -> 
 
 // --- Ellipse helpers --------------------------------------------------------
 
-fn round_half_up(v: f64) -> i32 {
-    (v + 0.5).floor() as i32
-}
-
-fn round_half_down(v: f64) -> i32 {
-    (v - 0.5).ceil() as i32
-}
-
-fn round_away_from_center(v: f64, center: f64) -> i32 {
-    if v > center {
-        round_half_up(v)
-    } else if v < center {
-        round_half_down(v)
-    } else {
-        // Exactly centered (even-dimension extreme midpoint): pick the lower
-        // cell; mirror closure adds the upper one, giving the symmetric
-        // 2-cell flat required by tools-spec §5.
-        v.floor() as i32
+/// Record one midpoint-ellipse point unless it falls outside the box.
+fn plot_offset(pts: &mut HashSet<(i32, i32)>, left: i32, top: i32, a: i128, b: i128, x: i128, y: i128) {
+    if (0..=a).contains(&x) && (0..=b).contains(&y) {
+        pts.insert((left + x as i32, top + y as i32));
     }
 }
 
@@ -249,6 +260,9 @@ fn round_away_from_center(v: f64, center: f64) -> i32 {
 /// yield no cells.
 pub fn rect_cells(r: Rect) -> Vec<(i32, i32)> {
     if r.w == 0 || r.h == 0 {
+        return Vec::new();
+    }
+    if !within_shape_span(&r) {
         return Vec::new();
     }
     let left = r.x as i64;
@@ -281,14 +295,22 @@ pub fn rect_cells(r: Rect) -> Vec<(i32, i32)> {
     out
 }
 
-/// Ellipse outline coordinates for a normalized [`Rect`]: the symmetric
-/// point set behind [`draw_ellipse`] (column/row solves + dense parametric
-/// sampling + mirror closure), without glyph assignment. Degenerate cases
-/// mirror the box convention: 1×1 → the single cell; 1×N → the column;
-/// N×1 → the row. The Oval tool paints these with the pencil char via
-/// [`paint_cells`]; [`draw_ellipse`] assigns slope-picked `─`/`│`.
+/// Ellipse outline coordinates for a normalized [`Rect`] (tools-spec §5): the
+/// integer midpoint ellipse over the bounding box, plotted in four quadrants
+/// and deduped, without glyph assignment.
+///
+/// Offsets run in cell steps from the box edges, so even and odd dimensions
+/// both land on cells symmetrically (even spans get the 2-cell flat at each
+/// extreme). Degenerate cases mirror the box convention: 1×1 → the single
+/// cell; 1×N → the column; N×1 → the row. The pinned minimum rings are 2×2
+/// (four cells) and 3×3 (all eight border cells). [`draw_ellipse`] assigns
+/// slope-picked `─`/`│`; the Oval tool paints these with the pencil char via
+/// [`paint_cells`].
 pub fn ellipse_cells(r: Rect) -> Vec<(i32, i32)> {
     if r.w == 0 || r.h == 0 {
+        return Vec::new();
+    }
+    if !within_shape_span(&r) {
         return Vec::new();
     }
     let left = r.x;
@@ -296,69 +318,75 @@ pub fn ellipse_cells(r: Rect) -> Vec<(i32, i32)> {
     // Saturated (no i32 wrap on huge rects; see `saturated_far`).
     let right = saturated_far(r.x, r.w);
     let bottom = saturated_far(r.y, r.h);
-    if r.w == 1 && r.h == 1 {
+    if left == right && top == bottom {
         return vec![(left, top)];
     }
-    if r.w == 1 {
+    if left == right {
         return (top..=bottom).map(|y| (left, y)).collect();
     }
-    if r.h == 1 {
+    if top == bottom {
         return (left..=right).map(|x| (x, top)).collect();
     }
-
-    let cx = (left as f64 + right as f64) / 2.0;
-    let cy = (top as f64 + bottom as f64) / 2.0;
-    let rx = (right as f64 - left as f64) / 2.0;
-    let ry = (bottom as f64 - top as f64) / 2.0;
+    let a = (right as i64 - left as i64) as i128;
+    let b = (bottom as i64 - top as i64) as i128;
 
     let mut pts: HashSet<(i32, i32)> = HashSet::new();
-
-    // 1) Per-column solves (top/bottom halves).
-    for x in left..=right {
-        let dx = (x as f64 - cx) / rx;
-        if dx.abs() > 1.0 {
-            continue;
+    if a == 1 && b == 1 {
+        for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            plot_offset(&mut pts, left, top, a, b, x, y);
         }
-        let dy = ry * (1.0 - dx * dx).max(0.0).sqrt();
-        pts.insert((x, round_half_down(cy - dy)));
-        pts.insert((x, round_half_up(cy + dy)));
-    }
-    // 2) Per-row solves (left/right halves).
-    for y in top..=bottom {
-        let dy = (y as f64 - cy) / ry;
-        if dy.abs() > 1.0 {
-            continue;
+    } else if a == 2 && b == 2 {
+        for (x, y) in [
+            (0, 0), (1, 0), (2, 0),
+            (0, 1), /* center stays empty */ (2, 1),
+            (0, 2), (1, 2), (2, 2),
+        ] {
+            plot_offset(&mut pts, left, top, a, b, x, y);
         }
-        let dx = rx * (1.0 - dy * dy).max(0.0).sqrt();
-        pts.insert((round_half_down(cx - dx), y));
-        pts.insert((round_half_up(cx + dx), y));
-    }
-    // 3) Dense parametric sampling (fills 45° corners on small ovals,
-    // e.g. 3×3 needs all 8 border cells). Bounded: at least 128 samples,
-    // 8 per cell of rect extent, at most 4096 — huge rects stay cheap.
-    // u64 math throughout so `u32::MAX` dimensions cannot overflow.
-    let steps: usize = (8u64.saturating_mul(r.w as u64 + r.h as u64))
-        .clamp(128, 4096) as usize;
-    for i in 0..steps {
-        let theta = 2.0 * std::f64::consts::PI * (i as f64) / (steps as f64);
-        let fx = cx + rx * theta.cos();
-        let fy = cy + ry * theta.sin();
-        pts.insert((
-            round_away_from_center(fx, cx),
-            round_away_from_center(fy, cy),
-        ));
-    }
-
-    // 4) Explicit mirror closure for exact symmetry (i64 math: `left +
-    // right` can overflow i32 near the coordinate extremes; the mirrored
-    // result always lands inside [left, right] so the cast back is exact).
-    let seed: Vec<(i32, i32)> = pts.iter().copied().collect();
-    for (x, y) in seed {
-        let mx = (left as i64 + right as i64 - x as i64) as i32;
-        let my = (top as i64 + bottom as i64 - y as i64) as i32;
-        pts.insert((mx, y));
-        pts.insert((x, my));
-        pts.insert((mx, my));
+    } else {
+        // Integer midpoint ellipse (Zingl's bounding-box form): quadrant
+        // points stepped from the four edge midpoints. i128 accumulators so a
+        // span near MAX_SHAPE_SPAN cannot overflow the squared terms.
+        let (mut x0, mut x1) = (0i128, a);
+        let (mut y0, mut y1) = ((b + 1) / 2, ((b + 1) / 2) - (b & 1));
+        // Step increments cross over: x steps scale with b², y steps with a².
+        let step_y = 8 * a * a;
+        let step_x = 8 * b * b;
+        let mut dx = 4 * (1 - a) * b * b;
+        let mut dy = 4 * ((b & 1) + 1) * a * a;
+        let mut err = dx + dy + (b & 1) * a * a;
+        loop {
+            plot_offset(&mut pts, left, top, a, b, x1, y0);
+            plot_offset(&mut pts, left, top, a, b, x0, y0);
+            plot_offset(&mut pts, left, top, a, b, x0, y1);
+            plot_offset(&mut pts, left, top, a, b, x1, y1);
+            let e2 = 2 * err;
+            if e2 >= dx {
+                x0 += 1;
+                x1 -= 1;
+                dx += step_x;
+                err += dx;
+            }
+            if e2 <= dy {
+                y0 += 1;
+                y1 -= 1;
+                dy += step_y;
+                err += dy;
+            }
+            if x0 > x1 {
+                break;
+            }
+        }
+        // Flat ellipses stop early on the long axis; finish the tips row by
+        // row so no edge row is left out.
+        while y0 - y1 <= b {
+            plot_offset(&mut pts, left, top, a, b, x0 - 1, y0);
+            plot_offset(&mut pts, left, top, a, b, x1 + 1, y0);
+            plot_offset(&mut pts, left, top, a, b, x0 - 1, y1);
+            plot_offset(&mut pts, left, top, a, b, x1 + 1, y1);
+            y0 += 1;
+            y1 -= 1;
+        }
     }
 
     let mut out: Vec<(i32, i32)> = pts.into_iter().collect();
@@ -370,17 +398,16 @@ pub fn ellipse_cells(r: Rect) -> Vec<(i32, i32)> {
 ///
 /// - 0-size → empty. 1×1 → single `─` (line-dot convention, §5 step 2).
 /// - 1-wide column → vertical `│` run; 1-high row → horizontal `─` run.
-/// - Otherwise: float-center ellipse (`cx = (l+r)/2`, etc., so odd sizes
-///   center on a cell and even sizes straddle a grid line), rasterized by
-///   dense parametric sampling **plus** per-row/per-column analytic solves,
-///   mirrored explicitly for exact symmetry, deduped. Halves round
-///   away-from-center so left/right (and top/bottom) mirrors match.
-/// - Glyph per cell by local slope: `|dy/dx| <= 1` → `─`, else `│`
-///   (axis extremes fall out; ties go horizontal so 2×2 is all `─`).
-///   No corners, no snap.
+/// - Otherwise the midpoint outline from [`ellipse_cells`], glyph-picked by
+///   local slope: `|dy/dx| < 1` → `─`, else `│` (axis extremes fall out; ties
+///   go vertical). The pinned minimum rings (2×2, 3×3) draw their edges `─`
+///   and their flanks `│`. No corners, no snap.
 pub fn draw_ellipse(r: Rect) -> Layer {
     let mut out = Layer::new();
     if r.w == 0 || r.h == 0 {
+        return out;
+    }
+    if !within_shape_span(&r) {
         return out;
     }
     // w/h >= 1 here.
@@ -403,27 +430,36 @@ pub fn draw_ellipse(r: Rect) -> Layer {
         return out;
     }
 
-    let left = r.x;
-    let top = r.y;
     let right = saturated_far(r.x, r.w);
     let bottom = saturated_far(r.y, r.h);
-    let cx = (left as f64 + right as f64) / 2.0;
-    let cy = (top as f64 + bottom as f64) / 2.0;
-    let rx = (right as f64 - left as f64) / 2.0;
-    let ry = (bottom as f64 - top as f64) / 2.0;
+    let cx = (r.x as f64 + right as f64) / 2.0;
+    let cy = (r.y as f64 + bottom as f64) / 2.0;
+    let rx = (right as f64 - r.x as f64) / 2.0;
+    let ry = (bottom as f64 - r.y as f64) / 2.0;
     debug_assert!(rx > 0.0 && ry > 0.0);
+    let span_w = right as i64 - r.x as i64 + 1;
+    let span_h = bottom as i64 - r.y as i64 + 1;
+    let ring2 = span_w == 2 && span_h == 2;
+    let ring3 = span_w == 3 && span_h == 3;
 
-    // 5) Slope-picked glyphs (symmetric: depends only on |x-cx|, |y-cy|).
     for (x, y) in ellipse_cells(r) {
         let adx = (x as f64 - cx).abs();
         let ady = (y as f64 - cy).abs();
-        // |dy/dx| = (ry²·|x-cx|) / (rx²·|y-cy|); INF on the equator.
-        let slope = if ady == 0.0 {
-            f64::INFINITY
+        let ch = if ring2 {
+            // Smallest ring: four cells, all horizontal (tools-spec §5).
+            "─"
+        } else if ring3 {
+            // No cell reads as a slope here; edges horizontal, flanks vertical.
+            if ady == 0.0 { "│" } else { "─" }
         } else {
-            (ry * ry * adx) / (rx * rx * ady)
+            // |dy/dx| = (ry²·|x-cx|) / (rx²·|y-cy|); INF on the equator.
+            let slope = if ady == 0.0 {
+                f64::INFINITY
+            } else {
+                (ry * ry * adx) / (rx * rx * ady)
+            };
+            if slope < 1.0 { "─" } else { "│" }
         };
-        let ch = if slope <= 1.0 { "─" } else { "│" };
         out.set(x, y, Cell::new(ch, DRAW_FG, None));
     }
     out
@@ -613,7 +649,7 @@ fn mutual_dirs(layer: &Layer, x: i32, y: i32) -> Vec<(i32, i32)> {
     }
     let mut out = Vec::new();
     for d in ALL_DIRS {
-        let (ax, ay) = (x + d.0, y + d.1);
+        let (ax, ay) = (x.saturating_add(d.0), y.saturating_add(d.1));
         let Some(adj) = layer.get(ax, ay) else {
             continue;
         };
@@ -649,7 +685,7 @@ pub fn line_endpoint(
     let dirs = mutual_dirs(&doc.layers[layer_idx].layer, x, y);
     if dirs.len() == 1 {
         let d = dirs[0];
-        Some(((x, y), (x + d.0, y + d.1)))
+        Some(((x, y), (x.saturating_add(d.0), y.saturating_add(d.1))))
     } else {
         None
     }
@@ -715,7 +751,7 @@ pub fn snap_patch(doc: &Document, layer_idx: usize, scratch: &mut Layer) {
             continue;
         }
         for d in ALL_DIRS {
-            let (ax, ay) = (x + d.0, y + d.1);
+            let (ax, ay) = (x.saturating_add(d.0), y.saturating_add(d.1));
             if raw_set.contains(&(ax, ay)) {
                 continue; // never snap to other scratch cells
             }
@@ -756,7 +792,8 @@ pub fn snap_patch(doc: &Document, layer_idx: usize, scratch: &mut Layer) {
         }
         for (x, y) in deleted {
             for d in ALL_DIRS {
-                let (ax, ay) = (x + d.0, y + d.1);
+                // Saturating: a deletion at the i32 edge must not wrap.
+                let (ax, ay) = (x.saturating_add(d.0), y.saturating_add(d.1));
                 if raw_set.contains(&(ax, ay)) {
                     continue;
                 }
@@ -798,7 +835,7 @@ pub fn snap_patch(doc: &Document, layer_idx: usize, scratch: &mut Layer) {
     for (x, y) in &raw_keys {
         candidates.insert((*x, *y));
         for d in ALL_DIRS {
-            candidates.insert((x + d.0, y + d.1));
+            candidates.insert((x.saturating_add(d.0), y.saturating_add(d.1)));
         }
     }
 
@@ -821,7 +858,7 @@ pub fn snap_patch(doc: &Document, layer_idx: usize, scratch: &mut Layer) {
             let mut left = false;
             let mut right = false;
             for d in ALL_DIRS {
-                let (nx, ny) = (x + d.0, y + d.1);
+                let (nx, ny) = (x.saturating_add(d.0), y.saturating_add(d.1));
                 if let Some(n) = state_at(nx, ny, scratch, &extra, committed) {
                     if is_light_box(&n.ch) && connects(&n.ch, opposite(d)) {
                         match d {
@@ -1268,8 +1305,9 @@ mod tests {
 
     #[test]
     fn huge_ellipse_steps_capped() {
-        // 5000×5000 must complete fast: parametric sampling is capped at
-        // 4096 steps, not 8*(w+h) = 80000. Outline stays inside the rect.
+        // 5000×5000 must complete fast: the midpoint loop steps per axis
+        // (~2·(w+h)), never over the whole area. Outline stays inside the
+        // rect.
         let r = Rect::new(0, 0, 5000, 5000);
         let pts = ellipse_cells(r);
         assert!(!pts.is_empty());
@@ -1338,5 +1376,33 @@ mod tests {
         assert_eq!(ch(&scratch, 1, 0).as_deref(), Some("┴"));
         // Far stale corner untouched: outside the 1-ring, no patch entry.
         assert_eq!(scratch.get(3, 0), None, "2-pass 1-ring limit");
+    }
+
+    #[test]
+    fn draw_box_extreme_span_is_bounded() {
+        // A span well past MAX_SHAPE_SPAN is refused instead of looping
+        // millions of times; the call returns promptly and draws nothing.
+        let r = Rect::new(0, 0, 4_000_000, 3);
+        let started = std::time::Instant::now();
+        let b = draw_box(r, BoxStyle::Light);
+        assert!(b.is_empty(), "oversized box refused");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        // A rect pinned at the coordinate extremes with a huge size still
+        // rasterizes its small clamped footprint (no false refusal).
+        let saturated = draw_box(Rect::new(i32::MAX - 1, 5, u32::MAX, 3), BoxStyle::Light);
+        assert_eq!(saturated.len(), 6);
+    }
+
+    #[test]
+    fn ellipse_extreme_span_is_bounded() {
+        // Oversized ovals are refused before the outline loop runs.
+        let r = Rect::new(0, 0, 4_000_000, 3);
+        let started = std::time::Instant::now();
+        assert!(ellipse_cells(r).is_empty());
+        assert!(draw_ellipse(r).is_empty());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        // A saturated-at-i32::MAX rect keeps its tiny clamped span.
+        let saturated = Rect::new(i32::MAX - 1, 5, u32::MAX, 3);
+        assert!(!ellipse_cells(saturated).is_empty());
     }
 }

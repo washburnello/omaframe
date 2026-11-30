@@ -1,121 +1,121 @@
-//! Extended palette character sets (truecolor migration wave).
+//! Extended palette glyph tables, one tab per toolbar section.
 //!
-//! `symbols_tab` / `outlines_tab` / `blocks_tab` return glyphs in display
-//! order. Each tab keeps its v1 seed list FIRST (exact order from the old
-//! `app.rs` arms, per `docs/palette-spec.md` §2) and appends single-width
-//! extras. Every entry is exactly one terminal cell wide
-//! (`unicode-width == 1`); the unit test below enforces this so a wide or
-//! zero-width glyph can never silently enter the palette grid (wide glyphs
-//! would break the 2-wide click mapping in `ui.rs`).
-//!
-//! Font coverage: NOT checked at runtime (no fontconfig dependency by
-//! design). Glyphs were chosen for broad monospace-font safety, but whether
-//! a given cell renders or shows tofu depends on the user's terminal font —
-//! that is a font-installation matter, not something this module can or
-//! does verify. (A `fc-match ":charset=HEX"` spot-check was run manually on
-//! 2026-09-09; it is not re-run anywhere and must not be treated as a
-//! guarantee.)
+//! Every entry must be exactly one terminal cell wide (`unicode-width == 1`,
+//! enforced by test): a wide glyph would break the palette's two-column click
+//! mapping. Font coverage is not checked — tofu is a font-installation matter.
 
 use unicode_width::UnicodeWidthStr;
 
-/// Seed-list lengths inherited verbatim from the old `app.rs` palette arms
-/// (`docs/palette-spec.md` §2), plus the appended single-width extra count.
-/// Pinned deliberately by `seed_prefixes_match_app_rs_order`: adding a
-/// glyph means bumping the `*_EXTRA` constant here AND the test together.
-pub const SYMBOLS_SEED: usize = 32;
-/// Appended single-width extras in [`symbols_tab`].
-pub const SYMBOLS_EXTRA: usize = 68;
-/// Seed-list length in [`outlines_tab`].
-pub const OUTLINES_SEED: usize = 27;
-/// Appended single-width extras in [`outlines_tab`].
-pub const OUTLINES_EXTRA: usize = 14;
-/// Seed-list length in [`blocks_tab`].
-pub const BLOCKS_SEED: usize = 21;
-/// Appended single-width extras in [`blocks_tab`].
-pub const BLOCKS_EXTRA: usize = 8;
-
-/// Display width in terminal cells (re-export of the palette invariant).
+/// Display width in terminal cells.
 pub fn width_of(s: &str) -> usize {
     s.width()
 }
 
-/// Symbols tab: the 32 ASCII punctuations first (exact `app.rs` order),
-/// then ~70 safe single-width extras (arrows, triangles, bullets/dots,
-/// diamonds/squares, stars/suits/checks, math, misc).
+/// Seed-list length of [`symbols_tab`] (the unshifted ASCII punctuations).
+pub const SYMBOLS_SEED: usize = 11;
+/// Appended single-width extras in [`symbols_tab`].
+pub const SYMBOLS_EXTRA: usize = 122;
+/// Seed-list length of [`outlines_tab`].
+pub const OUTLINES_SEED: usize = 27;
+/// Appended single-width extras in [`outlines_tab`].
+pub const OUTLINES_EXTRA: usize = 22;
+/// Seed-list length of [`blocks_tab`].
+pub const BLOCKS_SEED: usize = 21;
+/// Appended single-width extras in [`blocks_tab`].
+pub const BLOCKS_EXTRA: usize = 20;
+
+/// Shift-key punctuations (US keyboard), shown on the Basic tab.
+pub const BASIC_SHIFT_PUNCT: [char; 21] = [
+    '~', '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', '{',
+    '}', '|', ':', '"', '<', '>', '?',
+];
+
+fn strings(list: &[impl ToString]) -> Vec<String> {
+    list.iter().map(ToString::to_string).collect()
+}
+
+/// Basic tab: letters, numbers, then the shift-key punctuations.
+pub fn basic_tab() -> Vec<String> {
+    ('A'..='Z')
+        .chain('a'..='z')
+        .chain('0'..='9')
+        .chain(BASIC_SHIFT_PUNCT)
+        .map(|c| c.to_string())
+        .collect()
+}
+
+/// Symbols tab: the 11 unshifted ASCII punctuations first, then arrows,
+/// triangles, bullets, diamonds, stars, math, ellipses and other marks.
 pub fn symbols_tab() -> Vec<String> {
-    let mut out: Vec<String> = [
-        '!', '"', '#', '$', '%', '&', '\'', '(', ')', '*', '+', ',', '-', '.',
-        '/', ':', ';', '<', '=', '>', '?', '@', '[', '\\', ']', '^', '_', '`',
-        '{', '|', '}', '~',
-    ]
-    .iter()
-    .map(|c| c.to_string())
-    .collect();
-    out.extend(
-        [
-            // Arrows.
-            "←", "↑", "→", "↓", "↔", "↕",
-            // Triangles (up / right / down / left).
-            "▲", "△", "▴", "▵", "▶", "▷", "▸", "►", "▼", "▽", "▾", "▿", "◀",
-            "◁", "◂", "◄",
-            // Bullets / dots.
-            "·", "•", "◦", "‣", "⁕", "●", "○", "◉", "◎", "◌",
-            // Diamonds / squares.
-            "◆", "◇", "◈", "■", "□", "▪", "▫", "▬", "▭",
-            // Stars / suits / checks.
-            "★", "☆", "♠", "♥", "♦", "♣", "✓", "✗", "✕", "☐", "☑", "☒",
-            // Math.
-            "±", "×", "÷", "≠", "≈", "∞", "√", "∑", "π",
-            // Misc.
-            "⌂", "§", "¶", "©", "®", "°",
-        ]
-        .iter()
-        .map(|s| s.to_string()),
-    );
+    let mut out = strings(&['\'', ',', '-', '.', '/', ';', '=', '[', '\\', ']', '`']);
+    out.extend(strings(&[
+        // Arrows.
+        "←", "↑", "→", "↓", "↔", "↕",
+        // Triangles (up / right / down / left).
+        "▲", "△", "▴", "▵", "▶", "▷", "▸", "►", "▼", "▽", "▾", "▿", "◀",
+        "◁", "◂", "◄",
+        // Bullets / dots.
+        "·", "•", "◦", "‣", "⁕", "●", "○", "◉", "◎", "◌",
+        // Diamonds / squares.
+        "◆", "◇", "◈", "■", "□", "▪", "▫", "▬", "▭",
+        // Stars / suits / checks.
+        "★", "☆", "♠", "♥", "♦", "♣", "✓", "✗", "✕", "☐", "☑", "☒",
+        // Math.
+        "±", "×", "÷", "≠", "≈", "∞", "√", "∑", "π",
+        // Misc.
+        "⌂", "§", "¶", "©", "®", "°",
+        // Ellipses (U+2026 + math ellipse runs for leaders/gaps).
+        "…", "⋯", "⋮", "⋰", "⋱",
+        // Double / diagonal / tailed arrows (flow direction).
+        "⇒", "⇐", "⇑", "⇓", "↗", "↘", "↙", "↖", "↦", "↤", "⤴",
+        "⤵",
+        // Corner triangles.
+        "◢", "◣", "◥", "◤",
+        // Framed / checkered squares.
+        "▣", "▤", "▥", "▦", "▧", "▨", "▩",
+        // Circle segments (single-cell progress/pie).
+        "◐", "◑", "◒", "◓", "◔", "◕",
+        // Diamonds / hexagons.
+        "⬥", "⬧", "⬨", "⬗", "⬘", "⬙", "⬚", "⬢", "⬣",
+        // Quotes / reference marks.
+        "«", "»", "‹", "›", "‰", "†", "‡", "№", "⌘", "⏎", "␣",
+    ]));
     out
 }
 
-/// Outlines tab: the 27 v1 line/box glyphs first (exact `app.rs` order),
-/// then heavy corners, double junctions, and dashed segments.
+/// Outlines tab: line and box glyphs, then heavy corners, double junctions,
+/// dashes, and mixed-weight junctions + half runs.
 pub fn outlines_tab() -> Vec<String> {
-    let mut out: Vec<String> = [
+    let mut out = strings(&[
         "─", "│", "┌", "┐", "└", "┘", "├", "┤", "┬", "┴", "┼", "╭", "╮",
         "╰", "╯", "━", "┃", "═", "║", "╔", "╗", "╱", "╲", "╳", "+", "-",
         "|",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    out.extend(
-        [
-            // Heavy corners.
-            "┏", "┓", "┗", "┛",
-            // Double junctions.
-            "╠", "╣", "╦", "╩", "╬",
-            // Dashes (light double-dash / triple-dash / heavy variants).
-            "┄", "┅", "┆", "┈", "┊",
-        ]
-        .iter()
-        .map(|s| s.to_string()),
-    );
+    ]);
+    out.extend(strings(&[
+        // Heavy corners.
+        "┏", "┓", "┗", "┛",
+        // Double junctions.
+        "╠", "╣", "╦", "╩", "╬",
+        // Dashes (light double-dash / triple-dash / heavy variants).
+        "┄", "┅", "┆", "┈", "┊",
+        // Single/double junctions + half runs (mixed-weight frames).
+        "╞", "╡", "╪", "╫", "╤", "╧", "╟", "╢",
+    ]));
     out
 }
 
-/// Blocks tab: the 21 v1 shades/quadrants/levels first (exact `app.rs`
-/// order), then upper/lower partials and side partials.
+/// Blocks tab: shades/quadrants/levels, partial blocks, and the braille
+/// loader set (blank, ten spinner frames, full).
 pub fn blocks_tab() -> Vec<String> {
-    let mut out: Vec<String> = [
+    let mut out = strings(&[
         "█", "▓", "▒", "░", "▀", "▄", "▌", "▐", "▖", "▗", "▘", "▝", "▚",
         "▞", "▟", "▁", "▂", "▃", "▅", "▆", "▇",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    out.extend(
-        ["▔", "▕", "▏", "▎", "▍", "▊", "▋", "▉"]
-            .iter()
-            .map(|s| s.to_string()),
-    );
+    ]);
+    out.extend(strings(&[
+        "▔", "▕", "▏", "▎", "▍", "▊", "▋", "▉",
+        "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏",
+        "⠀", "⣿",
+    ]));
     out
 }
 
@@ -136,43 +136,36 @@ mod tests {
 
     #[test]
     fn every_entry_is_single_width() {
+        assert_width_one(&basic_tab());
         assert_width_one(&symbols_tab());
         assert_width_one(&outlines_tab());
         assert_width_one(&blocks_tab());
     }
 
     #[test]
-    fn seed_prefixes_match_app_rs_order() {
-        // Symbols: the 32 ASCII punctuations, exact `app.rs` arm order.
+    fn tabs_partition_ascii_punctuation_once() {
+        let basic = basic_tab();
+        let letters: Vec<String> =
+            ('A'..='Z').chain('a'..='z').map(|c| c.to_string()).collect();
+        let numbers: Vec<String> = ('0'..='9').map(|c| c.to_string()).collect();
+        let shift: Vec<String> = BASIC_SHIFT_PUNCT.iter().map(|c| c.to_string()).collect();
+        assert_eq!(&basic[..52], &letters[..]);
+        assert_eq!(&basic[52..62], &numbers[..]);
+        assert_eq!(&basic[62..], &shift[..]);
+
+        // Every ASCII punctuation lives on exactly one of Basic / Symbols.
         let sym = symbols_tab();
-        let ascii: Vec<String> = [
-            '!', '"', '#', '$', '%', '&', '\'', '(', ')', '*', '+', ',', '-',
-            '.', '/', ':', ';', '<', '=', '>', '?', '@', '[', '\\', ']', '^',
-            '_', '`', '{', '|', '}', '~',
-        ]
-        .iter()
-        .map(|c| c.to_string())
-        .collect();
-        assert_eq!(&sym[..SYMBOLS_SEED], &ascii[..]);
+        for c in BASIC_SHIFT_PUNCT {
+            assert!(!sym.contains(&c.to_string()), "{c:?} duplicated in Symbols");
+        }
+        for c in ['\'', ',', '-', '.', '/', ';', '=', '[', '\\', ']', '`'] {
+            assert!(sym.contains(&c.to_string()), "{c:?} missing from Symbols");
+        }
         assert_eq!(sym.len(), SYMBOLS_SEED + SYMBOLS_EXTRA);
 
-        // Outlines: the 27 v1 glyphs first.
-        let out = outlines_tab();
-        let seed = [
-            "─", "│", "┌", "┐", "└", "┘", "├", "┤", "┬", "┴", "┼", "╭", "╮",
-            "╰", "╯", "━", "┃", "═", "║", "╔", "╗", "╱", "╲", "╳", "+", "-",
-            "|",
-        ];
-        assert_eq!(&out[..OUTLINES_SEED], &seed);
-        assert_eq!(out.len(), OUTLINES_SEED + OUTLINES_EXTRA);
-
-        // Blocks: the 21 v1 glyphs first.
-        let blk = blocks_tab();
-        let bseed = [
-            "█", "▓", "▒", "░", "▀", "▄", "▌", "▐", "▖", "▗", "▘", "▝", "▚",
-            "▞", "▟", "▁", "▂", "▃", "▅", "▆", "▇",
-        ];
-        assert_eq!(&blk[..BLOCKS_SEED], &bseed);
-        assert_eq!(blk.len(), BLOCKS_SEED + BLOCKS_EXTRA);
+        let outlines = outlines_tab();
+        assert_eq!(outlines.len(), OUTLINES_SEED + OUTLINES_EXTRA);
+        let blocks = blocks_tab();
+        assert_eq!(blocks.len(), BLOCKS_SEED + BLOCKS_EXTRA);
     }
 }

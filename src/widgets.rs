@@ -78,6 +78,31 @@ pub fn spec(kind: &str) -> Option<&'static WidgetSpec> {
     catalog().iter().find(|s| s.kind == kind)
 }
 
+/// Smallest sensible `(w, h)` for a widget kind (cells).
+///
+/// Prevents a stamp/resize from collapsing a widget to a meaningless 1×1:
+/// `panel` needs 2×2 for its four corners, bracket widgets need room for
+/// their `[`/`]` caps, and single-row controls stay 1 tall. Accepts both the
+/// catalog kinds (`radio`, `checkbox`) and the palette variant names
+/// (`radio-on`, `checkbox-off`, `button-focused`). Unknown kinds → `(1, 1)`.
+pub fn min_size(kind: &str) -> (u32, u32) {
+    match kind {
+        "panel" => (2, 2),
+        "button" | "button-focused" => (4, 1),
+        "input" => (3, 1),
+        "dropdown" => (4, 1),
+        "tabs" => (3, 1),
+        "progress" => (3, 1),
+        "divider" => (2, 1),
+        "scrollbar" => (1, 1),
+        "close" => (3, 1),
+        "radio" | "radio-on" | "radio-off" => (3, 1),
+        "checkbox" | "checkbox-on" | "checkbox-off" => (3, 1),
+        "toggle" => (2, 1),
+        _ => (1, 1),
+    }
+}
+
 /// Minimal reader for the `assets/widgets.toml` subset: `[[widget]]`
 /// tables, `key = "value"`, `key = ["a", "b"]`, and `key = """multi…"""`
 /// values. Anything else (comments, blanks) is skipped. Never panics.
@@ -265,6 +290,8 @@ fn with_label(template: &str, label: &str) -> String {
 /// All measuring uses terminal display width (`unicode-width`), not
 /// `chars().count()`, so CJK (width 2) lines wrap/pad correctly. Truncation
 /// never splits a wide char — a char that would overflow is dropped whole.
+/// A line whose ends are `[` / `]` keeps both caps: the interior gives way,
+/// so a narrow control never loses its closing bracket.
 /// Rule-run extension and space padding are width-1, so `need` extra cells
 /// is exactly `need` chars.
 fn fit_line(line: &str, w: usize) -> String {
@@ -274,23 +301,36 @@ fn fit_line(line: &str, w: usize) -> String {
         width_of(ch.encode_utf8(&mut buf))
     }
     let dw = width_of(line);
+    let chars: Vec<char> = line.chars().collect();
     if dw > w {
+        let capped = w >= 2 && chars.first() == Some(&'[') && chars.last() == Some(&']');
+        let (start, end) = if capped {
+            (1, chars.len() - 1)
+        } else {
+            (0, chars.len())
+        };
         let mut out = String::new();
         let mut acc = 0;
-        for ch in line.chars() {
-            let cw = char_width(ch);
+        if capped {
+            out.push('[');
+            acc = 2;
+        }
+        for ch in &chars[start..end] {
+            let cw = char_width(*ch);
             if acc + cw > w {
                 break;
             }
-            out.push(ch);
+            out.push(*ch);
             acc += cw;
+        }
+        if capped {
+            out.push(']');
         }
         return out;
     }
     if dw == w {
         return line.to_string();
     }
-    let chars: Vec<char> = line.chars().collect();
     // Find the last rule run and extend it.
     let mut run_start: Option<usize> = None;
     let mut run_end = 0;
@@ -363,41 +403,49 @@ fn bake_generic(
     out
 }
 
-/// Build the panel title row (`╭─ {label} ──[X]─╮`) as exactly `w` chars:
-/// leading `tl`, label core, `[X]` closer, `horiz` fill, trailing `tr`.
-/// Long labels trim their fill (never the corners); short labels pad with
-/// double-`horiz` steps. Always returns exactly `w` chars for `w >= 2`.
+/// Build the panel title row (`╭─ Title ──────[X]─╮`) as exactly `w` chars:
+/// leading corner + rule, label, rule fill, `[X]` close box, trailing corner.
+///
+/// Degrades without ever dropping a corner or half a widget: the whole close
+/// box goes first, then the label shrinks; below a label's width the row is
+/// just `corner + rule fill + corner`. Every rule cell uses the style's
+/// horizontal char, matching the catalog templates.
 fn panel_title_row(tl: char, tr: char, horiz: char, w: usize, label: &str) -> Vec<char> {
     debug_assert!(w >= 2);
-    let title_core = format!("{tl}─ {label} ");
-    let close = "[X]";
-    let mut top: Vec<char> = title_core.chars().collect();
-    // Fill with horiz until the close box + corner fit.
-    while top.len() + close.chars().count() + 2 < w {
-        top.push(horiz);
-        top.push(horiz);
+    if w < 6 {
+        let mut row = vec![tl];
+        row.extend(std::iter::repeat_n(horiz, w - 2));
+        row.push(tr);
+        return row;
     }
-    // Trim the fill if the label overflows.
-    while top.len() + close.chars().count() + 1 > w && top.len() > 2 {
-        top.pop();
+    let label_len = label.chars().count();
+    // Full decoration: `tl horiz ' ' label ' ' fill [X][horiz] tr` = 8 + label.
+    let with_close = w >= 8 + label_len;
+    let mut row: Vec<char> = Vec::with_capacity(w);
+    row.push(tl);
+    row.push(horiz);
+    row.push(' ');
+    // 5 + label is the no-close floor, so the label keeps at least one cell.
+    let budget = if with_close {
+        w - 8
+    } else {
+        (w - 5).min(label_len)
+    };
+    row.extend(label.chars().take(budget));
+    row.push(' ');
+    if with_close {
+        let fill = w - row.len() - 4; // `[X]` + corner, rule fill on top
+        let post = usize::from(fill > 0);
+        row.extend(std::iter::repeat_n(horiz, fill - post));
+        row.extend(['[', 'X', ']']);
+        row.extend(std::iter::repeat_n(horiz, post));
+    } else {
+        let fill = w - row.len() - 1;
+        row.extend(std::iter::repeat_n(horiz, fill));
     }
-    top.extend(close.chars());
-    while top.len() < w.saturating_sub(1) {
-        top.push(horiz);
-    }
-    top.push(tr);
-    // Enforce exact width while keeping BOTH corners: drop middle chars
-    // (close-box tail, fill, label tail — in that order), never the ends.
-    while top.len() > w {
-        let idx = top.len() - 2;
-        if idx == 0 {
-            break;
-        }
-        top.remove(idx);
-    }
-    top.truncate(w);
-    debug_assert_eq!(top.len(), w);
-    top
+    row.push(tr);
+    debug_assert_eq!(row.len(), w);
+    row
 }
 
 /// Panel: rebuilt border box (`╭─ {label} ──[X]─╮` / style set) with
@@ -464,11 +512,17 @@ fn bake_scrollbar(
         } else {
             ('◄', '█', '░', '►')
         };
-        let mut row = vec![l, thumb];
-        while row.len() + 1 < w {
-            row.push(track);
-        }
-        if w > 1 {
+        // Reserve both end caps whenever they fit (`w >= 2`) so tiny widths
+        // don't drop the right arrowhead; the thumb takes the first interior
+        // cell and the track fills the rest. Normal widths are unchanged.
+        let mut row: Vec<char> = Vec::with_capacity(w);
+        if w == 1 {
+            row.push(l);
+        } else if w > 1 {
+            row.push(l);
+            for i in 0..w - 2 {
+                row.push(if i == 0 { thumb } else { track });
+            }
             row.push(r);
         }
         row.truncate(w);
@@ -728,6 +782,127 @@ mod tests {
         let cells = bake("scrollbar", 4, 6, "", "vertical", fg, None).unwrap();
         assert_eq!(cells.len(), 6);
         assert!(cells.iter().all(|((x, _), _)| *x == 2));
+    }
+
+    #[test]
+    fn bake_scrollbar_horizontal_tiny() {
+        let fg = PaintColor::Ansi(7);
+        let row = |w: u32, style: &str| -> String {
+            let cells = bake("scrollbar", w, 1, "", style, fg.clone(), None).unwrap();
+            let mut s = vec![' '; w as usize];
+            for ((x, _), c) in &cells {
+                s[*x as usize] = c.ch.chars().next().unwrap();
+            }
+            s.into_iter().collect()
+        };
+        // w=1: single left cap.
+        assert_eq!(row(1, "horizontal"), "◄");
+        // w=2: both caps survive (regression: right cap was dropped).
+        assert_eq!(row(2, "horizontal"), "◄►");
+        // w=3: both caps plus the thumb.
+        assert_eq!(row(3, "horizontal"), "◄█►");
+        // Normal width unchanged: caps + thumb + track.
+        assert_eq!(row(5, "horizontal"), "◄█░░►");
+        // ASCII variant.
+        assert_eq!(row(2, "ascii_horizontal"), "<>");
+        assert_eq!(row(4, "ascii_horizontal"), "<#->");
+    }
+
+    #[test]
+    fn bake_scrollbar_vertical_tiny() {
+        let fg = PaintColor::Ansi(7);
+        let col = |h: u32, style: &str| -> String {
+            let cells = bake("scrollbar", 1, h, "", style, fg.clone(), None).unwrap();
+            let mut s = vec![' '; h as usize];
+            for ((_, y), c) in &cells {
+                s[*y as usize] = c.ch.chars().next().unwrap();
+            }
+            s.into_iter().collect()
+        };
+        // h=1: top cap only (no room for the bottom cap).
+        assert_eq!(col(1, "vertical"), "▲");
+        // h=2: both caps.
+        assert_eq!(col(2, "vertical"), "▲▼");
+        // h=3: top cap + thumb + bottom cap.
+        assert_eq!(col(3, "vertical"), "▲█▼");
+        // ASCII variant keeps its own caps.
+        assert_eq!(col(3, "ascii_vertical"), "^#v");
+    }
+
+    #[test]
+    fn min_size_covers_every_kind() {
+        let expected: &[(&str, u32, u32)] = &[
+            ("panel", 2, 2),
+            ("button", 4, 1),
+            ("input", 3, 1),
+            ("dropdown", 4, 1),
+            ("tabs", 3, 1),
+            ("progress", 3, 1),
+            ("divider", 2, 1),
+            ("scrollbar", 1, 1),
+            ("close", 3, 1),
+            ("radio", 3, 1),
+            ("checkbox", 3, 1),
+            ("toggle", 2, 1),
+        ];
+        let fg = PaintColor::Ansi(7);
+        for (kind, w, h) in expected {
+            assert_eq!(min_size(kind), (*w, *h), "min for {kind}");
+            let cells = bake(kind, *w, *h, "", "light", fg.clone(), None).unwrap();
+            assert!(!cells.is_empty(), "{kind} empty at min");
+            for ((x, y), _) in &cells {
+                assert!(
+                    (0..(*w as i32)).contains(x) && (0..(*h as i32)).contains(y),
+                    "{kind} cell ({x},{y}) outside {w}x{h}"
+                );
+            }
+        }
+        // Unknown kinds fall back to 1×1.
+        assert_eq!(min_size("nope"), (1, 1));
+        assert_eq!(min_size(""), (1, 1));
+        // Palette variant names share their base kind's minimum.
+        assert_eq!(min_size("button-focused"), min_size("button"));
+        assert_eq!(min_size("radio-on"), min_size("radio"));
+        assert_eq!(min_size("radio-off"), min_size("radio"));
+        assert_eq!(min_size("checkbox-on"), min_size("checkbox"));
+        assert_eq!(min_size("checkbox-off"), min_size("checkbox"));
+    }
+
+    #[test]
+    fn min_size_bakes_keep_structure() {
+        let fg = PaintColor::Ansi(7);
+        let glyphs = |kind: &str| -> Vec<char> {
+            let (w, h) = min_size(kind);
+            bake(kind, w, h, "", "light", fg.clone(), None)
+                .unwrap()
+                .into_iter()
+                .map(|(_, c)| c.ch.chars().next().unwrap())
+                .collect()
+        };
+        // Panel 2×2 keeps all four corners.
+        let panel: Vec<char> = bake("panel", 2, 2, "", "rounded", fg.clone(), None)
+            .unwrap()
+            .into_iter()
+            .map(|(_, c)| c.ch.chars().next().unwrap())
+            .collect();
+        for corner in ['╭', '╮', '╰', '╯'] {
+            assert!(panel.contains(&corner), "panel lacks {corner}: {panel:?}");
+        }
+        // Bracket widgets keep both caps at their minimum.
+        for kind in ["button", "input", "dropdown", "tabs", "progress"] {
+            let g = glyphs(kind);
+            assert!(g.contains(&'['), "{kind} lost [");
+            assert!(g.contains(&']'), "{kind} lost ]");
+        }
+        assert!(glyphs("close").contains(&'[') && glyphs("close").contains(&']'));
+        assert!(glyphs("progress").contains(&'█'));
+        // Radio/checkbox keep their structural parens/brackets.
+        let radio = glyphs("radio");
+        assert!(radio.contains(&'(') && radio.contains(&')'));
+        let check = glyphs("checkbox");
+        assert!(check.contains(&'[') && check.contains(&']'));
+        // Divider is a solid rule at its minimum.
+        assert!(glyphs("divider").iter().all(|c| *c == '─'));
     }
 
     #[test]

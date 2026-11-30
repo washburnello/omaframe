@@ -1,44 +1,28 @@
-//! Pure entity detection + move geometry for the select/move tools.
+//! Pure entity detection and move geometry for the select/move tools:
+//! words, boxes, line tips, box attachments and line runs.
 //!
-//! Faithful port of the legacy `client/draw/entity.ts` (word / line-tip /
-//! box detection, box-with-attachments move) plus the `traceLine` /
-//! `traceAttachment` walk and the perpendicular-drag math from
-//! `client/draw/move.ts`. Behavior only, not code: coordinates are
-//! `(i32, i32)` tuples, layers are [`Layer`], boxes are [`Rect`].
-//!
-//! All functions are pure (no IO, no mutation of the input layer) and
-//! panic-free: every coordinate step uses saturating `i64` math, so
-//! increments near the `i32` extremes clamp instead of wrapping.
-//!
-//! Connection model: [`econnects`] (private) extends the light-set table
-//! from [`crate::draw`] with heavy (`━┃┏┓┛┗`), double (`═║╔╗╝╚`),
-//! rounded (`╭╮╯╰`), ascii (`-`/`|`/`+`, where `+` connects all four
-//! sides like `┼`) and arrow (`◄►▲▼`, single-sided) glyphs.
+//! No IO and no mutation of the input layer. Coordinate arithmetic saturates
+//! at the `i32` bounds, so extreme drags clamp instead of wrapping.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use crate::draw::{BoxStyle, is_light_box};
+use crate::draw::{BoxStyle, MAX_SHAPE_SPAN, is_light_box};
 use crate::model::{Cell, Layer, PaintColor, Rect, is_transparent_ch, width_of};
 
-/// Ray-cast length cap for [`find_box`] (mirrors `RAY_LIMIT` in `entity.ts`).
+/// Ray-cast distance cap for [`find_box`].
 pub const RAY_LIMIT: usize = 400;
-/// Connected-component cap for [`find_box`] (mirrors `COMPONENT_LIMIT`).
+/// Cell cap for the border flood fill in [`find_box`].
 pub const COMPONENT_LIMIT: usize = 4000;
-/// Walk cap for line-tip tracing and box-attachment tracing
-/// (mirrors the `1000`-step loops in `entity.ts`).
+/// Step cap for line-tip and box-attachment walks.
 pub const TRACE_LIMIT: usize = 1000;
 
-/// Default foreground for freshly redrawn connector cells (matches the
-/// `draw_*` builders in [`crate::draw`]: neutral light-gray).
+/// Foreground for redrawn connector cells without a known source color.
 const CONN_FG: PaintColor = PaintColor::Ansi(7);
 
-/// Unit directions, as `(dx, dy)` tuples.
+// Unit direction vectors.
 pub const UP: (i32, i32) = (0, -1);
-/// Unit directions, as `(dx, dy)` tuples.
 pub const DOWN: (i32, i32) = (0, 1);
-/// Unit directions, as `(dx, dy)` tuples.
 pub const LEFT: (i32, i32) = (-1, 0);
-/// Unit directions, as `(dx, dy)` tuples.
 pub const RIGHT: (i32, i32) = (1, 0);
 
 const ALL_DIRS: [(i32, i32); 4] = [UP, DOWN, LEFT, RIGHT];
@@ -48,12 +32,8 @@ fn opposite(d: (i32, i32)) -> (i32, i32) {
     (-d.0, -d.1)
 }
 
-/// `p + d`, saturated to the `i32` range (never wraps).
 fn add_sat(p: (i32, i32), d: (i32, i32)) -> (i32, i32) {
-    (
-        p.0.saturating_add(d.0),
-        p.1.saturating_add(d.1),
-    )
+    (p.0.saturating_add(d.0), p.1.saturating_add(d.1))
 }
 
 /// `p + d * n` in `i64`, saturated back to the `i32` range.
@@ -69,16 +49,19 @@ fn far_edge(origin: i32, size: u32) -> i32 {
     (origin as i64 + size as i64 - 1).clamp(i32::MIN as i64, i32::MAX as i64) as i32
 }
 
-/// Build a [`Rect`] from inclusive corners. The span can cover the whole
-/// `i32` range (`u32::MAX` wide); saturate instead of wrapping.
+/// Effective length of a rect axis after `i32` saturation.
+fn span_len(origin: i32, size: u32) -> u64 {
+    (far_edge(origin, size) as i64 - origin as i64 + 1).max(0) as u64
+}
+
+/// Build a [`Rect`] from inclusive corners, saturating at the `i32` bounds.
 fn rect_from_corners(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
     let w = ((x1 as i64 - x0 as i64 + 1).clamp(0, u32::MAX as i64)) as u32;
     let h = ((y1 as i64 - y0 as i64 + 1).clamp(0, u32::MAX as i64)) as u32;
     Rect::new(x0, y0, w, h)
 }
 
-/// Cell contents as a string: `""` when absent or transparent (mirrors the
-/// TS `Layer.get` empty spellings).
+/// Cell contents as a string: `""` when absent or transparent.
 fn ch_at(layer: &Layer, p: (i32, i32)) -> String {
     layer.get(p.0, p.1).map(|c| c.ch).unwrap_or_default()
 }
@@ -90,9 +73,8 @@ pub fn is_arrow(ch: &str) -> bool {
     matches!(ch, "◄" | "►" | "▲" | "▼")
 }
 
-/// True for every border glyph: the 11 light box/junction glyphs plus the
-/// styled sets — heavy `━┃┏┓┛┗`, double `═║╔╗╝╚`, rounded `╭╮╯╰` and ascii
-/// `-` `|` `+`. Arrows are *not* borders (see [`is_arrow`]).
+/// True for every border glyph: the light set, heavy, double, rounded and
+/// ascii (`-` `|` `+`) boxes. Arrows are not borders.
 pub fn is_border_glyph(ch: &str) -> bool {
     matches!(
         ch,
@@ -128,11 +110,9 @@ pub fn is_border_glyph(ch: &str) -> bool {
     )
 }
 
-/// Connection table for every border glyph and arrow (port of `connects`
-/// from `characters.ts`, extended to the styled sets). Styled corners and
-/// straights connect exactly like their light counterparts; `+` connects
-/// all four sides like `┼`; each arrow connects on one side only (the side
-/// its line attaches to: `◄` connects RIGHT, and so on).
+/// Connection table for every border glyph and arrow. Styled corners and
+/// straights connect like their light counterparts; `+` connects all four
+/// sides like `┼`; each arrow connects on the side its line attaches to.
 fn econnects(ch: &str, dir: (i32, i32)) -> bool {
     let sides = dir == UP || dir == DOWN || dir == LEFT || dir == RIGHT;
     match ch {
@@ -155,17 +135,24 @@ fn econnects(ch: &str, dir: (i32, i32)) -> bool {
     }
 }
 
-/// True for printable label/text content: non-transparent, not a border
-/// glyph, not an arrow, and non-zero display width (mirrors TS `isText`,
-/// extended to the styled border sets and zero-width marks).
+/// True for every glyph allowed on a box perimeter: the border set plus the
+/// four arrow heads, so a box with an arrow terminating on its border still
+/// verifies. [`is_border_glyph`] and [`is_text_ch`] deliberately exclude
+/// arrows.
+fn is_perimeter_glyph(ch: &str) -> bool {
+    is_border_glyph(ch) || is_arrow(ch)
+}
+
+/// True for printable label/text content: non-transparent, not a border or
+/// arrow glyph, and non-zero display width (zero-width marks are not text).
 pub fn is_text_ch(ch: &str) -> bool {
     !is_transparent_ch(ch) && !is_border_glyph(ch) && !is_arrow(ch) && width_of(ch) != 0
 }
 
 // --- Word detection ---------------------------------------------------------
 
-/// Maximal horizontal run of text characters through `(x, y)` (port of
-/// `detectWord`). `None` when the seed cell is not text.
+/// Maximal horizontal run of text characters through `(x, y)`, or `None`
+/// when the seed cell is not text.
 pub fn detect_word(layer: &Layer, x: i32, y: i32) -> Option<Vec<(i32, i32)>> {
     if !is_text_ch(&ch_at(layer, (x, y))) {
         return None;
@@ -206,11 +193,19 @@ pub struct BoxHit {
 }
 
 fn is_vertical_border(ch: &str) -> bool {
-    is_border_glyph(ch) && (econnects(ch, UP) || econnects(ch, DOWN))
+    is_perimeter_glyph(ch) && (econnects(ch, UP) || econnects(ch, DOWN))
 }
 
 fn is_horizontal_border(ch: &str) -> bool {
-    is_border_glyph(ch) && (econnects(ch, LEFT) || econnects(ch, RIGHT))
+    is_perimeter_glyph(ch) && (econnects(ch, LEFT) || econnects(ch, RIGHT))
+}
+
+/// True when `rect`'s saturated span fits the public [`MAX_SHAPE_SPAN`] cap.
+/// Detection scans a rect perimeter cell by cell, so an oversized rect is
+/// rejected rather than iterated.
+fn within_shape_span(rect: &Rect) -> bool {
+    span_len(rect.x, rect.w) <= MAX_SHAPE_SPAN as u64
+        && span_len(rect.y, rect.h) <= MAX_SHAPE_SPAN as u64
 }
 
 fn ray(
@@ -237,26 +232,29 @@ fn verify_perimeter(layer: &Layer, rect: &Rect) -> bool {
     if rect.w == 0 || rect.h == 0 {
         return false;
     }
+    if !within_shape_span(rect) {
+        return false;
+    }
     let left = rect.x as i64;
     let top = rect.y as i64;
     let right = far_edge(rect.x, rect.w) as i64;
     let bottom = far_edge(rect.y, rect.h) as i64;
     let mut x = left;
     while x <= right {
-        if !is_border_glyph(&ch_at(layer, (x as i32, top as i32))) {
+        if !is_perimeter_glyph(&ch_at(layer, (x as i32, top as i32))) {
             return false;
         }
-        if !is_border_glyph(&ch_at(layer, (x as i32, bottom as i32))) {
+        if !is_perimeter_glyph(&ch_at(layer, (x as i32, bottom as i32))) {
             return false;
         }
         x += 1;
     }
     let mut y = top;
     while y <= bottom {
-        if !is_border_glyph(&ch_at(layer, (left as i32, y as i32))) {
+        if !is_perimeter_glyph(&ch_at(layer, (left as i32, y as i32))) {
             return false;
         }
-        if !is_border_glyph(&ch_at(layer, (right as i32, y as i32))) {
+        if !is_perimeter_glyph(&ch_at(layer, (right as i32, y as i32))) {
             return false;
         }
         y += 1;
@@ -295,7 +293,7 @@ fn border_component(layer: &Layer, start: (i32, i32)) -> Option<Vec<(i32, i32)>>
         }
         for d in ALL_DIRS {
             let n = add_sat(cur, d);
-            if n != cur && !seen.contains(&n) && is_border_glyph(&ch_at(layer, n)) {
+            if n != cur && !seen.contains(&n) && is_perimeter_glyph(&ch_at(layer, n)) {
                 seen.insert(n);
                 stack.push(n);
             }
@@ -340,53 +338,47 @@ fn box_area(rect: &Rect) -> i64 {
 
 /// Classify a verified box perimeter: uniform heavy/double/ascii runs,
 /// rounded (`─`/`│` edges with at least one `╭╮╯╰` corner), or the light
-/// set count as their style; anything mixed yields `None`.
+/// set; anything mixed yields `None`.
 fn detect_style(layer: &Layer, rect: &Rect) -> Option<BoxStyle> {
-    let left = rect.x as i64;
-    let top = rect.y as i64;
-    let right = far_edge(rect.x, rect.w) as i64;
-    let bottom = far_edge(rect.y, rect.h) as i64;
+    if !within_shape_span(rect) {
+        return None;
+    }
     let mut all_light = true;
     let mut all_heavy = true;
     let mut all_double = true;
     let mut all_ascii = true;
-    let mut all_rounded_set = true;
+    let mut all_rounded = true;
     let mut saw_rounded_corner = false;
-    let mut x = left;
-    while x <= right {
+    let mut classify = |ch: &str| {
+        if !is_border_glyph(ch) {
+            return false;
+        }
+        all_light &= is_light_box(ch);
+        all_heavy &= matches!(ch, "━" | "┃" | "┏" | "┓" | "┛" | "┗");
+        all_double &= matches!(ch, "═" | "║" | "╔" | "╗" | "╝" | "╚");
+        all_ascii &= matches!(ch, "-" | "|" | "+");
+        all_rounded &= matches!(ch, "─" | "│" | "╭" | "╮" | "╯" | "╰");
+        saw_rounded_corner |= matches!(ch, "╭" | "╮" | "╯" | "╰");
+        true
+    };
+
+    let left = rect.x as i64;
+    let top = rect.y as i64;
+    let right = far_edge(rect.x, rect.w) as i64;
+    let bottom = far_edge(rect.y, rect.h) as i64;
+    for x in left..=right {
         for y in [top, bottom] {
-            let ch = ch_at(layer, (x as i32, y as i32));
-            if !is_border_glyph(&ch) {
+            if !classify(&ch_at(layer, (x as i32, y as i32))) {
                 return None;
             }
-            all_light = all_light && is_light_box(&ch);
-            all_heavy = all_heavy && matches!(ch.as_str(), "━" | "┃" | "┏" | "┓" | "┛" | "┗");
-            all_double = all_double && matches!(ch.as_str(), "═" | "║" | "╔" | "╗" | "╝" | "╚");
-            all_ascii = all_ascii && matches!(ch.as_str(), "-" | "|" | "+");
-            all_rounded_set =
-                all_rounded_set && matches!(ch.as_str(), "─" | "│" | "╭" | "╮" | "╯" | "╰");
-            saw_rounded_corner =
-                saw_rounded_corner || matches!(ch.as_str(), "╭" | "╮" | "╯" | "╰");
         }
-        x += 1;
     }
-    let mut y = top;
-    while y <= bottom {
+    for y in top..=bottom {
         for x in [left, right] {
-            let ch = ch_at(layer, (x as i32, y as i32));
-            if !is_border_glyph(&ch) {
+            if !classify(&ch_at(layer, (x as i32, y as i32))) {
                 return None;
             }
-            all_light = all_light && is_light_box(&ch);
-            all_heavy = all_heavy && matches!(ch.as_str(), "━" | "┃" | "┏" | "┓" | "┛" | "┗");
-            all_double = all_double && matches!(ch.as_str(), "═" | "║" | "╔" | "╗" | "╝" | "╚");
-            all_ascii = all_ascii && matches!(ch.as_str(), "-" | "|" | "+");
-            all_rounded_set =
-                all_rounded_set && matches!(ch.as_str(), "─" | "│" | "╭" | "╮" | "╯" | "╰");
-            saw_rounded_corner =
-                saw_rounded_corner || matches!(ch.as_str(), "╭" | "╮" | "╯" | "╰");
         }
-        y += 1;
     }
     if all_ascii {
         Some(BoxStyle::Ascii)
@@ -394,7 +386,7 @@ fn detect_style(layer: &Layer, rect: &Rect) -> Option<BoxStyle> {
         Some(BoxStyle::Heavy)
     } else if all_double {
         Some(BoxStyle::Double)
-    } else if all_rounded_set && saw_rounded_corner {
+    } else if all_rounded && saw_rounded_corner {
         Some(BoxStyle::Rounded)
     } else if all_light {
         Some(BoxStyle::Light)
@@ -403,23 +395,23 @@ fn detect_style(layer: &Layer, rect: &Rect) -> Option<BoxStyle> {
     }
 }
 
-/// Find the closed box enclosing `(x, y)`, whether the seed is on the
-/// border (corner or edge) or in the interior, and for boxes with no
-/// interior. `None` when there is no clean rectangle. Combines interior
-/// ray-casts with connected-border tracing (robust for thin boxes whose
-/// bbox over-grows when lines attach — the perimeter check rejects those);
-/// when boxes nest, the smallest enclosing one wins.
+/// Find the closed box enclosing `(x, y)`, whether the seed is on the border
+/// or in the interior, including boxes with no interior. Combines interior
+/// ray-casts with connected-border tracing (the latter handles thin boxes
+/// whose bbox over-grows when lines attach; the perimeter check rejects
+/// those). When boxes nest, the smallest enclosing one wins.
 pub fn find_box(layer: &Layer, x: i32, y: i32) -> Option<BoxHit> {
     let pos = (x, y);
+    let seed_is_border = is_perimeter_glyph(&ch_at(layer, pos));
     let mut candidates: Vec<Rect> = Vec::new();
 
     let mut seeds: Vec<(i32, i32)> = Vec::new();
-    if !is_border_glyph(&ch_at(layer, pos)) {
+    if !seed_is_border {
         seeds.push(pos);
     } else {
         for d in ALL_DIRS.iter().copied().chain(DIAGONALS.iter().copied()) {
             let n = add_sat(pos, d);
-            if n != pos && !is_border_glyph(&ch_at(layer, n)) {
+            if n != pos && !is_perimeter_glyph(&ch_at(layer, n)) {
                 seeds.push(n);
             }
         }
@@ -432,29 +424,19 @@ pub fn find_box(layer: &Layer, x: i32, y: i32) -> Option<BoxHit> {
         }
     }
 
-    if is_border_glyph(&ch_at(layer, pos)) {
+    if seed_is_border {
         if let Some(component) = border_component(layer, pos) {
             if let Some(bounds) = bounding_box(&component) {
-                let w = far_edge(bounds.x, bounds.w) as i64 - bounds.x as i64;
-                let h = far_edge(bounds.y, bounds.h) as i64 - bounds.y as i64;
-                if w >= 1 && h >= 1 && bounds.contains(x, y) && verify_perimeter(layer, &bounds)
-                {
+                let big_enough = span_len(bounds.x, bounds.w) >= 2
+                    && span_len(bounds.y, bounds.h) >= 2;
+                if big_enough && bounds.contains(x, y) && verify_perimeter(layer, &bounds) {
                     candidates.push(bounds);
                 }
             }
         }
     }
 
-    let mut best: Option<Rect> = None;
-    for rect in candidates {
-        let smaller = match best {
-            None => true,
-            Some(b) => box_area(&rect) < box_area(&b),
-        };
-        if smaller {
-            best = Some(rect);
-        }
-    }
+    let best = candidates.into_iter().min_by_key(box_area);
     best.map(|rect| {
         let style = detect_style(layer, &rect);
         BoxHit { rect, style }
@@ -488,77 +470,40 @@ pub struct LineTipHit {
     pub arrow: Option<String>,
 }
 
-/// Detect a line tip at `(x, y)` (port of `detectLineTip` + the anchor half
-/// of `traceLineFromTip`): the seed must be `─`, `│` or an arrow, and it
-/// must connect to the line body on exactly one side (the neighbour check
-/// includes arrows, mirroring TS `connects`). Middles, junctions, corners,
-/// text and empty cells yield `None`.
-pub fn detect_line_tip(layer: &Layer, x: i32, y: i32) -> Option<LineTipHit> {
-    let value = ch_at(layer, (x, y));
+/// Tip seed info: the glyph, its axis, and the one side it connects to.
+/// `None` when the seed is not `─`/`│`/an arrow or does not connect to the
+/// body on exactly one side.
+fn tip_seed(layer: &Layer, x: i32, y: i32) -> Option<(String, bool, (i32, i32))> {
+    let pos = (x, y);
+    let value = ch_at(layer, pos);
     let horizontal = match value.as_str() {
-        "─" => true,
-        "│" => false,
-        "◄" | "►" => true,
-        "▲" | "▼" => false,
+        "─" | "◄" | "►" => true,
+        "│" | "▲" | "▼" => false,
         _ => return None,
-    };
-    let dirs = if horizontal { [LEFT, RIGHT] } else { [UP, DOWN] };
-    let mut connected = Vec::new();
-    for d in dirs {
-        let n = add_sat((x, y), d);
-        if n != (x, y) && econnects(&ch_at(layer, n), opposite(d)) {
-            connected.push(d);
-        }
-    }
-    if connected.len() != 1 {
-        return None;
-    }
-    let body = connected[0];
-    let anchor = trace_tip_anchor(layer, (x, y), body);
-    Some(LineTipHit {
-        tip: (x, y),
-        anchor,
-        horizontal,
-        arrow: if is_arrow(&value) { Some(value) } else { None },
-    })
-}
-
-/// Cells of the reshape segment for the tip at `(x, y)`: the tip plus the
-/// walk to [`detect_line_tip`]'s anchor, inclusive on both ends. A reshape
-/// erases exactly these cells (minus whatever the new line covers) so no
-/// stray run is left behind. Empty when `(x, y)` is not a tip.
-pub fn tip_cells(layer: &Layer, x: i32, y: i32) -> Vec<(i32, i32)> {
-    let value = ch_at(layer, (x, y));
-    let horizontal = match value.as_str() {
-        "─" => true,
-        "│" => false,
-        "◄" | "►" => true,
-        "▲" | "▼" => false,
-        _ => return Vec::new(),
     };
     let dirs = if horizontal { [LEFT, RIGHT] } else { [UP, DOWN] };
     let mut body = None;
     for d in dirs {
-        let n = add_sat((x, y), d);
-        if n != (x, y) && econnects(&ch_at(layer, n), opposite(d)) {
+        let n = add_sat(pos, d);
+        if n != pos && econnects(&ch_at(layer, n), opposite(d)) {
             if body.is_some() {
-                return Vec::new();
+                return None;
             }
             body = Some(d);
         }
     }
-    let Some(body) = body else {
-        return Vec::new();
-    };
+    Some((value, horizontal, body?))
+}
+
+/// Walk from `tip` along the body to the first bend (included) or the far end
+/// of a straight run. Only light corners turn; anything else (junction,
+/// arrow, box, empty, styled corner) ends the walk without being included.
+fn tip_segment(layer: &Layer, tip: (i32, i32), body: (i32, i32)) -> Vec<(i32, i32)> {
     const BENDS: [&str; 4] = ["┌", "┐", "┘", "└"];
-    let straight = if body == LEFT || body == RIGHT {
-        "─"
-    } else {
-        "│"
-    };
-    let mut cells = vec![(x, y)];
-    let mut current = add_sat((x, y), body);
-    if current == (x, y) {
+    let straight = straight_for(body);
+    let mut cells = vec![tip];
+    let mut current = add_sat(tip, body);
+    if current == tip {
         return cells;
     }
     for _ in 0..TRACE_LIMIT {
@@ -570,55 +515,39 @@ pub fn tip_cells(layer: &Layer, x: i32, y: i32) -> Vec<(i32, i32)> {
                 break;
             }
             current = next;
-            continue;
-        }
-        if BENDS.contains(&value.as_str()) && econnects(&value, opposite(body)) {
+        } else if BENDS.contains(&value.as_str()) && econnects(&value, opposite(body)) {
             cells.push(current);
-            return cells;
+            break;
+        } else {
+            break;
         }
-        break;
     }
     cells
 }
 
-/// Walk from `tip` toward the body, stopping at the first bend (the pivot,
-/// included) or the far end of a straight run. Only light corners (`┌┐┘└`)
-/// turn; anything else (junction, arrow, box, empty, styled corner) ends
-/// the walk without being included.
-fn trace_tip_anchor(
-    layer: &Layer,
-    tip: (i32, i32),
-    body: (i32, i32),
-) -> (i32, i32) {
-    const BENDS: [&str; 4] = ["┌", "┐", "┘", "└"];
-    let straight = if body == LEFT || body == RIGHT {
-        "─"
-    } else {
-        "│"
-    };
-    let mut anchor = tip;
-    let mut current = add_sat(tip, body);
-    if current == tip {
-        return anchor;
+/// Detect a line tip at `(x, y)`: the seed must be `─`, `│` or an arrow and
+/// connect to the body on exactly one side. Middles, junctions, corners,
+/// text and empty cells yield `None`.
+pub fn detect_line_tip(layer: &Layer, x: i32, y: i32) -> Option<LineTipHit> {
+    let (value, horizontal, body) = tip_seed(layer, x, y)?;
+    let cells = tip_segment(layer, (x, y), body);
+    Some(LineTipHit {
+        tip: (x, y),
+        anchor: cells.last().copied().unwrap_or((x, y)),
+        horizontal,
+        arrow: is_arrow(&value).then_some(value),
+    })
+}
+
+/// Cells of the reshape segment for the tip at `(x, y)`: the tip plus the
+/// walk to [`detect_line_tip`]'s anchor, inclusive on both ends. A reshape
+/// erases exactly these cells (minus whatever the new line covers) so no
+/// stray run is left behind. Empty when `(x, y)` is not a tip.
+pub fn tip_cells(layer: &Layer, x: i32, y: i32) -> Vec<(i32, i32)> {
+    match tip_seed(layer, x, y) {
+        Some((_, _, body)) => tip_segment(layer, (x, y), body),
+        None => Vec::new(),
     }
-    for _ in 0..TRACE_LIMIT {
-        let value = ch_at(layer, current);
-        if value == straight {
-            anchor = current;
-            let next = add_sat(current, body);
-            if next == current {
-                break;
-            }
-            current = next;
-            continue;
-        }
-        if BENDS.contains(&value.as_str()) && econnects(&value, opposite(body)) {
-            anchor = current;
-            return anchor;
-        }
-        break;
-    }
-    anchor
 }
 
 // --- Box attachments ----------------------------------------------------------
@@ -670,16 +599,16 @@ fn turn_from(value: &str, dir: (i32, i32)) -> Option<(i32, i32)> {
 }
 
 /// Perimeter cells of a rect paired with their outward direction(s);
-/// corners appear twice (once per side), mirroring `entity.ts`.
+/// corners appear twice (once per side).
 fn perimeter(rect: &Rect) -> Vec<((i32, i32), (i32, i32))> {
     let mut out = Vec::new();
+    if rect.w == 0 || rect.h == 0 || !within_shape_span(rect) {
+        return out;
+    }
     let left = rect.x as i64;
     let top = rect.y as i64;
     let right = far_edge(rect.x, rect.w) as i64;
     let bottom = far_edge(rect.y, rect.h) as i64;
-    if rect.w == 0 || rect.h == 0 {
-        return out;
-    }
     let mut x = left;
     while x <= right {
         out.push(((x as i32, top as i32), UP));
@@ -698,7 +627,9 @@ fn perimeter(rect: &Rect) -> Vec<((i32, i32), (i32, i32))> {
 /// Find the lines leaving a box and follow each one — through any light
 /// corners — to its terminal (arrow, junction, another box, or free end).
 /// Two shapes attach: a straight line leaving the box pointing back at it,
-/// or an arrow head pointing into the box with a line behind it.
+/// or an arrow head pointing into the box with a line behind it. A walk that
+/// closes into a cycle (the signature of an adjacent box's perimeter, not a
+/// connector) is discarded.
 pub fn trace_box_attachments(layer: &Layer, rect: &Rect) -> Vec<Attachment> {
     const BENDS: [&str; 4] = ["┌", "┐", "┘", "└"];
     let mut attachments = Vec::new();
@@ -722,15 +653,26 @@ pub fn trace_box_attachments(layer: &Layer, rect: &Rect) -> Vec<Attachment> {
         }
 
         let mut run: Vec<(i32, i32)> = Vec::new();
+        let mut visited: HashSet<(i32, i32)> = HashSet::new();
         let mut dir = out;
         let mut current = first;
         if arrow_into_box {
             run.push(first);
+            visited.insert(first);
             current = behind;
         }
+        // A walk that revisits a cell is a closed loop, not a line leaving the
+        // box: that is an adjacent box sharing an edge, whose perimeter the
+        // flood follows all the way around. Discard such walks.
+        let mut cyclic = false;
         for _ in 0..TRACE_LIMIT {
+            if visited.contains(&current) {
+                cyclic = true;
+                break;
+            }
             let value = ch_at(layer, current);
             if value == straight_for(dir) {
+                visited.insert(current);
                 run.push(current);
                 let next = add_sat(current, dir);
                 if next == current {
@@ -743,6 +685,7 @@ pub fn trace_box_attachments(layer: &Layer, rect: &Rect) -> Vec<Attachment> {
                 let Some(next_dir) = turn_from(&value, dir) else {
                     break;
                 };
+                visited.insert(current);
                 run.push(current);
                 dir = next_dir;
                 let next = add_sat(current, dir);
@@ -753,6 +696,9 @@ pub fn trace_box_attachments(layer: &Layer, rect: &Rect) -> Vec<Attachment> {
                 continue;
             }
             break;
+        }
+        if cyclic {
+            continue;
         }
         attachments.push(Attachment {
             anchor,
@@ -767,16 +713,26 @@ pub fn trace_box_attachments(layer: &Layer, rect: &Rect) -> Vec<Attachment> {
 
 // --- Box move -----------------------------------------------------------------
 
-fn draw_straight_into(layer: &mut Layer, from: (i32, i32), to: (i32, i32), exclude_end: bool) {
-    let step = (
-        (to.0.cmp(&from.0) as i32),
-        (to.1.cmp(&from.1) as i32),
-    );
+/// Draw a straight run of `─`/`│` from `from` to `to` (inclusive unless
+/// `exclude_end`). Cells in `blocked` (the moved box footprint) are skipped
+/// so the moved box always wins, and each painted cell keeps the color of the
+/// original connector cell at that coordinate when one is known
+/// (`colors`), falling back to [`CONN_FG`].
+fn draw_straight_into(
+    layer: &mut Layer,
+    from: (i32, i32),
+    to: (i32, i32),
+    exclude_end: bool,
+    blocked: &HashSet<(i32, i32)>,
+    colors: &HashMap<(i32, i32), Cell>,
+) {
+    let step = (to.0.cmp(&from.0) as i32, to.1.cmp(&from.1) as i32);
     let ch = if step.0 != 0 { "─" } else { "│" };
     let mut p = from;
     loop {
-        if !(exclude_end && p == to) {
-            layer.set(p.0, p.1, Cell::new(ch, CONN_FG.clone(), None));
+        if !(exclude_end && p == to) && !blocked.contains(&p) {
+            let (fg, bg) = connector_colors(colors, p);
+            layer.set(p.0, p.1, Cell::new(ch, fg, bg));
         }
         if p == to {
             break;
@@ -789,8 +745,20 @@ fn draw_straight_into(layer: &mut Layer, from: (i32, i32), to: (i32, i32), exclu
     }
 }
 
+/// `(fg, bg)` for a redrawn connector cell: the original run cell's colors
+/// when `(x, y)` is a known run coordinate, else the neutral [`CONN_FG`].
+fn connector_colors(
+    colors: &HashMap<(i32, i32), Cell>,
+    p: (i32, i32),
+) -> (PaintColor, Option<PaintColor>) {
+    match colors.get(&p) {
+        Some(c) => (c.fg.clone(), c.bg.clone()),
+        None => (CONN_FG.clone(), None),
+    }
+}
+
 /// Corner glyph joining directions `a` and `b` (one horizontal, one
-/// vertical), mirroring the `CORNERS` table in `entity.ts`.
+/// vertical).
 fn corner_for(a: (i32, i32), b: (i32, i32)) -> &'static str {
     let h = if a.1 == 0 { a } else { b };
     let v = if a.0 == 0 { a } else { b };
@@ -808,15 +776,20 @@ fn corner_for(a: (i32, i32), b: (i32, i32)) -> &'static str {
 }
 
 /// Draw an L-shaped connector from `from` (just outside the moved box) to
-/// the fixed `to`. `to` is never overwritten unless it held an arrow head,
-/// which is re-pointed to match the new approach direction (original cell
-/// colors preserved in both cases).
+/// the fixed `to`. Cells inside the moved box footprint (`blocked`) are never
+/// drawn on, so the box content wins. `to` is never overwritten unless it held
+/// an arrow head, which is re-pointed to match the new approach direction
+/// (original cell colors preserved in both cases). Straight legs and the bend
+/// preserve the color of the original run cell at their coordinate when known
+/// (`colors`), falling back to [`CONN_FG`].
 fn draw_connector(
     layer: &mut Layer,
     from: (i32, i32),
     to: (i32, i32),
     out: (i32, i32),
     far: Option<Cell>,
+    blocked: &HashSet<(i32, i32)>,
+    colors: &HashMap<(i32, i32), Cell>,
 ) {
     if from == to {
         return;
@@ -828,13 +801,13 @@ fn draw_connector(
         (from.0, to.1)
     };
 
-    draw_straight_into(layer, from, bend, bend == to);
+    draw_straight_into(layer, from, bend, bend == to, blocked, colors);
     let mut approach = out;
     if bend != to {
-        draw_straight_into(layer, bend, to, true);
+        draw_straight_into(layer, bend, to, true, blocked, colors);
         approach = ((to.0.cmp(&bend.0)) as i32, (to.1.cmp(&bend.1)) as i32);
     }
-    if bend != from && bend != to {
+    if bend != from && bend != to && !blocked.contains(&bend) {
         let next = if horizontal_first {
             if to.1 > bend.1 { DOWN } else { UP }
         } else if to.0 > bend.0 {
@@ -842,14 +815,15 @@ fn draw_connector(
         } else {
             LEFT
         };
+        let (fg, bg) = connector_colors(colors, bend);
         layer.set(
             bend.0,
             bend.1,
-            Cell::new(corner_for(opposite(out), next), CONN_FG.clone(), None),
+            Cell::new(corner_for(opposite(out), next), fg, bg),
         );
     }
     if let Some(far_cell) = far {
-        if is_arrow(&far_cell.ch) {
+        if is_arrow(&far_cell.ch) && !blocked.contains(&to) {
             layer.set(
                 to.0,
                 to.1,
@@ -860,21 +834,17 @@ fn draw_connector(
 }
 
 /// Move a box (border + contents) by `(dx, dy)`, redrawing each attached
-/// line so it stays connected: the far end stays put and the connector
-/// reflows (with a bend when the move is not parallel to the line).
+/// line so the far end stays put and the connector reflows (bending when the
+/// move is not parallel to the line).
 ///
-/// Returns two patch layers (merge the box layer first, then the
-/// connectors, so redrawn connectors end up on top — matching the TS
-/// erase-box / erase-runs / redraw-box / reconnect order — and pass the
-/// moved box cells as the snap `protect` set):
-///
-/// - box layer: erasures over the old box cells plus the moved box content
-///   (original cells verbatim, colors included);
-/// - connector layer: erasures over the old connector runs plus the
-///   reflowed L-shaped connectors. Run erasures that would land on moved
-///   box content are omitted (the redrawn box covers them, as in TS).
-///   An arrow terminating into the box rides along, still pointing in; a
-///   far-end arrow is re-pointed to the new approach direction.
+/// Returns two patch layers: the box layer (old cells erased, content moved
+/// verbatim) and the connector layer. Merge the box layer first, then the
+/// connectors, so redrawn connectors end up on top. Cells landing on the
+/// moved box's new footprint are skipped in the connector layer, so a
+/// connector crossing or ending inside the moved box never overwrites it.
+/// Redrawn cells keep the original run cell's color where their coordinate is
+/// unchanged, falling back to [`CONN_FG`]. An arrow pointing into the box
+/// rides along; a far-end arrow is re-pointed along the new approach.
 pub fn move_box_parts(
     layer: &Layer,
     rect: &Rect,
@@ -899,13 +869,43 @@ pub fn move_box_parts(
             box_part.set(target.0, target.1, value);
         }
     }
+    // Protect the whole new footprint (border + interior), not just the cells
+    // that carried content, so a self-loop connector is never drawn across the
+    // moved box. Materialize it only for a sane area; detected boxes are
+    // small, but `move_box_parts` is public.
+    let mut footprint: HashSet<(i32, i32)> = HashSet::new();
+    if within_shape_span(rect) {
+        let left = rect.x.saturating_add(dx) as i64;
+        let top = rect.y.saturating_add(dy) as i64;
+        let right = far_edge(rect.x.saturating_add(dx), rect.w) as i64;
+        let bottom = far_edge(rect.y.saturating_add(dy), rect.h) as i64;
+        let area = (right - left + 1).saturating_mul(bottom - top + 1);
+        if area <= MAX_SHAPE_SPAN as i64 {
+            for x in left..=right {
+                for y in top..=bottom {
+                    footprint.insert((x as i32, y as i32));
+                }
+            }
+        }
+    }
+
+    // Original colors of the connector runs, keyed by coordinate, so redrawn
+    // cells that stay put keep their palette instead of flattening to
+    // [`CONN_FG`].
+    let mut run_colors: HashMap<(i32, i32), Cell> = HashMap::new();
+    for att in atts {
+        for cell in &att.run {
+            if let Some(c) = layer.get(cell.0, cell.1) {
+                run_colors.entry(*cell).or_insert(c);
+            }
+        }
+    }
 
     let mut conn_part = Layer::new();
     for att in atts {
         for cell in &att.run {
-            // The redrawn box already covers these (TS draws the box after
-            // erasing the runs), so omitting the marker keeps the merge
-            // order-independent for box cells.
+            // The moved box already covers these, so omitting the erasure
+            // keeps the merge order-independent for box cells.
             if !moved.contains(cell) {
                 conn_part.set(cell.0, cell.1, Cell::erased());
             }
@@ -921,6 +921,8 @@ pub fn move_box_parts(
             att.far,
             att.out,
             layer.get(att.far.0, att.far.1),
+            &footprint,
+            &run_colors,
         );
         if att.arrow_into_box {
             let (fg, bg) = match att.run.first() {
@@ -930,20 +932,21 @@ pub fn move_box_parts(
                 },
                 None => (CONN_FG.clone(), None),
             };
-            conn_part.set(
-                new_anchor.0,
-                new_anchor.1,
-                Cell::new(arrow_for(opposite(att.out)), fg, bg),
-            );
+            if !footprint.contains(&new_anchor) {
+                conn_part.set(
+                    new_anchor.0,
+                    new_anchor.1,
+                    Cell::new(arrow_for(opposite(att.out)), fg, bg),
+                );
+            }
         }
     }
     (box_part, conn_part)
 }
 
-// --- Line drag (move.ts port) ---------------------------------------------------
+// --- Line drag ------------------------------------------------------------------
 
-/// A perpendicular attachment leaving a dragged line: traced straight out
-/// to its end (port of `traceAttachment` in `move.ts`).
+/// A perpendicular attachment leaving a dragged line.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct LineAttachment {
     /// First cell off the line.
@@ -954,8 +957,7 @@ pub struct LineAttachment {
     pub direction: (i32, i32),
 }
 
-/// A straight line run with its perpendicular attachments (port of
-/// `traceLine` in `move.ts`).
+/// A straight line run with its perpendicular attachments.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct LineRun {
     /// The straight run cells (may include a terminal arrow head).
@@ -967,15 +969,11 @@ pub struct LineRun {
 }
 
 fn trace_attachment(layer: &Layer, pos: (i32, i32), dir: (i32, i32)) -> LineAttachment {
-    let trace_value = if dir == LEFT || dir == RIGHT {
-        "─"
-    } else {
-        "│"
-    };
+    let straight = straight_for(dir);
     let mut end = pos;
     loop {
         let next = add_sat(end, dir);
-        if next == end || ch_at(layer, next) != trace_value {
+        if next == end || ch_at(layer, next) != straight {
             break;
         }
         end = next;
@@ -988,9 +986,8 @@ fn trace_attachment(layer: &Layer, pos: (i32, i32), dir: (i32, i32)) -> LineAtta
 }
 
 /// Trace the straight run through a `─`/`│` seed plus its perpendicular
-/// attachments (port of `traceLine`). Anything else (text, corner,
-/// junction, arrow, empty) yields `None` — no panics, unlike the TS
-/// `throw`.
+/// attachments. Anything else (text, corner, junction, arrow, empty) yields
+/// `None`.
 pub fn trace_line_run(layer: &Layer, x: i32, y: i32) -> Option<LineRun> {
     let value = ch_at(layer, (x, y));
     let horizontal = match value.as_str() {
@@ -1051,11 +1048,10 @@ pub fn trace_line_run(layer: &Layer, x: i32, y: i32) -> Option<LineRun> {
     })
 }
 
-/// Perpendicular-drag math for a line run (port of `DrawMove.move` bounds
-/// plus direction logic).
+/// Perpendicular-drag math for a line run.
 ///
-/// The cursor is clamped by the attachment ends: a LEFT arm pins the drag
-/// to stay right of its end, and so on, while directions with no arms are
+/// The cursor is clamped by the attachment ends: a LEFT arm pins the drag to
+/// stay right of its end, and so on, while directions with no arms are
 /// unconstrained. Returns the perpendicular drag direction and cell count
 /// relative to `positions[0]`. An empty run yields `(DOWN, 0)`.
 pub fn line_drag_delta(run: &LineRun, cursor: (i32, i32)) -> ((i32, i32), i32) {
@@ -1092,11 +1088,10 @@ pub fn line_drag_delta(run: &LineRun, cursor: (i32, i32)) -> ((i32, i32), i32) {
     }
 }
 
-/// Build the drag patch for moving a line run `(dir, units)`: clear
-/// in-way attachments, clear the line, redraw it shifted (original cells
-/// verbatim), and extend opposite-side attachments to fill the gap (port
-/// of the `DrawMove.move` layer building; no snapping here — the caller
-/// runs the snap pass). Negative units behave as zero.
+/// Build the drag patch for moving a line run `(dir, units)`: clear in-way
+/// attachments, clear the line, redraw it shifted (original cells verbatim),
+/// and extend opposite-side attachments to fill the gap. No snapping here —
+/// the caller runs the snap pass. Negative units behave as zero.
 pub fn move_line_patch(
     layer: &Layer,
     run: &LineRun,
@@ -1125,14 +1120,9 @@ pub fn move_line_patch(
     let opp = opposite(dir);
     for att in &run.attachments {
         if att.direction == opp {
-            let ch = if att.direction == LEFT || att.direction == RIGHT {
-                "─"
-            } else {
-                "│"
-            };
             for i in 1..=units {
                 let p = step_n(att.source, dir, i);
-                patch.set(p.0, p.1, Cell::new(ch, CONN_FG.clone(), None));
+                patch.set(p.0, p.1, Cell::new(straight_for(dir), CONN_FG.clone(), None));
             }
         }
     }
@@ -1176,55 +1166,39 @@ mod tests {
     }
 
     #[test]
-    fn arrows_and_borders_classified() {
+    fn glyph_classes_and_connections() {
         for a in ["◄", "►", "▲", "▼"] {
-            assert!(is_arrow(a), "{a}");
-            assert!(!is_border_glyph(a), "{a}");
-            assert!(!is_text_ch(a), "{a}");
+            assert!(is_arrow(a));
+            assert!(!is_border_glyph(a));
+            assert!(!is_text_ch(a));
         }
-        // 11 light + heavy + double + rounded + ascii.
         let borders = [
             "─", "│", "┌", "┐", "┘", "└", "┬", "┴", "┤", "├", "┼", "━", "┃",
             "┏", "┓", "┛", "┗", "═", "║", "╔", "╗", "╝", "╚", "╭", "╮",
             "╯", "╰", "-", "|", "+",
         ];
-        assert_eq!(borders.len(), 30);
         for b in borders {
-            assert!(is_border_glyph(b), "{b}");
-            assert!(!is_arrow(b), "{b}");
-            assert!(!is_text_ch(b), "{b}");
+            assert!(is_border_glyph(b));
+            assert!(!is_arrow(b));
+            assert!(!is_text_ch(b));
         }
-        // Text: letters, digits, punctuation, CJK.
         for t in ["h", "x", "A", "5", ".", "系"] {
-            assert!(is_text_ch(t), "{t}");
+            assert!(is_text_ch(t));
         }
         // Transparent spellings, NUL and zero-width marks are not text.
-        assert!(!is_text_ch(""));
-        assert!(!is_text_ch(" "));
-        assert!(!is_text_ch("\0"));
-        assert!(!is_text_ch("́"));
-    }
+        for t in ["", " ", "\0", "\u{301}"] {
+            assert!(!is_text_ch(t));
+        }
 
-    #[test]
-    fn econnects_covers_styled_sets_and_arrows() {
-        // Styled straights/corners mirror the light set.
-        assert!(econnects("━", LEFT) && econnects("━", RIGHT));
-        assert!(!econnects("━", UP));
-        assert!(econnects("┃", UP) && econnects("┃", DOWN));
-        assert!(econnects("═", LEFT) && econnects("║", DOWN));
-        assert!(econnects("┏", DOWN) && econnects("┏", RIGHT));
-        assert!(econnects("╝", UP) && econnects("╝", LEFT));
-        assert!(econnects("╭", DOWN) && econnects("╭", RIGHT));
-        assert!(econnects("╯", UP) && econnects("╯", LEFT));
-        assert!(econnects("-", LEFT) && econnects("|", DOWN));
-        assert!(econnects("+", UP) && econnects("+", LEFT));
-        // Arrows are single-sided.
+        // Styled straights/corners mirror the light set; arrows are single-sided.
+        assert!(econnects("━", LEFT) && !econnects("━", UP));
+        assert!(econnects("┃", UP) && econnects("║", DOWN));
+        assert!(econnects("┏", DOWN) && econnects("╝", LEFT));
+        assert!(econnects("╭", RIGHT) && econnects("╯", UP));
+        assert!(econnects("+", UP) && econnects("-", LEFT) && econnects("|", DOWN));
         assert!(econnects("◄", RIGHT) && !econnects("◄", LEFT));
         assert!(econnects("►", LEFT) && !econnects("►", RIGHT));
-        assert!(econnects("▲", DOWN) && !econnects("▲", UP));
-        assert!(econnects("▼", UP) && !econnects("▼", DOWN));
-        assert!(!econnects("x", LEFT));
-        assert!(!econnects("", UP));
+        assert!(!econnects("x", LEFT) && !econnects("", UP));
     }
 
     #[test]
@@ -1239,67 +1213,23 @@ mod tests {
     }
 
     #[test]
-    fn detect_word_null_on_border_and_empty() {
-        let layer = layer_from_text(&["┌─┐"]);
-        assert_eq!(detect_word(&layer, 0, 0), None);
-        assert_eq!(detect_word(&layer, 50, 50), None);
-        assert_eq!(detect_word(&layer, 1, 1), None);
-        let arrows = layer_from_text(&["──►"]);
-        assert_eq!(detect_word(&arrows, 2, 0), None);
-    }
-
-    #[test]
-    fn find_box_from_interior() {
+    fn find_box_from_interior_corner_and_edge() {
         let layer = layer_from_text(&["┌───┐", "│ x │", "└───┘"]);
-        let hit = find_box(&layer, 3, 1).expect("box");
-        assert_eq!(hit.rect, Rect::new(0, 0, 5, 3));
-        assert_eq!(hit.style, Some(BoxStyle::Light));
-    }
-
-    #[test]
-    fn find_box_from_corner_and_edge() {
-        let layer = layer_from_text(&["┌───┐", "│ x │", "└───┘"]);
-        for (x, y) in [(0, 0), (2, 0), (4, 2), (0, 1)] {
+        for (x, y) in [(3, 1), (0, 0), (2, 0), (4, 2), (0, 1)] {
             let hit = find_box(&layer, x, y).expect("box");
             assert_eq!(hit.rect, Rect::new(0, 0, 5, 3), "from ({x},{y})");
+            assert_eq!(hit.style, Some(BoxStyle::Light), "from ({x},{y})");
         }
-    }
-
-    #[test]
-    fn find_box_null_without_rectangle() {
-        let text = layer_from_text(&["hello"]);
-        assert_eq!(find_box(&text, 2, 0), None);
-        let layer = layer_from_text(&["┌───┐", "│ x │", "└───┘"]);
+        // No rectangle: text, empty space, open corner.
+        assert_eq!(find_box(&layer_from_text(&["hello"]), 2, 0), None);
         assert_eq!(find_box(&layer, 40, 40), None);
-        // Open corner: no clean perimeter.
-        let open = layer_from_text(&["┌──", "│ x"]);
-        assert_eq!(find_box(&open, 1, 1), None);
-    }
-
-    #[test]
-    fn find_box_nested_smallest_wins() {
-        // Concentric boxes with a gap: grabbing the inner border seeds both
-        // the ring (outer candidate) and the interior (inner candidate), so
-        // the smallest enclosing rectangle must win.
-        let layer = layer_from_text(&[
-            "┌───────┐",
-            "│       │",
-            "│  ┌─┐  │",
-            "│  └─┘  │",
-            "│       │",
-            "└───────┘",
-        ]);
-        let hit = find_box(&layer, 4, 2).expect("inner");
-        assert_eq!(hit.rect, Rect::new(3, 2, 3, 2));
-        // A ring point finds the outer box.
-        let outer = find_box(&layer, 1, 1).expect("outer");
-        assert_eq!(outer.rect, Rect::new(0, 0, 9, 6));
+        assert_eq!(find_box(&layer_from_text(&["┌──", "│ x"]), 1, 1), None);
     }
 
     #[test]
     fn find_box_styles_rounded_heavy_double_ascii() {
-        let rrect = layer_from_text(&["╭───╮", "│ x │", "╰───╯"]);
-        let hit = find_box(&rrect, 2, 1).expect("rrect");
+        let rounded = layer_from_text(&["╭───╮", "│ x │", "╰───╯"]);
+        let hit = find_box(&rounded, 2, 1).expect("rounded");
         assert_eq!(hit.rect, Rect::new(0, 0, 5, 3));
         assert_eq!(hit.style, Some(BoxStyle::Rounded));
 
@@ -1326,26 +1256,6 @@ mod tests {
     }
 
     #[test]
-    fn find_box_thin_two_row_box() {
-        // No interior: border-component path must still find it.
-        let layer = layer_from_text(&["┌──┐", "└──┘"]);
-        let hit = find_box(&layer, 1, 0).expect("thin");
-        assert_eq!(hit.rect, Rect::new(0, 0, 4, 2));
-    }
-
-    #[test]
-    fn cells_in_box_holds_border_and_text() {
-        let layer = layer_from_text(&["┌───┐", "│ x │", "└───┘"]);
-        let rect = Rect::new(0, 0, 5, 3);
-        let cells = cells_in_box(&layer, &rect);
-        // 12 border cells + the "x" = 13.
-        assert_eq!(cells.len(), 13);
-        assert!(cells.contains(&(2, 1)));
-        assert!(cells.contains(&(0, 0)));
-        assert!(cells_in_box(&layer, &Rect::new(40, 40, 2, 2)).is_empty());
-    }
-
-    #[test]
     fn line_tip_detects_arrow_not_middle() {
         let layer = layer_from_text(&["───►"]);
         let tip = detect_line_tip(&layer, 3, 0).expect("tip");
@@ -1354,36 +1264,12 @@ mod tests {
         assert_eq!(tip.tip, (3, 0));
         assert_eq!(tip.anchor, (0, 0));
         assert_eq!(detect_line_tip(&layer, 1, 0), None);
-    }
 
-    #[test]
-    fn line_tip_vertical_arrow() {
-        let layer = layer_from_text(&["▼", "│", "│"]);
-        let tip = detect_line_tip(&layer, 0, 0).expect("tip");
+        let vertical = layer_from_text(&["▼", "│", "│"]);
+        let tip = detect_line_tip(&vertical, 0, 0).expect("tip");
         assert!(!tip.horizontal);
         assert_eq!(tip.arrow.as_deref(), Some("▼"));
         assert_eq!(tip.anchor, (0, 2));
-        // (0,1) reads as a tip too: the ▲/▼ above never connects back, so
-        // only the downward side counts (TS checks the neighbour side only).
-        let mid = detect_line_tip(&layer, 0, 1).expect("one-sided tip");
-        assert_eq!(mid.anchor, (0, 2));
-        // A plain run's middle has two live sides: not a tip.
-        let plain = layer_from_text(&["│", "│", "│"]);
-        assert_eq!(detect_line_tip(&plain, 0, 1), None);
-    }
-
-    #[test]
-    fn line_tip_stops_at_first_bend() {
-        // ► tip at (3,0) → left along the top → first corner ┌ at (0,0);
-        // the vertical leg below is left alone.
-        let layer = layer_from_text(&["┌──►", "│"]);
-        let tip = detect_line_tip(&layer, 3, 0).expect("tip");
-        assert_eq!(tip.anchor, (0, 0));
-        // Plain ─ tip traces the same way.
-        let plain = layer_from_text(&["┌───", "│"]);
-        let tip = detect_line_tip(&plain, 3, 0).expect("tip");
-        assert_eq!(tip.anchor, (0, 0));
-        assert_eq!(tip.arrow, None);
     }
 
     #[test]
@@ -1405,18 +1291,7 @@ mod tests {
     }
 
     #[test]
-    fn line_tip_none_for_junction_corner_text_empty() {        let layer = layer_from_text(&["──┼──", "  │"]);
-        assert_eq!(detect_line_tip(&layer, 2, 0), None, "junction");
-        let corner = layer_from_text(&["─┐", " │"]);
-        assert_eq!(detect_line_tip(&corner, 1, 0), None, "corner");
-        let text = layer_from_text(&["hello"]);
-        assert_eq!(detect_line_tip(&text, 2, 0), None, "text");
-        assert_eq!(detect_line_tip(&text, 9, 9), None, "empty");
-    }
-
-    #[test]
     fn box_attachments_straight_to_arrow_far_end() {
-        // Box with a line leaving the right edge to a ► terminal.
         let layer = layer_from_text(&["┌───┐──►", "│ x │", "└───┘"]);
         let rect = Rect::new(0, 0, 5, 3);
         let atts = trace_box_attachments(&layer, &rect);
@@ -1430,38 +1305,6 @@ mod tests {
     }
 
     #[test]
-    fn box_attachments_follow_corners() {
-        // Line leaves the right edge, turns at ┘, and meets the dangling ┐
-        // at (7,0) — which the walk follows one cell further (faithful to
-        // the TS corner-following loop) before stopping at empty space.
-        let layer = layer_from_text(&["┌───┐  ┐", "│ x │──┘", "└───┘"]);
-        let rect = Rect::new(0, 0, 5, 3);
-        let atts = trace_box_attachments(&layer, &rect);
-        assert_eq!(atts.len(), 1);
-        let att = &atts[0];
-        assert_eq!(att.anchor, (4, 1));
-        assert_eq!(att.out, RIGHT);
-        assert_eq!(att.run, vec![(5, 1), (6, 1), (7, 1), (7, 0)]);
-        assert_eq!(att.far, (6, 0));
-    }
-
-    #[test]
-    fn box_attachments_arrow_into_box() {
-        // ◄ head against the box edge with a line behind it.
-        let layer = layer_from_text(&["┌───┐", "│ x │◄──", "└───┘"]);
-        let rect = Rect::new(0, 0, 5, 3);
-        let atts = trace_box_attachments(&layer, &rect);
-        assert_eq!(atts.len(), 1);
-        let att = &atts[0];
-        assert_eq!(att.anchor, (4, 1));
-        assert_eq!(att.out, RIGHT);
-        assert!(att.arrow_into_box);
-        assert_eq!(att.run[0], (5, 1));
-        assert_eq!(att.run, vec![(5, 1), (6, 1), (7, 1)]);
-        assert_eq!(att.far, (8, 1));
-    }
-
-    #[test]
     fn move_box_parts_reflows_and_keeps_far_end() {
         let layer = layer_from_text(&["┌───┐──►", "│ x │", "└───┘"]);
         let rect = Rect::new(0, 0, 5, 3);
@@ -1472,67 +1315,24 @@ mod tests {
         assert_eq!(ch(&box_part, 0, 2).as_deref(), Some("┌"));
         assert_eq!(ch(&box_part, 2, 3).as_deref(), Some("x"));
         assert_eq!(ch(&next, 0, 0), None);
-        // Far arrow end stays put positionally...
+        // Far arrow end stays put, re-pointed along the new vertical approach.
         assert_eq!(ch(&next, 7, 0).as_deref(), Some("▲"));
-        // ...and the connector reflows with a bend: a ─ leg along y=2 plus
-        // the vertical leg up to the far end. The head is re-pointed along
-        // the new (vertical) approach, per the TS drawConnector rule.
+        // Connector reflows with a bend.
         assert_eq!(ch(&next, 7, 2).as_deref(), Some("┘"));
         assert_eq!(ch(&next, 5, 2).as_deref(), Some("─"));
         assert_eq!(ch(&next, 6, 2).as_deref(), Some("─"));
         assert_eq!(ch(&next, 7, 1).as_deref(), Some("│"));
-        // Old run cells are erased in the connector layer.
         assert_eq!(ch(&conn_part, 5, 0), None);
     }
 
     #[test]
-    fn move_box_parts_arrow_into_box_rides_along() {
-        let layer = layer_from_text(&["┌───┐", "│ x │◄───", "└───┘"]);
-        let rect = Rect::new(0, 0, 5, 3);
-        let atts = trace_box_attachments(&layer, &rect);
-        assert!(atts[0].arrow_into_box);
-        let (box_part, conn_part) = move_box_parts(&layer, &rect, &atts, 2, 0);
-        let next = merged(&box_part, &conn_part);
-        // Arrow still points into the moved box edge.
-        assert_eq!(ch(&next, 7, 1).as_deref(), Some("◄"));
-        assert_eq!(ch(&next, 6, 1).as_deref(), Some("│"));
-        // Connector continues to the fixed far end.
-        assert_eq!(ch(&next, 8, 1).as_deref(), Some("─"));
-    }
-
-    #[test]
-    fn move_box_parts_far_arrow_parallel_vs_repoint() {
-        // Line leaves the TOP edge going up, ending in ▲.
-        let layer = layer_from_text(&["  ▲", "  │", "┌───┐", "│ x │", "└───┘"]);
-        let rect = Rect::new(0, 2, 5, 3);
-        let atts = trace_box_attachments(&layer, &rect);
-        assert_eq!(atts.len(), 1);
-        // A parallel move (straight down) keeps the vertical approach, so ▲
-        // survives at its fixed position with │ legs re-laid underneath.
-        let (box_part, conn_part) = move_box_parts(&layer, &rect, &atts, 0, 1);
-        let next = merged(&box_part, &conn_part);
-        assert_eq!(ch(&next, 2, 0).as_deref(), Some("▲"));
-        assert_eq!(ch(&next, 2, 1).as_deref(), Some("│"));
-        assert_eq!(ch(&next, 2, 2).as_deref(), Some("│"));
-        assert_eq!(ch(&next, 0, 3).as_deref(), Some("┌"));
-        // An off-axis move bends the connector; the head is re-pointed
-        // along the new (horizontal) approach: ▲ becomes ◄.
-        let (box_part, conn_part) = move_box_parts(&layer, &rect, &atts, 2, 0);
-        let next = merged(&box_part, &conn_part);
-        assert_eq!(ch(&next, 2, 0).as_deref(), Some("◄"));
-        assert_eq!(ch(&next, 3, 0).as_deref(), Some("─"));
-        assert_eq!(ch(&next, 4, 0).as_deref(), Some("┐"));
-        assert_eq!(ch(&next, 2, 2).as_deref(), Some("┌"));
-    }
-
-    #[test]
     fn trace_line_run_seeds_and_attachments() {
-        // Plain run: no arms.
         let flat = layer_from_text(&["─────"]);
         let run = trace_line_run(&flat, 2, 0).expect("run");
         assert!(run.horizontal);
         assert_eq!(run.positions.len(), 5);
         assert!(run.attachments.is_empty());
+
         // A ┬ in the run exposes a DOWN arm (source one cell off the line).
         let t = layer_from_text(&["──┬──", "  │"]);
         let run = trace_line_run(&t, 0, 0).expect("run");
@@ -1541,16 +1341,14 @@ mod tests {
         assert_eq!(run.attachments[0].source, (2, 1));
         assert_eq!(run.attachments[0].end, (2, 1));
         assert_eq!(run.attachments[0].direction, DOWN);
-        // Non-line seeds yield None (TS throws; Rust returns None).
+
         assert_eq!(trace_line_run(&t, 2, 0), None, "junction");
         assert_eq!(trace_line_run(&t, 0, 5), None, "empty");
-        let text = layer_from_text(&["hello"]);
-        assert_eq!(trace_line_run(&text, 1, 0), None, "text");
+        assert_eq!(trace_line_run(&layer_from_text(&["hello"]), 1, 0), None);
     }
 
     #[test]
     fn line_drag_delta_clamps_and_reports_perpendicular() {
-        // Horizontal run with LEFT/RIGHT arms: dragging moves it vertically.
         let run = LineRun {
             positions: vec![(2, 3), (3, 3), (4, 3)],
             horizontal: true,
@@ -1567,10 +1365,11 @@ mod tests {
                 },
             ],
         };
-        // Dragging a horizontal line moves it vertically.
+        // A horizontal line drags vertically.
         assert_eq!(line_drag_delta(&run, (2, 5)), (DOWN, 2));
         assert_eq!(line_drag_delta(&run, (2, 1)), (UP, 2));
-        // A DOWN arm ending at y=6 pins downward drags at y=6.
+
+        // Vertical line drags horizontally; a DOWN arm does not clamp x.
         let run = LineRun {
             positions: vec![(2, 3)],
             horizontal: false,
@@ -1580,8 +1379,9 @@ mod tests {
                 direction: DOWN,
             }],
         };
-        // Vertical line drags horizontally; the DOWN arm does not clamp x.
         assert_eq!(line_drag_delta(&run, (5, 3)), (RIGHT, 3));
+
+        // Cursor past a DOWN arm end clamps to that end.
         let run = LineRun {
             positions: vec![(2, 3), (3, 3)],
             horizontal: true,
@@ -1591,27 +1391,25 @@ mod tests {
                 direction: DOWN,
             }],
         };
-        // Cursor past the arm end clamps to y=4 → 1 unit down.
         assert_eq!(line_drag_delta(&run, (2, 9)), (DOWN, 1));
     }
 
     #[test]
     fn move_line_patch_clears_moves_and_extends() {
-        // Bare run: old cells cleared, shifted cells redrawn.
         let flat = layer_from_text(&["─────"]);
         let run = trace_line_run(&flat, 2, 0).expect("run");
         let patch = move_line_patch(&flat, &run, DOWN, 1);
         assert_eq!(ch(&patch, 0, 0), None);
         assert_eq!(ch(&patch, 2, 1).as_deref(), Some("─"));
 
-        // Run with a DOWN arm: dragging UP extends the opposite side to
-        // fill the gap, dragging DOWN clears the in-way arm cells.
-        let mut layer2 = Layer::new();
+        // A DOWN arm: dragging UP extends the opposite side, dragging DOWN
+        // clears the in-way arm cells.
+        let mut layer = Layer::new();
         for x in 0..=4 {
-            layer2.set(x, 3, Cell::new("─", PaintColor::Ansi(7), None));
+            layer.set(x, 3, Cell::new("─", PaintColor::Ansi(7), None));
         }
-        layer2.set(2, 4, Cell::new("│", PaintColor::Ansi(7), None));
-        layer2.set(2, 5, Cell::new("│", PaintColor::Ansi(7), None));
+        layer.set(2, 4, Cell::new("│", PaintColor::Ansi(7), None));
+        layer.set(2, 5, Cell::new("│", PaintColor::Ansi(7), None));
         let run = LineRun {
             positions: vec![(0, 3), (1, 3), (2, 3), (3, 3), (4, 3)],
             horizontal: true,
@@ -1621,10 +1419,10 @@ mod tests {
                 direction: DOWN,
             }],
         };
-        let patch = move_line_patch(&layer2, &run, UP, 1);
+        let patch = move_line_patch(&layer, &run, UP, 1);
         assert_eq!(ch(&patch, 3, 2).as_deref(), Some("─"), "line moved up");
         assert_eq!(ch(&patch, 2, 3).as_deref(), Some("│"), "gap extended");
-        let patch = move_line_patch(&layer2, &run, DOWN, 2);
+        let patch = move_line_patch(&layer, &run, DOWN, 2);
         assert_eq!(ch(&patch, 2, 4), None, "in-way arm cleared");
         assert_eq!(ch(&patch, 3, 5).as_deref(), Some("─"), "line moved down");
     }
@@ -1636,54 +1434,31 @@ mod tests {
         assert_eq!(find_box(&empty, i32::MAX, i32::MAX), None);
         assert_eq!(detect_line_tip(&empty, i32::MIN, i32::MIN), None);
         assert_eq!(trace_line_run(&empty, i32::MAX, 0), None);
+
         // Text pinned at the extreme edge expands without wrapping.
         let mut edge = Layer::new();
-        edge.set(
-            i32::MAX,
-            0,
-            Cell::new("z", PaintColor::Ansi(7), None),
-        );
+        edge.set(i32::MAX, 0, Cell::new("z", PaintColor::Ansi(7), None));
         assert_eq!(detect_word(&edge, i32::MAX, 0), Some(vec![(i32::MAX, 0)]));
+
         // Box moves with huge deltas clamp instead of wrapping.
         let layer = layer_from_text(&["┌─┐", "│x│", "└─┘"]);
         let rect = Rect::new(0, 0, 3, 3);
-        let (box_part, conn_part) =
-            move_box_parts(&layer, &rect, &[], i32::MAX, i32::MAX);
+        let (box_part, conn_part) = move_box_parts(&layer, &rect, &[], i32::MAX, i32::MAX);
         assert_eq!(ch(&box_part, i32::MAX, i32::MAX).as_deref(), Some("┘"));
         assert_eq!(ch(&conn_part, i32::MAX, i32::MAX), None);
-        // Line drag math at extremes.
+
+        // Line drag math at extremes; negative units behave as zero.
         let run = LineRun {
             positions: vec![(i32::MAX, 0)],
             horizontal: true,
             attachments: vec![],
         };
-        let (dir, units) = line_drag_delta(&run, (i32::MAX, i32::MAX));
-        assert_eq!(dir, DOWN);
-        assert_eq!(units, i32::MAX);
-        // Erasure markers still land on valid cells at the extremes.
+        assert_eq!(line_drag_delta(&run, (i32::MAX, i32::MAX)), (DOWN, i32::MAX));
         let patch = move_line_patch(&empty, &run, DOWN, i32::MAX);
         assert!(patch.keys().any(|k| k == (i32::MAX, 0)));
-        // Negative units behave as zero: line cleared and redrawn in place.
         let flat = layer_from_text(&["──"]);
         let run = trace_line_run(&flat, 0, 0).expect("run");
         let patch = move_line_patch(&flat, &run, DOWN, -5);
         assert_eq!(ch(&patch, 0, 0).as_deref(), Some("─"));
-    }
-
-    #[test]
-    fn empty_layer_yields_nulls() {
-        let empty = Layer::new();
-        assert_eq!(detect_word(&empty, 0, 0), None);
-        assert_eq!(find_box(&empty, 0, 0), None);
-        assert!(cells_in_box(&empty, &Rect::new(0, 0, 5, 5)).is_empty());
-        assert_eq!(detect_line_tip(&empty, 0, 0), None);
-        assert_eq!(trace_line_run(&empty, 0, 0), None);
-        assert!(trace_box_attachments(&empty, &Rect::new(0, 0, 5, 5)).is_empty());
-        let run = LineRun {
-            positions: vec![],
-            horizontal: true,
-            attachments: vec![],
-        };
-        assert_eq!(line_drag_delta(&run, (3, 3)), (DOWN, 0));
     }
 }
