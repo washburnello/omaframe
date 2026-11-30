@@ -263,7 +263,7 @@ Text/Int/Bool columns). Defaults are what a fresh stamp gets.
 |---|---|
 | `window` | `label` ("Title"), `border` rounded\|light\|heavy\|double\|ascii ("rounded"), `close` box\|glyph\|none ("box"), `footer` (""), `padding` 0–8 (0) |
 | `dialog` | `label` ("Dialog"), `message` ("Are you sure?"), `border` ("rounded"), `buttons` [{label:"OK",focused:true},{label:"Cancel",focused:false}] |
-| `tabs` | `items` ["Tab1","Tab2"], `active` (0), `position` top\|bottom ("top"), `separator` pipe\|space\|none ("pipe"), `style` bracket\|plain\|boxed ("bracket") |
+| `tabs` | `items` ["Tab1","Tab2"], `active` (0), `position` top\|bottom ("top"), `separator` pipe\|space\|none ("pipe"), `style` bracket\|plain\|boxed ("plain", active tab highlighted) |
 | `group` | `label` ("Group"), `border` none\|rule\|box ("rule"), `collapsed` (false) |
 | `list` | `items` (5 sample files), `selected` (-1 = none), `scroll` (0), `marker` (true), `numbered` (false) |
 | `table` | `columns` [{title,w,align}], `rows` (strings split by `col_sep`, or records keyed by column title), `col_sep` ("|"), `header_rule` (true), `selected` (0) |
@@ -273,11 +273,11 @@ Text/Int/Bool columns). Defaults are what a fresh stamp gets.
 | `statusbar` | `segments` [{text,role}], `separator` ("│"), `mode` (true) |
 | `keyhints` | `hints` [{key,label}], `separator` ("  "), `align` left\|center\|right ("left") |
 | `breadcrumb` | `segments` ["src","widgets","mod.rs"], `active` (2), `separator` ("›") |
-| `input` | `value` (""), `placeholder` (""), `cursor` (true), `focused` (false), `style` bracket\|fill\|box\|plain ("bracket") |
+| `input` | `value` (""), `placeholder` (""), `cursor` (true), `focused` (false), `style` bracket\|fill\|box\|plain ("fill", placeholder in the dim role) |
 | `button` | `label` ("OK"), `focused` (false), `style` bracket\|rounded\|block\|compact ("bracket") |
-| `checkbox` | `label` ("yes"), `checked` (false) |
-| `radio` | `label` ("on"), `selected` (false), `style` unicode\|ascii ("unicode") |
-| `toggle` | `label` (""), `on` (false), `style` unicode\|ascii ("unicode") |
+| `checkbox` | `label` ("enable"), `checked` (true) |
+| `radio` | `label` ("option"), `selected` (true), `style` unicode\|ascii ("unicode") |
+| `toggle` | `label` (""), `on` (true), `style` unicode\|ascii ("unicode") |
 | `dropdown` | `value` ("option"), `open` (false), `focused` (false) |
 | `slider` | `value` 0–100 (50), `thumb` block\|circle\|bar ("circle"), `ends` (true) |
 | `progress` | `value` 0–100 (50), `label` none\|percent\|inline ("inline"), `style` bar\|block\|segmented ("bar"), `text` ("") |
@@ -298,7 +298,9 @@ Single-row kinds resize horizontally only.
 Legacy v1/v2 files still load: each old `{kind,x,y,w,h,label,style}` record
 is baked with the historical renderer, the layer whose cells match that bake
 best is chosen, only matching cells are deleted (hand edits stay as paint),
-and the colours are read from the matched art. `omaframe-export --open
-FILE --flatten` writes a version with every widget baked into paint.
+and the colours are read from the matched art. Migration also pins the
+historic `tabs`/`input` `style: "bracket"`, so old files keep their exact
+look while fresh stamps use the newer defaults above. `omaframe-export
+--open FILE --flatten` writes a version with every widget baked into paint.
 
 

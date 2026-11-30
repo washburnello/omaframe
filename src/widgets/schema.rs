@@ -473,7 +473,7 @@ const TABS_FIELDS: &[Field] = &[
         "style",
         "style",
         FieldType::Enum(&["bracket", "plain", "boxed"]),
-        DefaultValue::Text("bracket"),
+        DefaultValue::Text("plain"),
     ),
 ];
 
@@ -703,7 +703,7 @@ const INPUT_FIELDS: &[Field] = &[
         "style",
         "style",
         FieldType::Enum(&["bracket", "fill", "box", "plain"]),
-        DefaultValue::Text("bracket"),
+        DefaultValue::Text("fill"),
     ),
 ];
 
@@ -724,22 +724,32 @@ const BUTTON_FIELDS: &[Field] = &[
 ];
 
 const CHECKBOX_FIELDS: &[Field] = &[
-    field("label", "label", FieldType::Text, DefaultValue::Text("yes")),
+    field(
+        "label",
+        "label",
+        FieldType::Text,
+        DefaultValue::Text("enable"),
+    ),
     field(
         "checked",
         "checked",
         FieldType::Bool,
-        DefaultValue::Bool(false),
+        DefaultValue::Bool(true),
     ),
 ];
 
 const RADIO_FIELDS: &[Field] = &[
-    field("label", "label", FieldType::Text, DefaultValue::Text("on")),
+    field(
+        "label",
+        "label",
+        FieldType::Text,
+        DefaultValue::Text("option"),
+    ),
     field(
         "selected",
         "selected",
         FieldType::Bool,
-        DefaultValue::Bool(false),
+        DefaultValue::Bool(true),
     ),
     field(
         "style",
@@ -751,7 +761,7 @@ const RADIO_FIELDS: &[Field] = &[
 
 const TOGGLE_FIELDS: &[Field] = &[
     field("label", "label", FieldType::Text, DefaultValue::Text("")),
-    field("on", "on", FieldType::Bool, DefaultValue::Bool(false)),
+    field("on", "on", FieldType::Bool, DefaultValue::Bool(true)),
     field(
         "style",
         "style",

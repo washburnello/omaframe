@@ -415,6 +415,8 @@ One gesture pushes at most one entry, at release (or on commit keys).
 | Fill click | 1 (empty result → 0) |
 | Widget stamp | 1 |
 | Widget move / resize | 1 (unchanged → 0) |
+| Widget property edit (click toggle/cycle, or a whole inline text edit) | 1 (unchanged → 0) |
+| Widget live edit cancelled (Esc) | 0 |
 | Flatten widget | 1 |
 | Box move / resize | 1 (unchanged → 0) |
 | Line-tip reshape | 1 (unmoved → 0) |
@@ -499,7 +501,55 @@ paints the background. Roles: `border`, `title`, `text`, `dim`, `accent`,
 skin and every colour from a role; nothing is hardcoded, so W-C's
 `~/.config/omaframe/styles/` can retheme the whole kit.
 
-### 11.5 Clipping and caps
+### 11.5 Inspector and Widgets panel
+
+With exactly one widget selected (`Sel::single() == Ent::Widget`) the
+Widgets panel renders the inspector for it; any other selection shows the
+kind list. The row model is rebuilt from `fields(kind)` on every render,
+so add/delete/reorder cannot desync it. It never shows `layer` (a widget
+cannot be reparented from the inspector in this phase).
+
+- Field rows: Text and Int edit inline (Int starts empty, digits type,
+  Left/Right or the wheel steps within `min..max`); Bool toggles; Enum
+  cycles forward and right-click cycles backwards. Each committed change
+  is one `commit_multi` with the pre-change widget list as
+  `widgets_before`.
+- List fields (`items (n)`) expand inline. Items edit like Text; record
+  columns edit one at a time with Tab, display compactly
+  (`New · ^N`, true bools as their column label), and carry a trailing
+  `x` remove cell. `+ add` appends a typed default, Alt+Up/Down swaps a
+  focused item.
+- Colours: only the roles that kind's renderer actually paints with, in a
+  fixed reading order (structure first); the value is the resolved name
+  (instance → `fg` for text → skin → style → kind default). Left-click
+  cycles `theme::paint_names()`, right-click removes the override.
+- Text/int edits snapshot the widget list at edit start, preview by
+  mutating props and bumping `history.generation()` (derived overlays
+  re-render), and commit on Enter/blur as one entry. Esc restores the
+  snapshot, restores the dirty flag and pushes nothing. Undo/redo chords
+  cancel a live edit first; other Ctrl chords commit it.
+- Every prop write goes through `normalize_props`, so a hostile edit
+  cannot put a wrong type or an out-of-range integer into the model.
+
+The Widgets list itself has a search row (`Ctrl-W` or click), category
+headers Containers / Data / Controls, and a one-row live mini preview per
+kind rendered from its default props and clipped to the row.
+
+### 11.6 New-widget defaults
+
+Fresh stamps aim at a real TUI app rather than the historic bracket look.
+v1/v2 migration pins the old props, so legacy exports stay byte-identical
+(`tabs` and `input` force `style: "bracket"` in `legacy_props`).
+
+| kind | field | before | after |
+|---|---|---|---|
+| `tabs` | `style` | `bracket` | `plain` (active tab shown in the accent role) |
+| `input` | `style` | `bracket` | `fill` (field chrome, placeholder in the dim `placeholder` role) |
+| `checkbox` | `label` / `checked` | `yes` / `false` | `enable` / `true` |
+| `radio` | `label` / `selected` | `on` / `false` | `option` / `true` |
+| `toggle` | `on` | `false` | `true` |
+
+### 11.7 Clipping and caps
 
 Rendering clamps `w`/`h` at `MAX_BAKE_DIM` (256). Every line is measured and
 truncated by display width (`unicode-width`), never by char count; wide glyphs

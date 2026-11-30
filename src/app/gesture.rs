@@ -613,6 +613,10 @@ impl App {
     /// Drop the live selection and any pending entity gesture. Used by Esc,
     /// layer changes and modal transitions — never by a tool switch.
     pub(super) fn clear_selection_state(&mut self) {
+        self.commit_inspector_edit();
+        self.inspector.widget = None;
+        self.inspector.focus = None;
+        self.inspector.edit = None;
         self.sel = Sel::None;
         self.history.clear_selection();
         self.select_drag = None;
@@ -757,6 +761,7 @@ impl App {
         } else {
             Sel::Set(ents)
         };
+        self.sync_inspector();
     }
 
     /// True when `r` fully contains `inner`.
@@ -1037,6 +1042,7 @@ impl App {
     pub(crate) fn set_sel(&mut self, sel: Sel) {
         self.history.set_selection(sel.clone());
         self.sel = sel;
+        self.sync_inspector();
     }
 
     /// Snap a patch against one named layer.

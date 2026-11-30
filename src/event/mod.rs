@@ -23,6 +23,9 @@ pub(crate) fn dispatch(app: &mut App, term: Rect, ev: Event) -> Option<(u16, u16
         // key must not double-fire held arrows.
         Event::Key(k) if k.kind != KeyEventKind::Release => {
             app.dismiss_error();
+            let areas =
+                crate::ui::compute_layout(term, app.doc.layers.len(), app.palette_tab);
+            app.inspector_visible = areas.widget_rows.height as usize;
             handle_key(app, k.code, k.modifiers)
         }
         Event::Key(_) => {}

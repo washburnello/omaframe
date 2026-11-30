@@ -15,6 +15,58 @@ fn line_text(buf: &mut CellBuf, ctx: &RenderCtx, line: &str, role: &str, bg_role
     buf.text(0, 0, ctx.w, &line, fg, bg);
 }
 
+/// A real field: dim brackets and fill, the value (or placeholder) between
+/// them, the caret after the text.
+fn render_fill_input(ctx: &RenderCtx, buf: &mut CellBuf) {
+    let value = ctx.text("value");
+    let placeholder = ctx.text("placeholder");
+    let focused = ctx.flag("focused");
+    let caret = if ctx.flag("cursor") {
+        ctx.glyph("input.cursor")
+    } else {
+        ""
+    };
+    if ctx.w < 4 {
+        let text = if value.is_empty() { placeholder } else { value };
+        let line = fit_line(&format!("[{text}]"), ctx.w);
+        line_text(buf, ctx, &line, "text", None);
+        return;
+    }
+    let (dfg, dbg) = ctx.paint("dim");
+    let mut x = buf.text(0, 0, ctx.w, ctx.glyph("input.box_l"), dfg.clone(), dbg.clone());
+    x += buf.text(x as i32, 0, ctx.w.saturating_sub(x), " ", dfg.clone(), dbg.clone());
+    let interior = ctx.w - 4;
+    let (text, role) = if value.is_empty() && !placeholder.is_empty() {
+        (placeholder, "placeholder")
+    } else {
+        (value, if focused { "accent" } else { "text" })
+    };
+    let text = fit_line(&format!("{text}{caret}"), interior)
+        .trim_end()
+        .to_string();
+    let (tfg, tbg) = ctx.paint(role);
+    x += buf.text(x as i32, 0, ctx.w.saturating_sub(x), &text, tfg, tbg);
+    let used = width_of(&text);
+    if interior > used {
+        let glyph = if value.is_empty() && placeholder.is_empty() {
+            ctx.glyph("input.fill")
+        } else {
+            " "
+        };
+        let pad = glyph.repeat(interior - used);
+        x += buf.text(x as i32, 0, ctx.w.saturating_sub(x), &pad, dfg.clone(), dbg.clone());
+    }
+    x += buf.text(x as i32, 0, ctx.w.saturating_sub(x), " ", dfg.clone(), dbg.clone());
+    buf.text(
+        x as i32,
+        0,
+        ctx.w.saturating_sub(x),
+        ctx.glyph("input.box_r"),
+        dfg,
+        dbg,
+    );
+}
+
 pub(crate) fn render_input(ctx: &RenderCtx, buf: &mut CellBuf) {
     let value = ctx.text("value");
     let placeholder = ctx.text("placeholder");
@@ -26,6 +78,10 @@ pub(crate) fn render_input(ctx: &RenderCtx, buf: &mut CellBuf) {
     } else {
         ""
     };
+    if style == "fill" {
+        render_fill_input(ctx, buf);
+        return;
+    }
     let line = match style {
         "plain" => {
             if value.is_empty() && !placeholder.is_empty() {
@@ -45,31 +101,6 @@ pub(crate) fn render_input(ctx: &RenderCtx, buf: &mut CellBuf) {
                 ctx.glyph("input.box_v"),
                 ctx.glyph("input.box_v")
             )
-        }
-        "fill" => {
-            let interior = ctx.w.saturating_sub(2);
-            if value.is_empty() {
-                if placeholder.is_empty() {
-                    format!(
-                        "{}{}{}",
-                        ctx.glyph("input.box_l"),
-                        ctx.glyph("input.fill").repeat(interior),
-                        ctx.glyph("input.box_r")
-                    )
-                } else {
-                    format!(
-                        "{} {placeholder} {}",
-                        ctx.glyph("input.box_l"),
-                        ctx.glyph("input.box_r")
-                    )
-                }
-            } else {
-                format!(
-                    "{} {value}{caret} {}",
-                    ctx.glyph("input.box_l"),
-                    ctx.glyph("input.box_r")
-                )
-            }
         }
         _ => {
             if value.is_empty() {

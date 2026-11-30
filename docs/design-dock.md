@@ -44,11 +44,11 @@ variables (`PaintColor::Theme`, resolved per render via `tool_var` /
 | `yellow` | Panel frames: top/bottom borders, `│` sides, `├ ┤` divider ends, menu border breaks, tools/palette tabs dividers |
 | `dark_foreground` | Modal dialog frames (file + unsaved: borders, sides, button boxes), `~Group~` headers, canvas label words + numbers (`Origin`, `Cursor`, `Size` digits), inactive-row hotkey letters, status-line hover hint |
 | `lighter_background` | File-dialog middle band (header/rule/data borders + column dividers) |
-| `light_foreground` | Panel titles (`Tools`, `Colors`, `Layers`, `File:` label), scrollbar `▲ ▼` ends and `┃` thumb, dialog path row + caret ink |
+| `light_foreground` | Panel titles (`Tools`, `Colors`, `Layers`, `File:` label), scrollbar `▲ ▼` ends and `┃` thumb, dialog path row + caret ink, inspector field values / resolved colour names |
 | `foreground` | Body text and glyphs: inactive tool rows, layer names/eyes, add row, pot radios (`○ ● ◉`), dialog rows/buttons/message, unsaved title + button labels |
 | `background` | Text sitting ON an accent block (active-row glyphs/labels) |
-| `accent` (field `t.accent` for block fills; resolved var for dialog chrome) | Active/selected full-bleed blocks (active tool, active tab, active layer, selected dialog rows), dialog sidebar places + confirm frame, Save-family menu actions, `-empty-` row text, search magnifier + caret, scroll arrows in palette grid, stepper label |
-| `red` | Hotkey letter on an active block, layer delete `x`, dirty `*` on File/Save, status-line errors (text + `▏` marker) |
+| `accent` (field `t.accent` for block fills; resolved var for dialog chrome) | Active/selected full-bleed blocks (active tool, active tab, active layer, selected dialog rows), dialog sidebar places + confirm frame, Save-family menu actions, `-empty-` row text, search magnifier + caret, scroll arrows in palette grid, stepper label, inspector type header / expanders / `+ add` / overridden colour names / edit buffer block |
+| `red` | Hotkey letter on an active block, layer delete `x`, inspector list-item delete `x`, dirty `*` on File/Save, status-line errors (text + `▏` marker) |
 | `selection` | Divider `─` runs, scrollbar `│` track, `:` separators in readouts, status-line info/hint marker |
 | `lighter_background` | Canvas doc −1 guides (`┊`/`┄`, vertical wins the crossing) |
 | `dim` | Legacy value, no longer used in chrome (palette + dialogs migrated to the dock standard) |
@@ -94,12 +94,12 @@ Notes:
 - Palette column is 18 wide: 2 tab rows, divider, search row, divider,
   then the grid; on the Glyphs tab a `◀ {category} ▶` stepper row +
   divider insert above search (search + grid shift down two, box
-  minimum 8 → 10); widgets panel (own box, capped like layers) sits
-  between palette and layers and lists the 24 base kinds — kind state
-  (`checked`, `selected`, `on`, `focused`, `value`, …) is a property of the
-  stamped instance, not a separate palette row.
+  minimum 8 → 10). The widgets box sits between palette and layers (see
+  §11 for its list and inspector contracts).
 - Layers box caps at 7 outer rows; overflow scrolls (topmost-first
   windowing), never squeezes the palette below its 8-row minimum chrome.
+- Widgets box caps at 7 outer rows in both modes: the kind list and the
+  Inspector share that height and scroll inside it (see §11).
 - Minimum terminal 60×17 (`MIN_W`/`MIN_H`): the last row is the status
   line, the body above it is the old 60×16. Below the minimum a one-line
   guard message replaces the whole layout, and the dialog renders nothing.
@@ -142,9 +142,10 @@ Notes:
   full-track thumb while fitting); grid content keeps a 1-cell left
   pad, so slots span `(width − 2) / 2` two-wide cells. Below 2 grid
   rows the legacy last-slot arrows apply instead.
-- Placement: last content column (colors, layers); palette grid overwrites
-  content slots instead (last 2-wide slot of first/last row; widgets tab
-  prefixes rows with `▲ `/`▼ ` in the first 2 columns).
+- Placement: last content column (colors, layers, the widgets list below
+  its search row + divider, the inspector over its full height); palette
+  grid overwrites content slots instead (last 2-wide slot of first/last
+  row; widgets tab prefixes rows with `▲ `/`▼ ` in the first 2 columns).
 - Geometry (`scrollbar_geom`): no bar when everything fits (dialog +
   palette grid excepted — always visible) or fewer than 3
   visible rows; track = visible − 2; thumb length =
@@ -276,7 +277,82 @@ Notes:
   panels already show (active tool, palette tab, active glyph category,
   active layer); keep onboarding hints and mutation confirmations.
 
-## 11. Open questions / risks (for the manager)
+## 11. Widgets panel and inspector
+
+The right-hand box is the Widgets panel normally and the Inspector while
+exactly one widget is selected (`Sel::single() == Ent::Widget`). Deselecting
+or selecting anything else returns to the list. Multiple widgets keep the
+list (no multi-edit).
+
+### 11.1 Widgets list (no single widget selected)
+
+- Same box as before: capped at 7 outer rows, 18 inner columns, sitting
+  between palette and layers. The list itself scrolls inside it.
+- Row 0 is a search field (` search... {n}`, or ` {query}█ {n}` while
+  focused) in the palette search's interaction language: click to focus,
+  `Ctrl-W` to focus, typist keys filter by kind name or category,
+  Backspace edits, `Enter` leaves, `Esc` clears and leaves.
+- Row 1 is a `├─…─┤` divider (yellow ends, `selection` run), matching the
+  palette column.
+- Then category headers ` ~Containers~`, ` ~Data~`, ` ~Controls~`
+  (`dark_foreground`), each followed by its kinds in registry order. A
+  header is not clickable; kind rows are.
+- A kind row is ` {name}` in a 10-cell name column, one gap, then a live
+  one-row mini preview rendered from the kind's default props and clipped
+  to the remaining width (5–6 cells at the default column width). Preview
+  cells keep their resolved live theme colours.
+- The armed kind is still a full-bleed `accent` block with the name and
+  preview in `background` ink. Arming/stamping is unchanged.
+- Scrollbar: the shared bar over the list sub-rect only (the search row
+  and divider keep their cells), `▲ ▼` and `┃` as in §5.
+
+### 11.2 Inspector (one widget selected)
+
+- Same 7-outer-row box as the kind list (5 inner rows), so the palette
+  keeps its normal grid; the field list scrolls inside it. The shared bar
+  appears only when the rows overflow, in the last content column, over
+  the full inner height.
+- Title role: `Inspector` (the box is 20 outer / 18 inner; longer titles
+  do not fit the `╭─┐Title┌…╮` budget). Row 0 carries the identity:
+  ` {kind} · {w}×{h}` in `accent` BOLD.
+- Then the kind's schema fields in declaration order, then a
+  ` ~Colours~` header and one row per role that kind's renderer actually
+  reads (a button gets `text`, `selected_fg`, `selected_bg` — not
+  `ok`/`err`/`fill`/`empty`). `layer` is never shown.
+- Field rows: ` {label}` (`foreground`) left, value right-aligned
+  (`light_foreground`). Bool values are `[x]` in `accent` / `[ ]` in
+  `dark_foreground`; empty text values are `—` in `dark_foreground`.
+  While editing a value the row shows ` {label} {buffer}█` with the
+  buffer on an `accent` block (`background` ink, BOLD); the caret is `█`.
+- List fields: ` {▸|▾} {label} ({n})` header, expander in `accent`.
+  Expanded, each item is ` {n} {display}` with a trailing `x` in `red`
+  (remove). Records render their columns compactly
+  (`New · ^N`, booleans as their column label when true). The last
+  expanded row is ` + add` in `accent`.
+- Colours rows: ` {role}` left, the resolved theme name right-aligned.
+  Overridden names are `accent`; resolved (not overridden) names are
+  `light_foreground`. Left-click cycles through `theme::paint_names()`
+  (the Colors panel list), right-click removes the instance override.
+- A focused row (keyboard navigation) paints its label in `accent`.
+
+### 11.3 Editing and undo
+
+- Text/Int edit inline: click (or Enter on a focused row) opens the
+  editor; typing previews live; `Enter`/blur commits **one** undo entry,
+  `Esc` restores the pre-edit snapshot. Int fields show their current
+  value and the first typed digit replaces it; `Left`/`Right` or the
+  wheel step within `min..max`.
+- Bool clicks toggle; Enum left-click cycles forward, right-click
+  backwards. Each is one entry. Every value passes through
+  `normalize_props` before it is committed.
+- List items edit like Text; `Tab` moves to the next record column
+  (wrapping), and on a plain-text item it commits and moves to the next
+  row. `Alt+Up/Down` reorders the focused item. Add/remove are one entry
+  each.
+- Undo/redo chords discard a live edit first (the keyboard edit is not
+  yet an entry); other Ctrl chords commit it so save/export sees it.
+
+## 12. Open questions / risks (for the manager)
 
 - Narrow terminals clip trailing menu items to zero width (by design, no
   spill) — clipped actions are undiscoverable; consider overflow affordance.

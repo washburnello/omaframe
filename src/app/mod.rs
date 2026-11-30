@@ -6,6 +6,7 @@ mod clipboard;
 mod dialogs;
 mod files;
 mod gesture;
+mod inspector;
 mod layers;
 mod palette;
 mod text;
@@ -30,14 +31,18 @@ pub use files::{
 #[allow(unused_imports)]
 pub use gesture::{Handle, HandleSet, HoverKey, Pick, PickMods, ResizeAxes, SelState, SelectDrag};
 #[allow(unused_imports)]
+pub use inspector::{field_display, item_display, Edit, EditTarget, InspRow, Inspector};
+#[allow(unused_imports)]
 pub use layers::DELETE_ARM_TIMEOUT_MS;
 #[allow(unused_imports)]
 pub use palette::{
-    all_glyphs, glyph_title, palette_chars, palette_tab_index, widget_kinds, Glyph,
-    GLYPH_CATEGORIES, GLYPH_TAB, PALETTE_TABS, PALETTE_TAB_IDS,
+    all_glyphs, glyph_title, palette_chars, palette_tab_index, Glyph, GLYPH_CATEGORIES,
+    GLYPH_TAB, PALETTE_TABS, PALETTE_TAB_IDS,
 };
 #[allow(unused_imports)]
 pub use tools::{box_style_label, box_style_next, LayerHit, PickerRow, Tool, Toggle};
+#[allow(unused_imports)]
+pub use widgets::WidgetsRow;
 
 /// How long an informational status message lives before it clears itself.
 pub const STATUS_MS: u64 = 4000;
@@ -175,6 +180,14 @@ pub struct App {
     /// Scroll offset of the tools rail (a window over [`PickerRow::ROWS`]).
     pub tools_scroll: usize,
     pub widgets_scroll: usize,
+    /// Widgets-panel search (kind list view only).
+    pub widgets_search: String,
+    pub widgets_search_focused: bool,
+    /// Inspector state for the single selected widget (see [`Inspector`]).
+    pub inspector: Inspector,
+    /// Last rendered inspector height in rows, so keyboard focus can keep
+    /// its row in view without the model knowing the layout.
+    pub inspector_visible: usize,
     /// Last layers-panel click for double-click rename detection.
     pub last_layer_click: Option<(LayerHit, Instant)>,
     /// Process working directory captured at startup: a pathless Save/Load
@@ -296,6 +309,10 @@ impl App {
             layers_scroll: 0,
             tools_scroll: 0,
             widgets_scroll: 0,
+            widgets_search: String::new(),
+            widgets_search_focused: false,
+            inspector: Inspector::default(),
+            inspector_visible: 8,
             last_layer_click: None,
             startup_dir,
             session_dir: None,

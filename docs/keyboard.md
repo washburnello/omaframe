@@ -30,6 +30,7 @@ encode `Ctrl-,`; use `F2` for Options there.
 | `Ctrl-A` | select all |
 | `Ctrl-P` | toggle dark/light preview |
 | `Ctrl-T` | highlight the Tools panel and its keys |
+| `Ctrl-W` | focus the Widgets panel search (kind list) |
 | `Ctrl-Q` | quit |
 | `Tab` / `Shift-Tab` | next / previous layer |
 | `PageUp` / `PageDown` | previous / next palette tab |
@@ -71,6 +72,37 @@ palette or with `/` search.
 While a Text session is live the whole keyboard belongs to the text: letters,
 digits and `Space` type, `Enter` commits, `Shift-Enter` inserts a newline, and
 `Esc` ends the session.
+
+## Widget inspector
+
+With exactly one widget selected the right-hand Widgets panel becomes the
+Inspector for that widget. Fields follow the kind's schema, list props
+expand inline, and a Colours section lists the kind's roles with their
+resolved theme names. Deselect or select something else to get the widget
+list back.
+
+| Key / click | Action |
+|---|---|
+| click a field, or `Enter` on a focused row | edit a text/int value, toggle a bool, cycle an enum |
+| typing | edit inline; the canvas and panel preview live |
+| `Left` / `Right` | move the text caret; step an int within its range (the wheel steps too) |
+| `Enter` / click elsewhere | commit the edit as one undo entry |
+| `Esc` | cancel the edit and leave the row |
+| `Up` / `Down` | move between rows |
+| `Tab` / `Shift-Tab` | next / previous record column (wraps); plain items move to the next row |
+| `Alt-Up` / `Alt-Down` | reorder the focused list item |
+| right-click | cycle an enum or colour backwards; reset a colour role override |
+| list-item `x` | remove that item |
+| `+ add` row | append an item |
+
+Clicking a bool toggles it; an enum cycles forward on left-click and
+backwards on right-click. Every committed change is one undo entry.
+`Ctrl-Z` / `Ctrl-Y` discard a live edit before undoing/redoing; other
+`Ctrl` chords commit it first.
+
+The widget list's own search is at the top of the panel: click it or press
+`Ctrl-W`, type to filter by kind or category, `Enter` leaves, `Esc` clears
+and leaves. (`/` still belongs to the palette search.)
 
 ## Palette-only actions
 

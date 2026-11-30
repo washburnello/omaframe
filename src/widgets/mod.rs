@@ -495,6 +495,75 @@ pub fn is_container(kind: &str) -> bool {
     kind_for(kind).is_some_and(|k| k.container)
 }
 
+/// Widgets-panel group for a kind.
+pub fn category(kind: &str) -> &'static str {
+    match kind {
+        "window" | "dialog" | "tabs" | "group" => "Containers",
+        "list" | "table" | "tree" | "menu" | "menubar" | "statusbar" | "keyhints"
+        | "breadcrumb" => "Data",
+        _ => "Controls",
+    }
+}
+
+/// Roles the inspector offers for a kind: only what that renderer actually
+/// paints with, in a stable reading order (structure first). The kind's
+/// fallback role map stays the resolution table; this is the editable
+/// surface.
+pub fn kind_roles(kind: &str) -> Vec<&'static str> {
+    let roles: &[&str] = match kind {
+        "window" => &["border", "title", "dim", "err", "close"],
+        "dialog" => &["border", "title", "text", "selected_fg", "selected_bg"],
+        "tabs" => &["text", "dim", "selected_fg", "selected_bg", "border"],
+        "group" => &["dim", "title", "border"],
+        "list" => &["text", "dim", "selected_fg", "selected_bg"],
+        "table" => &["header", "border", "dim", "text", "selected_fg", "selected_bg"],
+        "tree" => &["text", "dim", "selected_fg", "selected_bg"],
+        "menu" => &["border", "text", "dim", "hotkey", "selected_fg", "selected_bg"],
+        "menubar" => &["text", "dim", "selected_fg", "selected_bg"],
+        "statusbar" => &["text", "bar_bg", "dim", "mode_fg", "mode_bg"],
+        "keyhints" => &["hotkey", "dim"],
+        "breadcrumb" => &["text", "dim", "title"],
+        "input" => &["text", "accent", "placeholder", "dim"],
+        "button" => &["text", "selected_fg", "selected_bg"],
+        "checkbox" | "radio" | "toggle" => &["text", "ok"],
+        "dropdown" => &["text", "accent"],
+        "slider" => &["dim", "accent", "fill"],
+        "progress" => &["dim", "fill", "empty", "text"],
+        "sparkline" => &["fill"],
+        "spinner" => &["accent", "text"],
+        "scrollbar" => &["thumb", "track"],
+        "divider" => &["border", "title"],
+        _ => &[],
+    };
+    roles.to_vec()
+}
+
+/// Resolved theme name for one role: instance `roles` → `props.fg` for body
+/// text → kind skin → style roles → kind default → `foreground`.
+pub fn role_name(widget: &WidgetInstance, role: &str) -> String {
+    if let Some(name) = widget.roles.get(role) {
+        return name.clone();
+    }
+    if role == "text" {
+        if let Some(name) = widget.text("fg").filter(|s| !s.is_empty()) {
+            return name.to_string();
+        }
+    }
+    let style = default_style();
+    if let Some(name) = style.skin(&widget.kind).and_then(|skin| skin.role(role)) {
+        return name.to_string();
+    }
+    if let Some(name) = style.role(role) {
+        return name.to_string();
+    }
+    if let Some(kind) = kind_for(&widget.kind) {
+        if let Some((_, name)) = kind.roles.iter().find(|(r, _)| *r == role) {
+            return (*name).to_string();
+        }
+    }
+    "foreground".to_string()
+}
+
 /// Default props for a freshly armed kind: schema defaults plus the base ink.
 pub fn default_props(kind: &str) -> BTreeMap<String, PropValue> {
     let mut props = schema::default_props(kind);
@@ -952,11 +1021,20 @@ mod tests {
                 "window lacks {corner}: {window:?}"
             );
         }
-        for kind in ["button", "input", "dropdown", "tabs", "progress"] {
+        for kind in ["button", "input", "dropdown", "progress"] {
             let g = glyphs(kind);
             assert!(g.contains(&'['), "{kind} lost [");
             assert!(g.contains(&']'), "{kind} lost ]");
         }
+        // Bracket tabs are opt-in now; the shape still survives the min size.
+        let mut tabs = default_props("tabs");
+        tabs.insert("style".to_string(), PropValue::Text("bracket".to_string()));
+        let (tw, th) = min_size("tabs");
+        let g: Vec<char> = cells_for("tabs", tw, th, &tabs)
+            .into_iter()
+            .map(|(_, c)| c.ch.chars().next().unwrap())
+            .collect();
+        assert!(g.contains(&'[') && g.contains(&']'), "bracket tabs: {g:?}");
         assert!(glyphs("progress").contains(&'█'));
         let radio = glyphs("radio");
         assert!(radio.contains(&'(') && radio.contains(&')'));
@@ -1023,6 +1101,7 @@ mod tests {
     fn render_label_and_colors() {
         let mut p = props("checkbox", "no", "unchecked");
         p.insert("fg".to_string(), PropValue::Text("red".to_string()));
+        p.insert("checked".to_string(), PropValue::Bool(false));
         let cells = cells_for("checkbox", 9, 1, &p);
         assert_eq!(row_of("checkbox", 9, 1, &p), "[ ] no   ");
         // The ink prop paints body text; structure keeps its role colour.

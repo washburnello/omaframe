@@ -1,183 +1,341 @@
-//! Widgets panel: the stamp-kind rows, the armed-row highlight and the
-//! panel scrollbar.
+//! Widgets panel: the search row, category headers, kind rows with a live
+//! mini preview, and the panel scrollbar. With exactly one widget selected
+//! the same box becomes the Inspector (see `panels/inspector.rs`).
 
 use ratatui::{
-    style::Style,
+    layout::Rect,
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
     Frame,
 };
 
+use omaframe::model::Cell;
 use omaframe::theme;
+use omaframe::widgets;
 
-use crate::app::App;
-use crate::ui::frame::{disp_w, paint_bar, panel_frame, tool_var, truncate_to};
+use crate::app::{App, WidgetsRow};
+use crate::ui::frame::{disp_w, paint_bar, panel_frame, tool_var, truncate_ellipsis, truncate_to};
 use crate::ui::geometry::{
-    contains, hit_bar, outer_of, scrollbar_geom, BarHit, LayoutAreas,
+    clamp_scroll, contains, hit_bar, outer_of, scrollbar_geom, BarHit, LayoutAreas,
 };
 
-/// Widgets panel: stamp-kind rows from [`widget_kinds`], click to arm
-/// (Shift keeps it armed for repeats — see [`App::arm_widget`]). The armed
-/// row is a full-bleed accent block; the list scrolls under the same
-/// overflow-only bar as the layers panel.
-pub(crate) fn render_widgets_panel(
-    f: &mut Frame,
-    areas: &LayoutAreas,
-    app: &App,
-    t: &theme::Theme,
-) {
-    let outer = outer_of(areas.widget_rows);
-    let w = areas.widget_rows.width as usize;
-    if outer.height < 3 || w == 0 {
-        return;
-    }
-    panel_frame(f, outer, "Widgets", false, t);
-    let kinds = crate::app::widget_kinds();
-    let total = kinds.len();
-    let gh = areas.widget_rows.height as usize;
-    let bar_here = scrollbar_geom(total, app.widgets_scroll, gh).is_some();
-    let cw = if bar_here { w.saturating_sub(1) } else { w };
-    // Clamp the window so a shrink never strands blank rows on screen.
-    let scroll = app.widgets_scroll.min(total.saturating_sub(gh.max(1)));
-    let mut lines: Vec<Line> = Vec::new();
-    for r in 0..gh {
-        let Some(kind) = kinds.get(scroll + r) else {
-            lines.push(Line::from(""));
-            continue;
-        };
-        let armed = app.pending_widget.as_deref() == Some(kind.as_str());
-        if armed {
-            let paint = Style::default().bg(t.accent).fg(tool_var(t, "background"));
-            let filler = Style::default().fg(t.accent).bg(t.accent);
-            let name = truncate_to(kind, cw.saturating_sub(2));
-            let used = 2 + disp_w(&name);
-            let mut spans = vec![
-                Span::styled("  ".to_string(), filler),
-                Span::styled(name, paint),
-            ];
-            if used < cw {
-                spans.push(Span::styled(" ".repeat(cw - used), filler));
-            }
-            lines.push(Line::from(spans));
-            continue;
-        }
-        let text = truncate_to(&format!("  {kind}"), cw);
-        let used = disp_w(&text);
-        let mut line = Line::from(vec![Span::styled(
-            text,
-            Style::default().fg(tool_var(t, "foreground")),
-        )]);
-        if used < cw {
-            line.spans
-                .push(Span::styled(" ".repeat(cw - used), Style::default()));
-        }
-        lines.push(line);
-    }
-    if bar_here {
-        paint_bar(
-            &mut lines,
-            gh,
-            scrollbar_geom(total, scroll, gh),
-            Style::default().fg(tool_var(t, "light_foreground")),
-            Style::default().fg(tool_var(t, "selection")),
-        );
-    }
-    f.render_widget(Paragraph::new(lines), areas.widget_rows);
+/// Search row + divider above the scrollable kind list.
+const LIST_TOP: u16 = 2;
+/// Kind-name column, leading space included (previews take the rest).
+const NAME_W: usize = 10;
+
+/// Inner rect of the kind list, below the search row and divider.
+pub fn widgets_list_rect(areas: &LayoutAreas) -> Rect {
+    Rect::new(
+        areas.widget_rows.x,
+        areas.widget_rows.y.saturating_add(LIST_TOP),
+        areas.widget_rows.width,
+        areas.widget_rows.height.saturating_sub(LIST_TOP),
+    )
 }
 
-/// Map a click in the Widgets panel to a stamp-kind index (scroll
-/// window aware). Bar-column clicks miss here (callers consult the bar
-/// first, mirroring the other panels).
-pub fn hit_widgets(
-    areas: &LayoutAreas,
-    n_kinds: usize,
-    content_w: usize,
-    scroll: usize,
-    col: u16,
-    row: u16,
-) -> Option<usize> {
-    if !contains(areas.widget_rows, col, row) {
-        return None;
-    }
-    let off = col.saturating_sub(areas.widget_rows.x) as usize;
-    if off >= content_w {
-        return None;
-    }
-    let idx = scroll + (row - areas.widget_rows.y) as usize;
-    if idx < n_kinds {
-        Some(idx)
-    } else {
-        None
-    }
+/// Visible list rows (the search row and divider are chrome).
+pub fn widgets_list_visible(areas: &LayoutAreas) -> usize {
+    areas.widget_rows.height.saturating_sub(LIST_TOP) as usize
 }
 
-/// Content width of the Widgets panel (inner width minus the scrollbar
-/// column when visible). Shared by render and hit-testing.
-pub fn widgets_content_w(areas: &LayoutAreas, n_kinds: usize, scroll: usize) -> usize {
-    let w = areas.widget_rows.width as usize;
-    let gh = areas.widget_rows.height as usize;
-    if scrollbar_geom(n_kinds, scroll, gh).is_some() {
+/// Scrollbar cells for the kind list.
+pub fn widgets_bar_total(app: &App) -> usize {
+    app.widgets_rows().len()
+}
+
+/// Content width of the kind list (inner width minus the scrollbar column
+/// when visible). Shared by render and hit-testing.
+pub fn widgets_content_w(areas: &LayoutAreas, app: &App) -> usize {
+    let w = widgets_list_rect(areas).width as usize;
+    let gh = widgets_list_visible(areas);
+    let scroll = clamp_scroll(app.widgets_scroll, widgets_bar_total(app), gh);
+    if scrollbar_geom(widgets_bar_total(app), scroll, gh).is_some() {
         w.saturating_sub(1)
     } else {
         w
     }
 }
 
-/// Widgets-panel scrollbar clicks.
-pub fn hit_widgets_bar(
-    areas: &LayoutAreas,
-    n_kinds: usize,
-    scroll: usize,
-    col: u16,
-    row: u16,
-) -> Option<BarHit> {
-    hit_bar(areas.widget_rows, n_kinds, scroll, col, row)
+/// Map a click in the Widgets panel's kind list to its kind key.
+pub fn hit_widgets(areas: &LayoutAreas, app: &App, col: u16, row: u16) -> Option<&'static str> {
+    let list = widgets_list_rect(areas);
+    if !contains(list, col, row) {
+        return None;
+    }
+    let rows = app.widgets_rows();
+    let cw = widgets_content_w(areas, app);
+    if col.saturating_sub(list.x) as usize >= cw {
+        return None;
+    }
+    let scroll = clamp_scroll(app.widgets_scroll, rows.len(), widgets_list_visible(areas));
+    let idx = scroll + (row - list.y) as usize;
+    match rows.get(idx) {
+        Some(WidgetsRow::Kind(kind)) => Some(kind),
+        _ => None,
+    }
+}
+
+/// Search-field click (every state): focuses the filter for typing.
+pub fn hit_widgets_search(areas: &LayoutAreas, col: u16, row: u16) -> bool {
+    let search = Rect::new(
+        areas.widget_rows.x,
+        areas.widget_rows.y,
+        areas.widget_rows.width,
+        1,
+    );
+    contains(search, col, row)
+}
+
+/// Widgets-list scrollbar clicks.
+pub fn hit_widgets_bar(areas: &LayoutAreas, app: &App, col: u16, row: u16) -> Option<BarHit> {
+    hit_bar(
+        widgets_list_rect(areas),
+        widgets_bar_total(app),
+        app.widgets_scroll,
+        col,
+        row,
+    )
 }
 
 pub fn over_widgets(areas: &LayoutAreas, col: u16, row: u16) -> bool {
     contains(areas.widget_rows, col, row)
 }
 
+pub(crate) fn render_widgets_panel(
+    f: &mut Frame,
+    areas: &LayoutAreas,
+    app: &App,
+    t: &theme::Theme,
+) {
+    if app.inspected_widget_id().is_some() {
+        super::inspector::render_inspector(f, areas, app, t);
+        return;
+    }
+    let outer = outer_of(areas.widget_rows);
+    let w = areas.widget_rows.width as usize;
+    if outer.height < 3 || w == 0 {
+        return;
+    }
+    panel_frame(f, outer, "Widgets", false, t);
+    render_search(f, areas, app, t);
+    // Divider under the search row, same language as the palette column.
+    let edge = Style::default().fg(tool_var(t, "yellow"));
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("├", edge),
+            Span::styled(
+                "─".repeat(outer.width.saturating_sub(2) as usize),
+                Style::default().fg(tool_var(t, "selection")),
+            ),
+            Span::styled("┤", edge),
+        ])),
+        Rect::new(
+            outer.x,
+            areas.widget_rows.y.saturating_add(1),
+            outer.width,
+            1,
+        ),
+    );
+    render_list(f, areas, app, t);
+}
+
+/// Search row: magnifier + query/caret or placeholder, plus the match count.
+fn render_search(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) {
+    let w = areas.widget_rows.width as usize;
+    let total = app.widgets_rows().iter().filter(|r| matches!(r, WidgetsRow::Kind(_))).count();
+    let icon = Style::default().fg(tool_var(t, "accent"));
+    let query = Style::default().fg(tool_var(t, "foreground"));
+    let secondary = Style::default().fg(tool_var(t, "dark_foreground"));
+    let placeholder = Style::default().fg(tool_var(t, "selection"));
+    let spans = if app.widgets_search_focused {
+        vec![
+            Span::styled(" ", icon),
+            Span::styled(app.widgets_search.clone(), query),
+            Span::styled("█", icon),
+            Span::styled(format!(" {total}"), secondary),
+        ]
+    } else if app.widgets_search.is_empty() {
+        vec![
+            Span::styled(" ", icon),
+            Span::styled("search...", placeholder),
+            Span::styled(format!(" {total}"), placeholder),
+        ]
+    } else {
+        vec![
+            Span::styled(" ", icon),
+            Span::styled(app.widgets_search.clone(), query),
+            Span::styled(format!(" {total}"), secondary),
+        ]
+    };
+    let mut line = Line::from(spans);
+    let mut width: usize = line.spans.iter().map(|s| disp_w(&s.content)).sum();
+    while width > w && line.spans.len() > 1 {
+        if let Some(last) = line.spans.pop() {
+            width -= disp_w(&last.content);
+        }
+    }
+    f.render_widget(
+        Paragraph::new(line),
+        Rect::new(areas.widget_rows.x, areas.widget_rows.y, w as u16, 1),
+    );
+}
+
+fn render_list(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) {
+    let list = widgets_list_rect(areas);
+    let gh = list.height as usize;
+    if gh == 0 {
+        return;
+    }
+    let rows = app.widgets_rows();
+    let scroll = clamp_scroll(app.widgets_scroll, rows.len(), gh);
+    let cw = widgets_content_w(areas, app);
+    let name_w = NAME_W.min(cw.saturating_sub(2));
+    let preview_w = cw.saturating_sub(name_w + 2);
+    let armed = app.pending_widget.as_deref();
+    let kind_style = Style::default().fg(tool_var(t, "foreground"));
+    let header_style = Style::default().fg(tool_var(t, "dark_foreground"));
+    let block_fill = Style::default()
+        .fg(tool_var(t, "background"))
+        .bg(t.accent);
+    let mut lines: Vec<Line> = Vec::new();
+    if rows.is_empty() {
+        lines.push(Line::from(Span::styled(
+            " no match",
+            Style::default().fg(tool_var(t, "dark_foreground")),
+        )));
+    }
+    let visible_rows = if rows.is_empty() { 0 } else { gh };
+    for r in 0..visible_rows {
+        let Some(row) = rows.get(scroll + r) else {
+            lines.push(Line::from(""));
+            continue;
+        };
+        match row {
+            WidgetsRow::Header(name) => {
+                let text = truncate_to(&format!(" ~{name}~"), cw);
+                let used = disp_w(&text);
+                let mut line = Line::from(Span::styled(text, header_style));
+                if used < cw {
+                    line.spans
+                        .push(Span::styled(" ".repeat(cw - used), Style::default()));
+                }
+                lines.push(line);
+            }
+            WidgetsRow::Kind(kind) => {
+                let is_armed = armed == Some(*kind);
+                let name = truncate_ellipsis(&format!(" {}", kind), name_w);
+                if is_armed {
+                    let used = disp_w(&name);
+                    let mut spans = vec![Span::styled(name, block_fill)];
+                    if used < cw {
+                        spans.push(Span::styled(
+                            " ".repeat(cw - used),
+                            Style::default().fg(tool_var(t, "background")).bg(t.accent),
+                        ));
+                    }
+                    lines.push(Line::from(spans));
+                    continue;
+                }
+                let used = disp_w(&name);
+                let mut line = Line::from(Span::styled(name, kind_style));
+                let mut current = used;
+                if preview_w > 0 {
+                    line.spans.push(Span::styled(" ", Style::default()));
+                    line.spans.extend(preview_spans(kind, preview_w as u32, t));
+                    current += 1 + preview_w;
+                }
+                if current < cw {
+                    line.spans
+                        .push(Span::styled(" ".repeat(cw - current), Style::default()));
+                }
+                lines.push(line);
+            }
+        }
+    }
+    paint_bar(
+        &mut lines,
+        gh,
+        scrollbar_geom(rows.len(), scroll, gh),
+        Style::default().fg(tool_var(t, "light_foreground")),
+        Style::default().fg(tool_var(t, "selection")),
+    );
+    f.render_widget(Paragraph::new(lines), list);
+}
+
+/// One-row live preview of a kind at its default props, clipped to `w`.
+fn preview_spans(kind: &str, w: u32, t: &theme::Theme) -> Vec<Span<'static>> {
+    let cells = widgets::cells_for(kind, w, 1, &widgets::default_props(kind));
+    let mut grid: Vec<Option<Cell>> = vec![None; w as usize];
+    for ((x, y), cell) in cells {
+        if y == 0 && x >= 0 && (x as u32) < w {
+            grid[x as usize] = Some(cell);
+        }
+    }
+    grid.into_iter()
+        .map(|cell| match cell {
+            Some(cell) => {
+                let mut style = Style::default().fg(theme::resolve(cell.fg, t));
+                if let Some(bg) = &cell.bg {
+                    style = style.bg(theme::resolve(bg, t));
+                }
+                if cell.bold {
+                    style = style.add_modifier(Modifier::BOLD);
+                }
+                if cell.italic {
+                    style = style.add_modifier(Modifier::ITALIC);
+                }
+                Span::styled(cell.ch, style)
+            }
+            None => Span::styled(" ", Style::default()),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use ratatui::layout::Rect;
+    use ratatui::layout::Rect as TRect;
 
     use crate::ui::geometry::compute_layout;
     use crate::ui::test_support::{harness, render_to_buf, screen_text};
 
     #[test]
     fn widgets_panel_arms_and_scrolls() {
-        use crate::app::widget_kinds;
         let (mut app, t) = harness();
-        let kinds = widget_kinds();
         let buf = render_to_buf(&mut app, &t);
-        let areas = compute_layout(Rect::new(0, 0, 80, 24), 3, app.palette_tab);
+        let areas = compute_layout(TRect::new(0, 0, 80, 24), 3, app.palette_tab);
         let screen = screen_text(&buf);
         assert!(screen.contains("╭─┐Widgets┌"), "frame:\n{screen}");
-        assert!(screen.contains("window"), "kinds render:\n{screen}");
-        let n = kinds.len();
-        let cw = widgets_content_w(&areas, n, 0);
-        let y0 = areas.widget_rows.y;
+        assert!(screen.contains("~Containers~"), "headers:\n{screen}");
+        // The first list row is the Containers header; `window` follows.
+        let list = widgets_list_rect(&areas);
+        let cw = widgets_content_w(&areas, &app);
+        assert_eq!(hit_widgets(&areas, &app, list.x + 2, list.y), None, "header");
         assert_eq!(
-            hit_widgets(&areas, n, cw, 0, areas.widget_rows.x + 2, y0),
-            Some(0)
+            hit_widgets(&areas, &app, list.x + 2, list.y + 1),
+            Some("window")
         );
         assert_eq!(
-            hit_widgets(&areas, n, cw, 0, areas.widget_rows.x + cw as u16 - 1, y0),
-            Some(0),
-            "trailing spacer still hits its row"
+            hit_widgets(&areas, &app, list.x + cw as u16 - 1, list.y + 1),
+            Some("window"),
+            "trailing cell still hits its row"
         );
+        // Search row focuses on click.
+        assert!(hit_widgets_search(&areas, areas.widget_rows.x, areas.widget_rows.y));
         // Armed row renders an accent block.
         app.arm_widget("window");
         let buf = render_to_buf(&mut app, &t);
-        assert_eq!(buf[(areas.widget_rows.x, y0)].bg, t.accent);
+        assert_eq!(buf[(list.x, list.y + 1)].bg, t.accent);
         // Wheel math clamps like the layers list.
-        app.scroll_widgets(9999, n, areas.widget_rows.height as usize);
-        let max = n.saturating_sub((areas.widget_rows.height as usize).max(1));
+        let total = widgets_bar_total(&app);
+        let visible = widgets_list_visible(&areas);
+        app.scroll_widgets(9999, total, visible);
+        let max = total.saturating_sub(visible.max(1));
         assert_eq!(app.widgets_scroll, max);
-        app.scroll_widgets(-9999, n, areas.widget_rows.height as usize);
+        app.scroll_widgets(-9999, total, visible);
         assert_eq!(app.widgets_scroll, 0);
     }
 }

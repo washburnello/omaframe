@@ -6,10 +6,71 @@ use omaframe::widgets;
 
 use super::*;
 
+/// One Widgets-panel list row: a category header or a stamp kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WidgetsRow {
+    Header(&'static str),
+    Kind(&'static str),
+}
+
 impl App {
     /// Active widget kinds in panel order.
     fn widget_kind_list() -> Vec<String> {
         widgets::kinds().iter().map(|k| k.key.to_string()).collect()
+    }
+
+    /// Filtered Widgets-panel rows: category headers (Containers / Data /
+    /// Controls) over the kinds that match the search, in registry order.
+    pub fn widgets_rows(&self) -> Vec<WidgetsRow> {
+        let query = self.widgets_search.trim().to_lowercase();
+        let mut rows = Vec::new();
+        let mut current = "";
+        for kind in widgets::kinds() {
+            let category = widgets::category(kind.key);
+            let matches = query.is_empty()
+                || kind.key.to_lowercase().contains(&query)
+                || category.to_lowercase().contains(&query);
+            if !matches {
+                continue;
+            }
+            if category != current {
+                rows.push(WidgetsRow::Header(category));
+                current = category;
+            }
+            rows.push(WidgetsRow::Kind(kind.key));
+        }
+        rows
+    }
+
+    pub fn focus_widgets_search(&mut self) {
+        if self.inspected_widget_id().is_some() {
+            self.set_status("widget search · clear the selection to filter the list");
+            return;
+        }
+        self.widgets_search_focused = true;
+        self.set_status("widget search · type to filter · Esc clears");
+    }
+
+    pub fn unfocus_widgets_search(&mut self) {
+        self.widgets_search_focused = false;
+    }
+
+    pub fn clear_widgets_search(&mut self) {
+        self.widgets_search.clear();
+        self.widgets_search_focused = false;
+        self.widgets_scroll = 0;
+    }
+
+    pub fn push_widgets_search(&mut self, c: char) {
+        if !c.is_control() {
+            self.widgets_search.push(c);
+            self.widgets_scroll = 0;
+        }
+    }
+
+    pub fn pop_widgets_search(&mut self) {
+        self.widgets_search.pop();
+        self.widgets_scroll = 0;
     }
 
     /// Stamp rect for an anchor→cursor drag: a click falls back to the

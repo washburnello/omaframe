@@ -315,6 +315,8 @@ fn legacy_props(
             if style == "typing" {
                 p.insert("value".to_string(), PropValue::Text(label));
             }
+            // Old files baked the bracket shape; keep it byte-identical.
+            p.insert("style".to_string(), PropValue::Text("bracket".to_string()));
             p
         }
         "dropdown" => {
@@ -364,6 +366,8 @@ fn legacy_props(
                     PropValue::Text("Tab2".to_string()),
                 ]),
             );
+            // Old files baked the bracket shape; keep it byte-identical.
+            p.insert("style".to_string(), PropValue::Text("bracket".to_string()));
             p
         }
         "progress" => {

@@ -120,12 +120,21 @@ fn check_scroll_thumbs(
     ) {
         return Some(d);
     }
-    grab(
-        app::ScrollBar::Widgets,
-        areas.widget_rows,
-        app::widget_kinds().len(),
-        app.widgets_scroll,
-    )
+    if app.inspected_widget_id().is_some() {
+        grab(
+            app::ScrollBar::Widgets,
+            areas.widget_rows,
+            app.inspector_rows().len(),
+            app.inspector_scroll(),
+        )
+    } else {
+        grab(
+            app::ScrollBar::Widgets,
+            ui::widgets_list_rect(areas),
+            ui::widgets_bar_total(app),
+            app.widgets_scroll,
+        )
+    }
 }
 
 /// Live thumb drag for a panel bar (dialog drags run through the modal gate
@@ -135,11 +144,13 @@ fn apply_scroll_drag(app: &mut App, areas: &LayoutAreas, row: u16) {
     let Some(drag) = app.scroll_drag else { return };
     let cols = ui::palette_grid_cols(areas).max(1);
     let palette_rows = app.palette_visible().len().div_ceil(cols);
+    let inspecting = app.inspected_widget_id().is_some();
     let (total, rect) = match drag.kind {
         app::ScrollBar::Colors => (ui::colors_total_rows(), areas.colors),
         app::ScrollBar::Palette => (palette_rows, areas.palette_grid),
         app::ScrollBar::Layers => (1 + app.doc.layers.len(), areas.layer_rows),
-        app::ScrollBar::Widgets => (app::widget_kinds().len(), areas.widget_rows),
+        app::ScrollBar::Widgets if inspecting => (app.inspector_rows().len(), areas.widget_rows),
+        app::ScrollBar::Widgets => (ui::widgets_bar_total(app), ui::widgets_list_rect(areas)),
         app::ScrollBar::Dialog => return,
     };
     // Signed track row below the ▲ (overshoot clamps inside the math).
@@ -153,6 +164,7 @@ fn apply_scroll_drag(app: &mut App, areas: &LayoutAreas, row: u16) {
         app::ScrollBar::Colors => app.colors_scroll = scroll,
         app::ScrollBar::Palette => app.palette_scroll = scroll,
         app::ScrollBar::Layers => app.layers_scroll = scroll,
+        app::ScrollBar::Widgets if inspecting => app.set_inspector_scroll(scroll),
         app::ScrollBar::Widgets => app.widgets_scroll = scroll,
         app::ScrollBar::Dialog => {}
     }
@@ -180,6 +192,11 @@ pub(crate) fn handle_mouse(
     if app.file_dialog.is_some() || app.unsaved.is_some() {
         handle_modal_mouse(app, term, kind, col, row);
         return;
+    }
+    app.sync_inspector();
+    if matches!(kind, MouseEventKind::Down(_)) {
+        let inside = app.inspected_widget_id().is_some() && ui::over_widgets(areas, col, row);
+        app.inspector_blur_outside(inside);
     }
     let shift = mods.contains(KeyModifiers::SHIFT);
     let alt = mods.contains(KeyModifiers::ALT);
@@ -349,27 +366,48 @@ fn handle_tools_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) ->
 }
 
 fn handle_widgets_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) -> bool {
-    let kinds = app::widget_kinds();
-    let n = kinds.len();
-    let cw = ui::widgets_content_w(areas, n, app.widgets_scroll);
-    let visible = areas.widget_rows.height as usize;
-    if let Some(idx) = ui::hit_widgets(areas, n, cw, app.widgets_scroll, col, row) {
-        if let Some(kind) = kinds.get(idx) {
-            app.arm_widget(kind);
+    if app.inspected_widget_id().is_some() {
+        let total = app.inspector_rows().len();
+        let visible = areas.widget_rows.height as usize;
+        if let Some(bar) = ui::hit_inspector_bar(areas, app, col, row) {
+            match bar {
+                ui::BarHit::Up => app.scroll_inspector(-1, total, visible),
+                ui::BarHit::Down => app.scroll_inspector(1, total, visible),
+                ui::BarHit::Jump(tr) => {
+                    app.set_inspector_scroll(ui::bar_track_target(total, visible, tr));
+                }
+            }
+            return true;
         }
+        if let Some(hit) = ui::hit_inspector(areas, app, col, row) {
+            if let Some(entry) = app.inspector_rows().get(hit.row).cloned() {
+                app.inspector_click(entry, false, hit.delete);
+            }
+            return true;
+        }
+        return ui::over_widgets(areas, col, row);
+    }
+    if ui::hit_widgets_search(areas, col, row) {
+        app.focus_widgets_search();
         return true;
     }
-    if let Some(bar) = ui::hit_widgets_bar(areas, n, app.widgets_scroll, col, row) {
+    let total = ui::widgets_bar_total(app);
+    let visible = ui::widgets_list_visible(areas);
+    if let Some(bar) = ui::hit_widgets_bar(areas, app, col, row) {
         match bar {
-            ui::BarHit::Up => app.scroll_widgets(-1, n, visible),
-            ui::BarHit::Down => app.scroll_widgets(1, n, visible),
+            ui::BarHit::Up => app.scroll_widgets(-1, total, visible),
+            ui::BarHit::Down => app.scroll_widgets(1, total, visible),
             ui::BarHit::Jump(tr) => {
-                app.widgets_scroll = ui::bar_track_target(n, visible, tr);
+                app.widgets_scroll = ui::bar_track_target(total, visible, tr);
             }
         }
         return true;
     }
-    false
+    if let Some(kind) = ui::hit_widgets(areas, app, col, row) {
+        app.arm_widget(kind);
+        return true;
+    }
+    ui::over_widgets(areas, col, row)
 }
 
 /// Layers panel: title-bar reorder arrows, then the scrollbar, then rows.
@@ -532,6 +570,14 @@ fn handle_right_down(
         }
         return;
     }
+    if app.inspected_widget_id().is_some() {
+        if let Some(hit) = ui::hit_inspector(areas, app, col, row) {
+            if let Some(entry) = app.inspector_rows().get(hit.row).cloned() {
+                app.inspector_click(entry, true, hit.delete);
+            }
+            return;
+        }
+    }
     if let Some(pos) = ui::hit_canvas(areas, app, col, row) {
         match app.tool {
             Tool::Pencil => {
@@ -591,11 +637,17 @@ fn handle_wheel(
             areas.layer_rows.height as usize,
         );
     } else if ui::over_widgets(areas, col, row) {
-        app.scroll_widgets(
-            dir,
-            app::widget_kinds().len(),
-            areas.widget_rows.height as usize,
-        );
+        if app.inspected_widget_id().is_some() {
+            if app.inspector_edit_is_int() {
+                app.inspector_cursor(dir);
+            } else {
+                let total = app.inspector_rows().len();
+                app.scroll_inspector(dir, total, areas.widget_rows.height as usize);
+            }
+        } else {
+            let total = ui::widgets_bar_total(app);
+            app.scroll_widgets(dir, total, ui::widgets_list_visible(areas));
+        }
     } else if ui::over_colors(areas, col, row) {
         app.scroll_colors(
             dir,

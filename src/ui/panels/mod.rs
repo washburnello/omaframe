@@ -3,6 +3,7 @@
 
 mod canvas;
 mod colors;
+mod inspector;
 mod layers;
 mod menu;
 mod palette;
@@ -11,6 +12,7 @@ mod widgets;
 
 pub(crate) use canvas::*;
 pub(crate) use colors::*;
+pub(crate) use inspector::*;
 pub(crate) use layers::*;
 pub(crate) use menu::*;
 pub(crate) use palette::*;

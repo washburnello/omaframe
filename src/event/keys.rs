@@ -81,6 +81,54 @@ fn handle_help_key(app: &mut App, code: KeyCode) {
     }
 }
 
+/// Widgets-panel search: type to filter, Backspace pops, Esc clears and
+/// leaves, Enter leaves. Modifier chords fall through to their bindings.
+fn handle_widgets_search_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
+    if mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) {
+        return false;
+    }
+    match code {
+        KeyCode::Esc => app.clear_widgets_search(),
+        KeyCode::Enter => app.unfocus_widgets_search(),
+        KeyCode::Backspace => app.pop_widgets_search(),
+        KeyCode::Char(c) => app.push_widgets_search(c),
+        _ => {}
+    }
+    true
+}
+
+/// Inspector keys while it owns focus: Esc cancels/leaves, Enter commits or
+/// activates, Tab moves columns/rows, Alt+Up/Down reorders a list item.
+fn handle_inspector_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
+    if mods.intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER) {
+        return false;
+    }
+    let alt = mods.contains(KeyModifiers::ALT);
+    let editing = app.inspector_edit().is_some();
+    match code {
+        KeyCode::Esc => app.cancel_inspector_edit(),
+        KeyCode::Enter => {
+            if editing {
+                app.commit_inspector_edit();
+            } else {
+                app.inspector_activate();
+            }
+        }
+        KeyCode::Tab => app.inspector_tab(),
+        KeyCode::BackTab => app.inspector_move_focus(-1),
+        KeyCode::Up if alt => app.inspector_reorder(-1),
+        KeyCode::Down if alt => app.inspector_reorder(1),
+        KeyCode::Up => app.inspector_move_focus(-1),
+        KeyCode::Down => app.inspector_move_focus(1),
+        KeyCode::Left if editing => app.inspector_cursor(-1),
+        KeyCode::Right if editing => app.inspector_cursor(1),
+        KeyCode::Backspace if editing => app.inspector_pop_char(),
+        KeyCode::Char(c) if !alt && editing => app.inspector_push_char(c),
+        _ => return false,
+    }
+    true
+}
+
 pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
     if app.file_dialog.is_some() || app.unsaved.is_some() {
         handle_dialog_key(app, code, mods);
@@ -96,6 +144,13 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
     }
     if app.help_open {
         handle_help_key(app, code);
+        return;
+    }
+    app.sync_inspector();
+    if app.widgets_search_focused && handle_widgets_search_key(app, code, mods) {
+        return;
+    }
+    if app.inspector_owns_keys() && handle_inspector_key(app, code, mods) {
         return;
     }
     // The one key map resolves bare keys before native pencil/text handling.
@@ -163,6 +218,13 @@ fn handle_rename_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
 
 fn handle_ctrl_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
     let shift = mods.contains(KeyModifiers::SHIFT);
+    // Undo/redo discards a live edit; every other chord settles it first so
+    // saves, exports and selection changes see the committed value.
+    if matches!(code, KeyCode::Char('z' | 'Z' | 'y' | 'Y')) {
+        app.cancel_inspector_edit();
+    } else {
+        app.commit_inspector_edit();
+    }
     match code {
         KeyCode::Char('s' | 'S') => {
             if shift {
@@ -195,6 +257,7 @@ fn handle_ctrl_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         KeyCode::Char('v' | 'V') => app.paste_clipboard(),
         KeyCode::Char('p' | 'P') => app.toggle_preview(),
         KeyCode::Char('f' | 'F') => app.cycle_fg(),
+        KeyCode::Char('w' | 'W') => app.focus_widgets_search(),
         KeyCode::Char('b' | 'B') => app.cycle_bg(),
         KeyCode::Char('e' | 'E') => export_clipboard(app),
         KeyCode::Char('h' | 'H') => {

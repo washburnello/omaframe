@@ -115,6 +115,7 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         // Hover previews follow the cursor; memoized, so a stationary pointer
         // costs a generation check per frame.
         app.refresh_hover();
+        app.sync_inspector();
         terminal.draw(|f| {
             let area = f.area();
             cur = (area.width, area.height);
