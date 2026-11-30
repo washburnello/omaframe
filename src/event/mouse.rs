@@ -417,7 +417,7 @@ fn handle_layer_hit(app: &mut App, hit: LayerHit) {
         LayerHit::Add => app.add_layer(),
         LayerHit::Eye(idx) => app.toggle_layer_visible(idx),
         LayerHit::Delete(idx)
-            if idx == app.doc.active && !app.is_protected_layer(idx) =>
+            if idx == app.doc.active() && !app.is_protected_layer(idx) =>
         {
             app.arm_or_delete_layer(idx);
         }
@@ -655,7 +655,7 @@ mod tests {
         let n = app.doc.layers.len();
         handle_layer_hit(&mut app, LayerHit::Add);
         assert_eq!(app.doc.layers.len(), n + 1);
-        assert_eq!(app.doc.active, n, "add creates on top and activates");
+        assert_eq!(app.doc.active(), n, "add creates on top and activates");
         // Body click activates; an immediate second click renames.
         handle_layer_hit(&mut app, LayerHit::Body(1));
         handle_layer_hit(&mut app, LayerHit::Body(1));

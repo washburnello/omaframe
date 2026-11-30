@@ -197,7 +197,7 @@ pub(crate) fn render_layers_panel(f: &mut Frame, areas: &LayoutAreas, app: &App,
         }
         let idx = n - 1 - lr;
         let nl = &app.doc.layers[idx];
-        let active = idx == app.doc.active;
+        let active = idx == app.doc.active();
         let eye = if nl.visible { "\u{F06E}" } else { "\u{F070}" };
         if !active {
             let mut spans = vec![
@@ -331,7 +331,7 @@ mod tests {
     fn layers_panel_maps_add_then_topmost_first() {
         let (mut app, t) = harness();
         let n = app.doc.layers.len();
-        let active = app.doc.active;
+        let active = app.doc.active();
         let a = compute_layout(Rect::new(0, 0, 80, 24), n, 3);
         let y0 = a.layer_rows.y;
         let cw = layers_content_w(&a, n);

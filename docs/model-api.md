@@ -38,7 +38,7 @@ pub struct Document {
     pub name: String,
     pub grid: (u32, u32),        // (w, h); new files default 80x24
     pub layers: Vec<NamedLayer>, // >= 1
-    pub active: usize,           // index into layers; tools paint here
+    active: usize,               // private; read with active()
     pub widgets: Vec<Widget>,    // parametric stamps (§6)
     pub preview_dark: bool,      // background-surface hint, never cells
     pub palette_tab: String,     // last-active tab id, informative
@@ -53,8 +53,10 @@ pub struct NamedLayer {
 ```
 
 `Document::new` creates `Background` / `Frames` / `Text` with `Frames`
-active (index 1). Invariant: `layers` is non-empty and `active <
-layers.len()`; the loader and `set_active` maintain it.
+active (index 1). `active` is private: `active()` clamps the reported index,
+`set_active()` clamps the write, and `active_layer()`/`active_layer_mut()`
+never panic. `layers` stays public; every add/remove/reorder path clamps the
+active index through `set_active`.
 
 Validation: `fg` is a theme variable name (`[a-z][a-z0-9_]*`); `bg` is the
 same or transparent (`None`, written as `null`); `ch` is at most one spacing

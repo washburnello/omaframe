@@ -176,7 +176,7 @@ impl App {
             style,
         });
         let idx = self.doc.widgets.len() - 1;
-        let layer_idx = self.doc.active;
+        let layer_idx = self.doc.active();
         if self.history.commit_full(
             &mut self.doc,
             layer_idx,
@@ -346,7 +346,7 @@ impl App {
         if let Some(w) = self.doc.widgets.get_mut(idx) {
             w.rect = Rect::new(r.x, r.y, r.w.max(1), r.h.max(1));
         }
-        let layer_idx = self.doc.active;
+        let layer_idx = self.doc.active();
         if self.history.commit_full(
             &mut self.doc,
             layer_idx,
@@ -469,12 +469,12 @@ mod tests {
         app.end_stroke();
         assert!(matches!(app.sel.single(), Some(Ent::Widget { idx: 0, .. })));
         let r = app.doc.widgets[0].rect;
-        app.start_stroke(r.x + r.w as i32 - 1, r.y + r.h as i32 - 1, false);
+        app.start_stroke(r.x + r.w as i32, r.y + r.h as i32, false);
         app.update_stroke(11, 0, false);
         let undo_before = app.history.undo_len();
         app.end_stroke();
         assert_eq!(app.history.undo_len(), undo_before + 1, "single entry");
-        assert_eq!(app.doc.widgets[0].rect.w, 12);
+        assert_eq!(app.doc.widgets[0].rect.w, 11);
         let r = app.doc.widgets[0].rect;
         app.start_stroke(r.x + 2, r.y, false);
         app.update_stroke(r.x + 4, r.y + 2, false);

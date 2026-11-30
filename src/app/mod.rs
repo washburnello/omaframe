@@ -29,7 +29,7 @@ pub use files::{
     FileDialog,
 };
 #[allow(unused_imports)]
-pub use gesture::{Handle, HoverKey, Pick, PickMods, SelState, SelectDrag};
+pub use gesture::{Handle, HandleSet, HoverKey, Pick, PickMods, ResizeAxes, SelState, SelectDrag};
 #[allow(unused_imports)]
 pub use layers::DELETE_ARM_TIMEOUT_MS;
 #[allow(unused_imports)]

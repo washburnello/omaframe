@@ -408,7 +408,7 @@ mod tests {
         );
         let mut app = App::new(doc, None);
         app.set_sel(Sel::Set(vec![Ent::Cells {
-            layer: app.doc.active,
+            layer: app.doc.active(),
             cells: vec![(2, 2), (4, 2)],
         }]));
         app.copy_to_clipboard();
@@ -437,7 +437,7 @@ mod tests {
             .set(1, 1, Cell::new("Z", theme_name(4), None));
         let mut app = App::new(doc, None);
         app.set_sel(Sel::Set(vec![Ent::Cells {
-            layer: app.doc.active,
+            layer: app.doc.active(),
             cells: vec![(1, 1)],
         }]));
         app.cut_selection();

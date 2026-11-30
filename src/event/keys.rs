@@ -198,7 +198,7 @@ fn handle_ctrl_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         KeyCode::Char('b' | 'B') => app.cycle_bg(),
         KeyCode::Char('e' | 'E') => export_clipboard(app),
         KeyCode::Char('h' | 'H') => {
-            let idx = app.doc.active;
+            let idx = app.doc.active();
             app.toggle_layer_visible(idx);
         }
         KeyCode::Char('t' | 'T') => {
@@ -444,7 +444,7 @@ mod tests {
             .set(2, 2, Cell::new("W", PaintColor::theme("cyan"), None));
         let mut app = App::new(doc, None);
         app.set_sel(Sel::Set(vec![Ent::Cells {
-            layer: app.doc.active,
+            layer: app.doc.active(),
             cells: vec![(2, 2)],
         }]));
         let ctrl = KeyModifiers::CONTROL;

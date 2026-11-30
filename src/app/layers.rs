@@ -23,7 +23,7 @@ impl App {
         if n == 0 {
             return;
         }
-        let next = (self.doc.active as i32 + dir).rem_euclid(n) as usize;
+        let next = (self.doc.active() as i32 + dir).rem_euclid(n) as usize;
         self.set_active_layer(next);
     }
 
@@ -62,13 +62,13 @@ impl App {
             }
             n += 1;
         };
-        let before = (self.doc.layers.clone(), self.doc.active);
+        let before = (self.doc.layers.clone(), self.doc.active());
         self.doc.layers.push(omaframe::model::NamedLayer {
             name: name.clone(),
             visible: true,
             layer: Layer::new(),
         });
-        self.doc.active = self.doc.layers.len() - 1;
+        self.doc.set_active(self.doc.layers.len() - 1);
         // The selection belongs to the layer it was made on.
         self.clear_selection_state();
         self.pending_delete_layer = None;
@@ -85,7 +85,7 @@ impl App {
         if dir == 0 || self.doc.layers.len() < 2 {
             return false;
         }
-        let idx = self.doc.active;
+        let idx = self.doc.active();
         if self.is_protected_layer(idx) {
             return false;
         }
@@ -97,9 +97,9 @@ impl App {
         let Some(target) = target else {
             return false;
         };
-        let before = (self.doc.layers.clone(), self.doc.active);
+        let before = (self.doc.layers.clone(), self.doc.active());
         self.doc.layers.swap(idx, target);
-        self.doc.active = target;
+        self.doc.set_active(target);
         if self.pending_delete_layer == Some(idx) {
             self.pending_delete_layer = Some(target);
         }
@@ -132,7 +132,7 @@ impl App {
         {
             self.pending_delete_layer = None;
             self.pending_delete_at = None;
-            let before = (self.doc.layers.clone(), self.doc.active);
+            let before = (self.doc.layers.clone(), self.doc.active());
             self.doc.layers.remove(idx);
             if self.doc.layers.is_empty() {
                 // Unreachable (index 0 is protected, so len >= 1 always has
@@ -141,11 +141,11 @@ impl App {
                 return false;
             }
             let top = self.doc.layers.len() - 1;
-            if self.doc.active >= self.doc.layers.len() {
-                self.doc.active = top;
-            } else if self.doc.active > idx {
-                self.doc.active -= 1;
+            let mut next = before.1;
+            if next > idx {
+                next -= 1;
             }
+            self.doc.set_active(next.min(top));
             self.clear_selection_state();
             self.history.commit_structure(&mut self.doc, before.0, before.1, Sel::None);
             self.dirty = true;
@@ -224,7 +224,7 @@ impl App {
         if self.doc.layers[idx].name == name {
             return false;
         }
-        let before = (self.doc.layers.clone(), self.doc.active);
+        let before = (self.doc.layers.clone(), self.doc.active());
         self.doc.layers[idx].name = name;
         self.history.commit_structure(&mut self.doc, before.0, before.1, Sel::None);
         self.dirty = true;
@@ -272,16 +272,16 @@ mod tests {
     fn layers_add_delete_rename_with_undo_and_protection() {
         let mut app = App::new(test_doc(), None);
         let n = app.doc.layers.len();
-        let active0 = app.doc.active;
+        let active0 = app.doc.active();
         app.add_layer();
         assert_eq!(app.doc.layers.len(), n + 1);
         assert_eq!(app.doc.layers[n].name, "Layer 1");
         assert!(app.doc.layers[n].visible);
-        assert_eq!(app.doc.active, n);
+        assert_eq!(app.doc.active(), n);
         assert_eq!(app.history.undo_len(), 1);
         app.undo();
         assert_eq!(app.doc.layers.len(), n);
-        assert_eq!(app.doc.active, active0);
+        assert_eq!(app.doc.active(), active0);
         app.redo();
         assert_eq!(app.doc.layers[n].name, "Layer 1");
         assert!(app.start_layer_rename(n));

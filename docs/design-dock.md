@@ -189,12 +189,21 @@ Notes:
   (`foreground` glyphs, `dark_foreground` hotkey).
 - Selections on canvas are a set of entities: every selected entity's own
   cells render REVERSED (never one bbox over the whole set). Only a single
-  selected box or widget shows the 8 drag-handle cells (BOLD + accent fg).
+  selected drawn box or widget shows drag handles. Handles are screen-space
+  chrome one cell OUTSIDE the entity's rect: `◆` at each outside corner and
+  `■` at each outside side midpoint, in the `accent` role (accent fg, BOLD);
+  a hovered handle is a solid accent block (`accent` bg, `background` fg).
+  They are overlays: drawn over whatever that cell holds (art included),
+  clipped at the canvas edge, and never committed to the document. A
+  single-row widget (a kind that bakes one cell tall) offers W/E only;
+  words, lines, loose cells and multi-selections show none (they move from
+  any of their cells). Hit slop is one cell (Chebyshev, exact handle first);
+  the entity's own interior/border cells are never handles.
   The live rubber-band outline is accent fg + UNDERLINED on its border cells,
   not a filled rect. The cursor cell composes (never hides a selection); a
   copy flash adds BOLD to the selected cells.
 - Select hover (Select tool only): the picked entity's cells take accent fg
-  + UNDERLINED (no inversion); a picked handle cell is a solid accent block
+  + UNDERLINED (no inversion); a picked handle is a solid accent block
   (`accent` background, `background` foreground). Hover never changes a live
   selection's body, only adds the outline.
 - Armed delete: the `x` renders REVERSED and the spacer right of it lights

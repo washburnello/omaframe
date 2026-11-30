@@ -200,9 +200,14 @@ entity.
 ### 7.1 Press semantics
 
 1. **Handle** — only a single selected `Box` or `Widget` offers handles (a set
-   has none). A widget corner resizes it; a widget edge falls through to its
-   body move. A box handle rebakes its outline when the detected style is
-   known.
+   has none; words, lines and loose cells move from any of their cells).
+   Handles are one cell outside the entity's rect (corners + side midpoints)
+   and hit-test with one cell of slop, never stealing the entity's own
+   interior or border cells; a press on the body still moves. Widgets resize
+   by corners and edges within `widgets::min_size` (a single-row kind resizes
+   horizontally only). A box resize rebakes its outline in the box's own
+   glyph classes, reflows attached connectors and stops at its interior
+   content (§7.10).
 2. **Alt inside the selection bbox** — grabs and moves the whole set,
    whatever is underneath.
 3. **Shift-click an entity** — toggles that entity in or out of the set (box,
@@ -251,9 +256,12 @@ the union of content bounds and widget rects as the band.
 
 Each selected entity's own cells render REVERSED (the selection role); a set
 is highlighted entity by entity, never as one bbox. The live rubber band is a
-faint accent underline on its border cells. Only a single box/widget adds the
-8 drag-handle cells (BOLD + accent fg). The cursor cell composes so a selection
-never disappears under it; a live copy flash adds BOLD.
+faint accent underline on its border cells. Only a single box/widget shows
+handles: `◆` at each outside corner and `■` at each outside side midpoint in
+accent (BOLD), drawn as an overlay one cell outside the entity (clipped at the
+canvas edge, never committed). A hovered handle is a solid accent block. The
+cursor cell composes so a selection never disappears under it; a live copy
+flash adds BOLD.
 
 ### 7.5 Copy, cut, delete
 
@@ -317,10 +325,47 @@ moves, tool changes, selection changes, layer visibility, undo/redo and
 document edits.
 
 Rendering: the picked entity's cells get `accent` foreground + UNDERLINED (no
-inversion); a picked handle cell is a solid accent block. A live selection
-keeps its look and hover only adds the outline. The status line shows a short
-hint (`Box 9×5 · drag`, `Word · drag`, `Line · drag`,
-`Line tip · drag to reshape`, `Widget button 8×1 · drag`, …).
+inversion); a picked handle is a solid accent block at the handle's own
+outside cell. A live selection keeps its look and hover only adds the outline.
+The status line shows a short hint (`Box 9×5 · drag`, `Word · drag`,
+`Line · drag`, `Line tip · drag to reshape`, `Widget button 8×1 · drag`, …).
+
+### 7.10 Handles and resize
+
+Handle geometry: one cell outside each corner and side midpoint of a single
+selected drawn box or widget. Corners (`◆`) and edges (`■`) are always
+distinct; a single-axis entity offers just the two edge midpoints (a
+single-row widget kind → W/E). Hit-testing is Chebyshev distance ≤ 1, exact
+handle first, nearest otherwise; a cell inside the entity is never a handle,
+so its own body keeps the move grab. `pick` returns `Pick::Handle` for both
+hover and press, so they cannot disagree.
+
+Press/release:
+- A press on a handle starts a resize with the opposite corner/edge fixed;
+  `Shift` square-constrains corners (edge handles move one axis only). The
+  drag uses the pointer DELTA from the press cell (edge = pointer − press−edge
+  offset), so the handle's outside offset and any slop never enlarge the jump:
+  pressing E at `right + 1` and dragging +3 grows the width by exactly 3, and
+  a press with no movement leaves the rect unchanged.
+- Drawn-box minimum is 2×2 so the rebaked outline keeps its corners. The
+  outline keeps each side's glyph class from the old perimeter (light, heavy,
+  double, rounded, ASCII; mixed/mis-matched corners fall back to light or
+  ASCII) and re-runs the snap pass, so a junction that had an attached
+  connector stays a junction after the edge moves. Words and interior content
+  are never erased and are never overwritten by the new border.
+- A box shrink clamps at the bounding box of its interior content plus one
+  cell on each side, so the border can never land on (or orphan) the text it
+  frames; the status line says `resize · stops at interior content` while
+  clamped.
+- Attached connectors reflow exactly as in a move: the old run is erased and
+  redrawn from one cell outside the new perimeter anchor (clamped into that
+  side's span) to its fixed far end; the new footprint is blocked and a far
+  arrow is re-pointed.
+- Widgets resize by corners and edges within `widgets::min_size`; a kind whose
+  default bake is one row locks the vertical axis. The old bake is erased
+  exactly and the new one baked with the widget's own colours.
+- One gesture is one undo entry (unchanged release → none); the selection
+  follows the new rect.
 
 ## 8. Pan
 

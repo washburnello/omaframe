@@ -175,11 +175,16 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
     // Select-tool hover: the cells of the picked entity get an accent
     // underline; a picked handle is a solid accent block.
     let hover = app.hover.as_ref();
-    // Handle cells (corners + edge midpoints) render distinct from the body.
-    let handles: std::collections::HashSet<(i32, i32)> = app
-        .selection_handle_rect()
-        .map(|r| Handle::all(&r).into_iter().map(|(_, p)| p).collect())
+    // Handles are chrome drawn one cell outside a single selected box or
+    // widget: they never sit on (or commit to) the artwork.
+    let handles: Vec<(Handle, (i32, i32))> = app
+        .selection_handles()
+        .map(|hs| hs.positions())
         .unwrap_or_default();
+    let hovered_handle = match hover.map(|(_, p)| p) {
+        Some(Pick::Handle(h)) => Some(*h),
+        _ => None,
+    };
     let mut lines: Vec<Line> = Vec::with_capacity(ch as usize);
     for dy in 0..ch {
         let doc_y = app.viewport.1 + dy;
@@ -245,7 +250,7 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
             // Right-edge wide char (`dx == cw-1`): a width-2 glyph would
             // clip into the panel border / wrap the row, so ellipsize it
             // to a single-cell `…` (styles preserved).
-            let glyph = if dx == cw - 1 && model::is_wide(&glyph) {
+            let mut glyph = if dx == cw - 1 && model::is_wide(&glyph) {
                 "…".to_string()
             } else {
                 glyph
@@ -256,14 +261,11 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
             if in_sel || erased_preview {
                 // Selected entity cells and eraser rect previews render
                 // inverted: swap fg/bg at the terminal level, glyph kept.
-                // Handle cells add BOLD + the accent color so the 8 drag
-                // points read distinct from the selection body. The cursor
-                // cell composes too, so a selection never disappears under
-                // the cursor. A live copy flash adds BOLD to the body.
+                // The cursor cell composes too, so a selection never
+                // disappears under the cursor. A live copy flash adds BOLD
+                // to the body.
                 st = st.add_modifier(Modifier::REVERSED);
-                if in_sel && handles.contains(&(doc_x, doc_y)) {
-                    st = st.fg(t.accent).add_modifier(Modifier::BOLD);
-                } else if in_sel && app.copy_flash_live() {
+                if in_sel && app.copy_flash_live() {
                     st = st.add_modifier(Modifier::BOLD);
                 }
             } else if on_band {
@@ -272,19 +274,25 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
                 st = st.fg(t.accent).add_modifier(Modifier::UNDERLINED);
             }
             // Hover adds the outline without inverting the cell; a hovered
-            // handle is a solid accent block. Selection cells keep their
-            // inverted colours and gain only the underline.
-            if let Some((hcell, pick)) = hover {
-                if matches!(pick, Pick::Handle(_)) {
-                    if *hcell == (doc_x, doc_y) {
-                        st = Style::default().bg(t.accent).fg(t.bg);
-                    }
-                } else if pick.covers(&app.doc, doc_x, doc_y) {
+            // handle is drawn as a solid accent block below.
+            if let Some((_, pick)) = hover {
+                if !matches!(pick, Pick::Handle(_)) && pick.covers(&app.doc, doc_x, doc_y) {
                     if !(in_sel || erased_preview) {
                         st = st.fg(t.accent);
                     }
                     st = st.add_modifier(Modifier::UNDERLINED);
                 }
+            }
+            // Handle overlay: a corner diamond or edge square in the accent
+            // role, drawn over whatever the cell held. Hovering one turns it
+            // into a solid accent block.
+            if let Some((h, _)) = handles.iter().find(|(_, p)| *p == (doc_x, doc_y)) {
+                glyph = if h.is_corner() { "◆" } else { "■" }.to_string();
+                st = if hovered_handle == Some(*h) {
+                    Style::default().bg(t.accent).fg(t.bg)
+                } else {
+                    Style::default().fg(t.accent).add_modifier(Modifier::BOLD)
+                };
             }
             spans.push(Span::styled(glyph, st));
         }
@@ -351,33 +359,43 @@ mod tests {
     }
 
     #[test]
-    fn selection_handles_render_distinct_and_hit_map() {
+    fn selection_handles_render_outside_and_hit_map() {
         let (mut app, t) = harness();
         app.set_tool(Tool::Box);
-        app.start_stroke(0, 0, false);
-        app.update_stroke(6, 4, false);
+        app.start_stroke(2, 2, false);
+        app.update_stroke(8, 6, false);
         app.end_stroke();
         app.set_tool(Tool::Select);
-        app.start_stroke(3, 2, false);
+        app.start_stroke(5, 4, false);
         app.end_stroke();
-        let sel = app.selection_handle_rect().expect("box selection");
+        let hs = app.selection_handles().expect("box selection");
+        assert_eq!(
+            (hs.rect.x, hs.rect.y, hs.rect.w, hs.rect.h),
+            (2, 2, 7, 5)
+        );
         let buf = render_to_buf(&mut app, &t);
         let areas = compute_layout(Rect::new(0, 0, 80, 24), 3, 3);
         let at = |x: i32, y: i32| (areas.canvas.x + x as u16, areas.canvas.y + y as u16);
-        // Handle cells: REVERSED + BOLD + accent. Body: REVERSED only.
-        let (hx, hy) = at(sel.x, sel.y);
+        // Outside corner handle: accent diamond, not on the box's own cell.
+        let (hx, hy) = at(1, 1);
         let hcell = &buf[(hx, hy)];
-        assert!(hcell.modifier.contains(Modifier::REVERSED));
-        assert!(hcell.modifier.contains(Modifier::BOLD));
+        assert_eq!(hcell.symbol(), "◆");
         assert_eq!(hcell.fg, t.accent);
-        let (bx, by) = at(sel.x + 1, sel.y);
-        let bcell = &buf[(bx, by)];
-        assert!(bcell.modifier.contains(Modifier::REVERSED));
-        assert!(!bcell.modifier.contains(Modifier::BOLD));
-        // Screen mapping round-trips through hit_canvas + Handle::at.
-        let (cx, cy) = at(sel.x + sel.w as i32 - 1, sel.y);
-        let pos = hit_canvas(&areas, &app, cx, cy).expect("on canvas");
-        assert_eq!(Handle::at(&sel, pos.0, pos.1), Some(Handle::NE));
+        assert!(hcell.modifier.contains(Modifier::BOLD));
+        let (bx, by) = at(3, 2);
+        assert_ne!(buf[(bx, by)].symbol(), "◆");
+        assert!(!buf[(bx, by)].modifier.contains(Modifier::BOLD));
+        // Edge midpoint is a square, one cell outside the top border.
+        assert_eq!(buf[at(5, 1)].symbol(), "■");
+        // Screen mapping round-trips through hit_canvas + the handle slop.
+        let pos = hit_canvas(&areas, &app, at(8, 1).0, at(8, 1).1).expect("on canvas");
+        assert_eq!(hs.at(pos.0, pos.1), Some(Handle::NE));
+        assert_eq!(
+            hs.at(9, 3),
+            Some(Handle::E),
+            "one cell of slop still grabs the edge"
+        );
+        assert_eq!(hs.at(5, 4), None, "the box interior is never a handle");
     }
 
     #[test]

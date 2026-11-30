@@ -99,7 +99,11 @@ ends. Pick the pencil character from the palette first.
 
 **Select and move:** press `s`. A plain press picks the entity under the
 pointer and starts its move drag; `Alt`-drag moves the whole live selection,
-whatever is underneath. `Shift`-click toggles one entity (box, word, line,
+whatever is underneath. A single selected box or widget shows handles one cell
+outside it — drag a `◆` corner or `■` edge midpoint to resize (a press one
+cell off a handle still grabs it). Words, lines, loose cells and
+multi-selections have no handles and move from any of their cells.
+`Shift`-click toggles one entity (box, word, line,
 widget) in or out of the set; `Shift`-drag on empty space adds a rubber band.
 A plain rubber band selects every entity fully inside it plus the loose pencil
 cells that belong to no entity. From the keyboard, `Space` picks at the cursor,

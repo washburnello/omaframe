@@ -504,16 +504,16 @@ pub fn apply(app: &mut App, action: Action) -> bool {
         Action::LayerNext => app.cycle_layer(1),
         Action::LayerPrev => app.cycle_layer(-1),
         Action::LayerToggleVisible => {
-            app.toggle_layer_visible(app.doc.active);
+            app.toggle_layer_visible(app.doc.active());
         }
         Action::LayerAdd => app.add_layer(),
         Action::LayerDelete => {
-            if !app.is_protected_layer(app.doc.active) {
-                app.arm_or_delete_layer(app.doc.active);
+            if !app.is_protected_layer(app.doc.active()) {
+                app.arm_or_delete_layer(app.doc.active());
             }
         }
         Action::LayerRename => {
-            let idx = app.doc.active;
+            let idx = app.doc.active();
             app.start_layer_rename(idx);
         }
         Action::WidgetNext => app.cycle_widget_kind(1),

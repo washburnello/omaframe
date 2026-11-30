@@ -682,9 +682,8 @@ pub struct NamedLayer {
 
 /// Ordered layer stack plus grid, widgets and preview hints.
 ///
-/// Invariant: `layers` is non-empty and `active < layers.len()`. `new` and
-/// the loader maintain it; direct field mutation can break it, so prefer
-/// [`Document::set_active`].
+/// `layers` is non-empty in normal operation. `active` is private and every
+/// accessor clamps it; removal/reorder paths call [`Document::set_active`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Document {
     /// Wireframe name (schema `name`).
@@ -693,9 +692,9 @@ pub struct Document {
     pub grid: (u32, u32),
     /// Layer stack, index 0 = bottom.
     pub layers: Vec<NamedLayer>,
-    /// Index of the layer tools paint into. Persisted as the schema's
-    /// `activeLayer`, clamped to the top layer on load when out of range.
-    pub active: usize,
+    /// Index of the layer tools paint into (read with [`Document::active`]).
+    /// Persisted as the schema's `activeLayer`, clamped on load.
+    active: usize,
     /// Parametric widget stamps (stored, not rendered by the model).
     pub widgets: Vec<Widget>,
     /// Dark/light canvas-background hint (chrome only, never cells).
@@ -725,38 +724,56 @@ impl Document {
         }
     }
 
-    /// The layer tools paint into (panics if `layers`/`active` was broken by
-    /// direct field mutation; see [`Document::try_active_layer`]).
-    pub fn active_layer(&self) -> &Layer {
-        self.try_active_layer().expect("Document::active out of range")
+    /// Active paint-target layer index, clamped to the stack so it is always
+    /// a valid `layers` index whenever the stack is non-empty.
+    pub fn active(&self) -> usize {
+        self.active.min(self.layers.len().saturating_sub(1))
     }
 
-    /// Mutable form of [`Document::active_layer`], same panic.
+    /// The layer tools paint into. Never panics: an empty stack (only
+    /// reachable by mutating the public `layers` field directly) yields an
+    /// empty placeholder layer.
+    pub fn active_layer(&self) -> &Layer {
+        static EMPTY: std::sync::OnceLock<Layer> = std::sync::OnceLock::new();
+        self.layers
+            .get(self.active())
+            .map(|nl| &nl.layer)
+            .unwrap_or_else(|| EMPTY.get_or_init(Layer::new))
+    }
+
+    /// Mutable form of [`Document::active_layer`]. Self-heals an emptied
+    /// stack with one layer instead of panicking.
     pub fn active_layer_mut(&mut self) -> &mut Layer {
-        self.try_active_layer_mut()
-            .expect("Document::active out of range")
+        if self.layers.is_empty() {
+            self.layers.push(NamedLayer {
+                name: "Layer 1".to_string(),
+                visible: true,
+                layer: Layer::new(),
+            });
+            self.active = 0;
+        }
+        let idx = self.active();
+        &mut self.layers[idx].layer
     }
 
     /// `None` instead of panicking when `layers` is empty or `active` is
     /// out of range.
     pub fn try_active_layer(&self) -> Option<&Layer> {
-        self.layers.get(self.active).map(|nl| &nl.layer)
+        self.layers.get(self.active()).map(|nl| &nl.layer)
     }
 
     /// Mutable form of [`Document::try_active_layer`].
     pub fn try_active_layer_mut(&mut self) -> Option<&mut Layer> {
-        self.layers.get_mut(self.active).map(|nl| &mut nl.layer)
+        let idx = self.active();
+        self.layers.get_mut(idx).map(|nl| &mut nl.layer)
     }
 
-    /// Select the active layer. Returns false and keeps the old layer when
-    /// `idx` is out of range.
+    /// Select the active layer, clamping `idx` to the stack. Returns whether
+    /// `idx` was already in range (an out-of-range value lands on the top).
     pub fn set_active(&mut self, idx: usize) -> bool {
-        if idx < self.layers.len() {
-            self.active = idx;
-            true
-        } else {
-            false
-        }
+        let top = self.layers.len().saturating_sub(1);
+        self.active = idx.min(top);
+        self.active == idx
     }
 
     /// Topmost visible non-transparent cell in the committed stack.
@@ -860,7 +877,7 @@ impl History {
     /// gesture-start selection. Returns true when an entry was pushed.
     /// Any commit clears redo, even a no-op one.
     pub fn commit(&mut self, doc: &mut Document, patch: &Layer) -> bool {
-        let layer_idx = doc.active;
+        let layer_idx = doc.active();
         let selection = std::mem::take(&mut self.pending_selection);
         self.commit_layer(doc, layer_idx, patch, selection)
     }
@@ -1469,7 +1486,7 @@ fn document_to_file_doc(doc: &Document) -> Result<FileDoc, ModelError> {
             dark: doc.preview_dark,
         },
         palette_tab: doc.palette_tab.clone(),
-        active_layer: Some(doc.active),
+        active_layer: Some(doc.active()),
     })
 }
 
@@ -1913,7 +1930,7 @@ mod tests {
         assert_eq!(doc.widgets.len(), 1);
 
         let layers_before = doc.layers.clone();
-        let active_before = doc.active;
+        let active_before = doc.active();
         doc.layers.push(NamedLayer {
             name: "Extra".to_string(),
             visible: true,

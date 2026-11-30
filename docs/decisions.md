@@ -9,6 +9,7 @@ Current product decisions, grouped by topic. Each is enforced by the code.
 - Painting, erasing and snapping act on the active layer only. A selection move may touch several layers; it is still one undo entry with a per-layer inverse diff.
 - A wide glyph lives at its anchor with a derived continuation guard; painting on the guard clears the anchor, so no orphan half-glyph survives.
 - Undo is one diff-stack entry per gesture, capped at 50. A new commit clears redo, even when it changed nothing.
+- `Document.active` is private: `active()` clamps the report, `set_active()` clamps the write, and `active_layer()`/`active_layer_mut()` cannot panic (a directly emptied public `layers` stack heals with one layer). Every layer add/remove/reorder path goes through the accessor.
 
 ## Junctions and shapes
 
@@ -26,7 +27,7 @@ Current product decisions, grouped by topic. Each is enforced by the code.
 - Eraser paints single-cell deletions along the drag and unsnaps the junctions it disconnects on commit. Erasing a widget's last cell drops the widget.
 - Fill floods connected same-colour content, or empty space, inside the visible viewport; one fill is capped at 20,000 cells and commits immediately.
 - Dropper picks the foreground pot on a click and the background pot on a secondary click. It never paints or switches tools.
-- Select is one tool (`s`) and its selection is a set of entities (`Sel::Set(Vec<Ent>)`: box, word, whole polyline, widget, or loose cells), never a cell bag or a bbox. `Alt`-drag moves the set; `Shift`-click toggles an entity in or out and `Shift`-drag adds a band; a plain band takes entities fully inside plus loose pencil cells. `Ctrl-A` selects everything visible. Copy, cut and delete act on exactly the selected entities' cells, so pasting can never duplicate unselected content. A pick switches the active layer to the picked entity's layer because painting targets it. Switching tools or clicking a palette swatch keeps the selection; moves commit one undo entry across every touched layer and undo restores the same set.
+- Select is one tool (`s`) and its selection is a set of entities (`Sel::Set(Vec<Ent>)`: box, word, whole polyline, widget, or loose cells), never a cell bag or a bbox. `Alt`-drag moves the set; `Shift`-click toggles an entity in or out and `Shift`-drag adds a band; a plain band takes entities fully inside plus loose pencil cells. `Ctrl-A` selects everything visible. Copy, cut and delete act on exactly the selected entities' cells, so pasting can never duplicate unselected content. A pick switches the active layer to the picked entity's layer because painting targets it. Switching tools or clicking a palette swatch keeps the selection; moves commit one undo entry across every touched layer and undo restores the same set. Handles are chrome one cell outside a single selected box or widget (never on its art), hit-test with one cell of slop, and are the only resize entry point: a drawn box keeps its own border glyph classes, reflows attached connectors, refuses to shrink past its interior content, and one resize is one undo entry. A single-row widget resizes horizontally only; multi-selections and non-box entities have no handles.
 
 ## Files
 

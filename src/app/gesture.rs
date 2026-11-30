@@ -23,6 +23,61 @@ pub enum Handle {
     W,
 }
 
+/// Resize axes a selected entity can move. Single-row widget kinds lock the
+/// vertical axis, so they offer W/E only.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ResizeAxes {
+    pub x: bool,
+    pub y: bool,
+}
+
+impl Default for ResizeAxes {
+    fn default() -> Self {
+        Self { x: true, y: true }
+    }
+}
+
+/// The live selection's handles: a single drawn box or widget rect plus the
+/// axes its resize may move.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct HandleSet {
+    pub rect: Rect,
+    pub axes: ResizeAxes,
+}
+
+impl HandleSet {
+    /// Handle positions, corners first, then edge midpoints (axis-filtered).
+    pub fn positions(&self) -> Vec<(Handle, (i32, i32))> {
+        Handle::all(&self.rect, self.axes)
+    }
+
+    /// Handle a press at `(x, y)` grabs. Handles sit one cell outside the
+    /// entity; slop is one cell (Chebyshev), nearest wins and an exact handle
+    /// cell beats a slip. Cells inside the entity are never handles: its own
+    /// interior and border keep their move grab, so a short label stays
+    /// draggable.
+    pub fn at(&self, x: i32, y: i32) -> Option<Handle> {
+        if self.rect.contains(x, y) {
+            return None;
+        }
+        let mut best: Option<(i64, Handle)> = None;
+        for (h, p) in self.positions() {
+            let d = (p.0 as i64 - x as i64)
+                .abs()
+                .max((p.1 as i64 - y as i64).abs());
+            if d <= 1 && best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, h));
+            }
+        }
+        best.map(|(_, h)| h)
+    }
+}
+
+/// Halfway coordinate, saturating at the i32 edges.
+fn mid(start: i32, len: u32) -> i32 {
+    (start as i64 + len as i64 / 2).clamp(i32::MIN as i64, i32::MAX as i64) as i32
+}
+
 impl Handle {
     pub fn is_corner(self) -> bool {
         matches!(
@@ -31,62 +86,55 @@ impl Handle {
         )
     }
 
-    /// Cell of this handle within `r` (`None` for empty rects). Degenerate
-    /// rects merge handles: 1-wide rects collapse E/W into the corners and
-    /// N/S onto the column; 1-tall likewise. Callers should dedupe.
+    /// Cell of this handle: one cell outside `r`'s corner or side midpoint
+    /// (`None` for empty rects). Positions never coincide, so degenerate
+    /// rects simply offer fewer meaningful handles via [`Handle::all`].
     pub fn pos(self, r: &Rect) -> Option<(i32, i32)> {
         if r.w == 0 || r.h == 0 {
             return None;
         }
         let (x0, y0) = (r.x, r.y);
-        let (x1, y1) = (r.right(), r.bottom());
-        let mx = (r.x as i64 + r.w as i64 / 2).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
-        let my = (r.y as i64 + r.h as i64 / 2).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        let x1 = r.right();
+        let y1 = r.bottom();
+        let mx = mid(x0, r.w);
+        let my = mid(y0, r.h);
         Some(match self {
-            Handle::NW => (x0, y0),
-            Handle::N => (mx, y0),
-            Handle::NE => (x1, y0),
-            Handle::E => (x1, my),
-            Handle::SE => (x1, y1),
-            Handle::S => (mx, y1),
-            Handle::SW => (x0, y1),
-            Handle::W => (x0, my),
+            Handle::NW => (x0.saturating_sub(1), y0.saturating_sub(1)),
+            Handle::N => (mx, y0.saturating_sub(1)),
+            Handle::NE => (x1.saturating_add(1), y0.saturating_sub(1)),
+            Handle::E => (x1.saturating_add(1), my),
+            Handle::SE => (x1.saturating_add(1), y1.saturating_add(1)),
+            Handle::S => (mx, y1.saturating_add(1)),
+            Handle::SW => (x0.saturating_sub(1), y1.saturating_add(1)),
+            Handle::W => (x0.saturating_sub(1), my),
         })
     }
 
-    /// All handle positions for `r`, deduped, corners first.
-    ///
-    /// On degenerate rects coincident handles collapse (a 1-wide column
-    /// keeps NW, E, SE), so hit-testing prefers corners there and
-    /// edge-midpoint drags are unavailable by design.
-    pub fn all(r: &Rect) -> Vec<(Handle, (i32, i32))> {
-        let mut out = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for h in [
-            Handle::NW,
-            Handle::NE,
-            Handle::SE,
-            Handle::SW,
-            Handle::N,
-            Handle::E,
-            Handle::S,
-            Handle::W,
-        ] {
-            if let Some(p) = h.pos(r) {
-                if seen.insert(p) {
-                    out.push((h, p));
-                }
-            }
-        }
-        out
-    }
-
-    /// Handle occupying doc cell `(x, y)` in `r`.
-    pub fn at(r: &Rect, x: i32, y: i32) -> Option<Handle> {
-        Self::all(r)
-            .into_iter()
-            .find(|(_, p)| *p == (x, y))
-            .map(|(h, _)| h)
+    /// Handles a resize on `axes` offers: all eight for a two-axis entity,
+    /// the two edge midpoints on a single-axis one.
+    pub fn all(r: &Rect, axes: ResizeAxes) -> Vec<(Handle, (i32, i32))> {
+        let order: &[Handle] = if axes.x && axes.y {
+            &[
+                Handle::NW,
+                Handle::NE,
+                Handle::SE,
+                Handle::SW,
+                Handle::N,
+                Handle::E,
+                Handle::S,
+                Handle::W,
+            ]
+        } else if axes.x {
+            &[Handle::E, Handle::W]
+        } else if axes.y {
+            &[Handle::N, Handle::S]
+        } else {
+            &[]
+        };
+        order
+            .iter()
+            .filter_map(|h| h.pos(r).map(|p| (*h, p)))
+            .collect()
     }
 
     /// Opposite corner, the fixed anchor of a rubber-adjust drag.
@@ -117,13 +165,16 @@ pub enum SelectDrag {
     /// Rubber band over empty space. `add` unions the result into the
     /// selection captured at press (Shift-marquee).
     Marquee { add: bool },
-    /// Widget corner resize: fixed `start` rect, dragged corner. `current`
-    /// is the constrained preview rect (Shift applied at drag time), so the
-    /// commit uses exactly what the user saw (mouse-up carries no modifiers).
+    /// Widget resize: fixed `start` rect, dragged handle, press cell `grab`
+    /// (whose outside offset is subtracted so the edge follows the pointer
+    /// delta). `current` is the constrained preview rect (Shift applied at
+    /// drag time), so the commit uses exactly what the user saw (mouse-up
+    /// carries no modifiers).
     ResizeWidget {
         idx: usize,
         corner: Handle,
         start: Rect,
+        grab: (i32, i32),
         current: Rect,
     },
     /// Line-tip reshape: `tip` follows the cursor, redrawn from `anchor`.
@@ -136,12 +187,15 @@ pub enum SelectDrag {
         cells: Vec<(i32, i32)>,
         arrow: bool,
     },
-    /// Drawn-box resize: fixed `start` rect, dragged corner/edge handle,
-    /// rebaked in `style` on commit. `current` is the preview rect.
+    /// Drawn-box resize: fixed `start` rect, dragged handle, press cell
+    /// `grab`, the box's own layer and its interior content bounds (the
+    /// shrink floor). `current` is the preview rect.
     ResizeBox {
+        layer: usize,
         corner: Handle,
         start: Rect,
-        style: draw::BoxStyle,
+        grab: (i32, i32),
+        content: Option<Rect>,
         current: Rect,
     },
     Stamp {
@@ -162,8 +216,8 @@ pub struct PickMods {
 /// Selection state a pick reads. `Copy + Eq` so it can sit in the memo key.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct SelState {
-    /// Drag-handle rect (a single box or widget only); `None` for sets.
-    pub handles: Option<Rect>,
+    /// Drag-handle set (a single box or widget only); `None` for sets.
+    pub handles: Option<HandleSet>,
     /// Selection bbox: where `Alt` may grab the set.
     pub bbox: Option<Rect>,
 }
@@ -175,7 +229,7 @@ pub struct HoverKey {
     generation: u64,
     cell: (i32, i32),
     alt: bool,
-    handles: Option<Rect>,
+    handles: Option<HandleSet>,
     bbox: Option<Rect>,
     /// Whether a hover applies at all (Select tool, no text/rename session).
     active: bool,
@@ -260,7 +314,7 @@ fn widget_layer(doc: &Document, rect: &Rect) -> Option<usize> {
         && rect.h <= MAX_WIDGET_SPAN
         && rect.w as u64 * rect.h as u64 <= 65_536;
     if !scan {
-        return Some(doc.active);
+        return Some(doc.active());
     }
     let (x1, y1) = (rect.right(), rect.bottom());
     for (idx, nl) in visible_layers(doc) {
@@ -294,8 +348,8 @@ pub fn pick(doc: &Document, sel: SelState, cell: (i32, i32), mods: PickMods) -> 
     if mods.alt && sel.bbox.is_some_and(|r| r.contains(x, y)) {
         return Pick::InsideSelection;
     }
-    if let Some(r) = sel.handles {
-        if let Some(h) = Handle::at(&r, x, y) {
+    if let Some(hs) = sel.handles {
+        if let Some(h) = hs.at(x, y) {
             return Pick::Handle(h);
         }
     }
@@ -349,7 +403,7 @@ impl App {
             self.hover_key = None;
             return;
         }
-        let handles = self.selection_handle_rect();
+        let handles = self.selection_handles();
         let bbox = self.sel.bbox();
         let active = self.tool == Tool::Select
             && !self.is_text_session()
@@ -417,6 +471,171 @@ impl App {
     }
 }
 
+/// Glyph class of one box border side, inferred from the box being resized
+/// so a rebake never restyles it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GlyphClass {
+    Light,
+    Heavy,
+    Double,
+    Ascii,
+    Rounded,
+}
+
+impl GlyphClass {
+    fn of(ch: &str) -> Option<Self> {
+        match ch {
+            "─" | "│" | "┌" | "┐" | "┘" | "└" | "┬" | "┴" | "┤" | "├" | "┼" => {
+                Some(Self::Light)
+            }
+            "━" | "┃" | "┏" | "┓" | "┛" | "┗" => Some(Self::Heavy),
+            "═" | "║" | "╔" | "╗" | "╝" | "╚" => Some(Self::Double),
+            "-" | "|" | "+" => Some(Self::Ascii),
+            "╭" | "╮" | "╯" | "╰" => Some(Self::Rounded),
+            _ => None,
+        }
+    }
+
+    fn corner_of(ch: &str) -> Option<Self> {
+        match ch {
+            "┌" | "┐" | "┘" | "└" => Some(Self::Light),
+            "┏" | "┓" | "┛" | "┗" => Some(Self::Heavy),
+            "╔" | "╗" | "╝" | "╚" => Some(Self::Double),
+            "+" => Some(Self::Ascii),
+            "╭" | "╮" | "╯" | "╰" => Some(Self::Rounded),
+            _ => None,
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::Light => 0,
+            Self::Heavy => 1,
+            Self::Double => 2,
+            Self::Ascii => 3,
+            Self::Rounded => 4,
+        }
+    }
+
+    fn horizontal(self) -> &'static str {
+        match self {
+            Self::Light | Self::Rounded => "─",
+            Self::Heavy => "━",
+            Self::Double => "═",
+            Self::Ascii => "-",
+        }
+    }
+
+    fn vertical(self) -> &'static str {
+        match self {
+            Self::Light | Self::Rounded => "│",
+            Self::Heavy => "┃",
+            Self::Double => "║",
+            Self::Ascii => "|",
+        }
+    }
+
+    /// Corner glyph by index (TL, TR, BR, BL).
+    fn corner(self, idx: usize) -> &'static str {
+        let set = match self {
+            Self::Light => ["┌", "┐", "┘", "└"],
+            Self::Heavy => ["┏", "┓", "┛", "┗"],
+            Self::Double => ["╔", "╗", "╝", "╚"],
+            Self::Ascii => ["+", "+", "+", "+"],
+            Self::Rounded => ["╭", "╮", "╯", "╰"],
+        };
+        set[idx]
+    }
+}
+
+/// A corner keeps its own class when the old perimeter had a real corner
+/// glyph; otherwise the sides decide (mixed light/styled falls back to light).
+fn corner_class(ch: &str, horizontal: GlyphClass, vertical: GlyphClass) -> GlyphClass {
+    if let Some(class) = GlyphClass::corner_of(ch) {
+        return class;
+    }
+    if horizontal == vertical {
+        horizontal
+    } else if horizontal == GlyphClass::Ascii || vertical == GlyphClass::Ascii {
+        GlyphClass::Ascii
+    } else {
+        GlyphClass::Light
+    }
+}
+
+/// Per-side glyph classes of a box outline, inferred from its committed
+/// perimeter.
+#[derive(Clone, Copy)]
+struct OutlineSpec {
+    top: GlyphClass,
+    bottom: GlyphClass,
+    left: GlyphClass,
+    right: GlyphClass,
+    corners: [GlyphClass; 4],
+}
+
+impl OutlineSpec {
+    fn detect(layer: &Layer, r: &Rect) -> Self {
+        let side_class = |cells: Vec<(i32, i32)>| {
+            let mut counts = [0usize; 5];
+            for (x, y) in cells {
+                if let Some(c) = layer.get(x, y) {
+                    if entity::is_border_glyph(&c.ch) {
+                        if let Some(class) = GlyphClass::of(&c.ch) {
+                            counts[class.index()] += 1;
+                        }
+                    }
+                }
+            }
+            let mut class = GlyphClass::Light;
+            let mut best = 0;
+            for candidate in [
+                GlyphClass::Light,
+                GlyphClass::Heavy,
+                GlyphClass::Double,
+                GlyphClass::Ascii,
+                GlyphClass::Rounded,
+            ] {
+                let n = counts[candidate.index()];
+                if n > best {
+                    best = n;
+                    class = candidate;
+                }
+            }
+            class
+        };
+        let (x0, y0, x1, y1) = (r.x, r.y, r.right(), r.bottom());
+        let mut top = Vec::new();
+        let mut bottom = Vec::new();
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        for x in x0..=x1 {
+            top.push((x, y0));
+            bottom.push((x, y1));
+        }
+        for y in y0..=y1 {
+            left.push((x0, y));
+            right.push((x1, y));
+        }
+        let (top_c, bottom_c) = (side_class(top), side_class(bottom));
+        let (left_c, right_c) = (side_class(left), side_class(right));
+        let at = |x: i32, y: i32| layer.get(x, y).map(|c| c.ch).unwrap_or_default();
+        let corners = [
+            corner_class(&at(x0, y0), top_c, left_c),
+            corner_class(&at(x1, y0), top_c, right_c),
+            corner_class(&at(x1, y1), bottom_c, right_c),
+            corner_class(&at(x0, y1), bottom_c, left_c),
+        ];
+        Self {
+            top: top_c,
+            bottom: bottom_c,
+            left: left_c,
+            right: right_c,
+            corners,
+        }
+    }
+}
+
 impl App {
     /// Drop the live selection and any pending entity gesture. Used by Esc,
     /// layer changes and modal transitions — never by a tool switch.
@@ -436,12 +655,26 @@ impl App {
         }
     }
 
-    /// Drag-handle rect: a single drawn box or widget only.
-    pub fn selection_handle_rect(&self) -> Option<Rect> {
-        match self.sel.single()? {
-            Ent::Box { rect, .. } | Ent::Widget { rect, .. } => Some(*rect),
-            _ => None,
-        }
+    /// Drag-handle set: a single drawn box or widget only. Widget kinds that
+    /// bake one row offer the horizontal axis only.
+    pub fn selection_handles(&self) -> Option<HandleSet> {
+        let (rect, axes) = match self.sel.single()? {
+            Ent::Box { rect, .. } => (*rect, ResizeAxes::default()),
+            Ent::Widget { idx, rect } => {
+                let kind = &self.doc.widgets.get(*idx)?.kind;
+                let single_row =
+                    omaframe::widgets::spec(kind).is_some_and(|s| s.default_h <= 1);
+                (
+                    *rect,
+                    ResizeAxes {
+                        x: true,
+                        y: !single_row,
+                    },
+                )
+            }
+            _ => return None,
+        };
+        (rect.w > 0 && rect.h > 0).then_some(HandleSet { rect, axes })
     }
 
     /// Resolve one entity to its own cells, layer-qualified.
@@ -747,7 +980,7 @@ impl App {
         tip: (i32, i32),
         cells: &[(i32, i32)],
     ) -> (PaintColor, Option<PaintColor>, bool, bool) {
-        let layer = &self.doc.layers[self.doc.active].layer;
+        let layer = self.doc.active_layer();
         if let Some(c) = layer.get(tip.0, tip.1) {
             return (c.fg, c.bg, c.bold, c.italic);
         }
@@ -814,26 +1047,6 @@ impl App {
         }
     }
 
-    /// Outline style for resizing the live selection as a drawn box: the
-    /// detected box must equal `sel` and carry a known style (mixed-style
-    /// outlines offer no resize). Stateless re-detection, so undo/redo can
-    /// never strand a resize on a vanished box.
-    fn box_style_at(
-        &self,
-        layer_idx: usize,
-        sel: &Rect,
-        x: i32,
-        y: i32,
-    ) -> Option<draw::BoxStyle> {
-        let layer = &self.doc.layers.get(layer_idx)?.layer;
-        let hit = entity::find_box(layer, x, y)?;
-        if hit.rect == *sel {
-            hit.style
-        } else {
-            None
-        }
-    }
-
     /// Begin a canvas drag at `(x, y)`: anchor it, mark drawing, drop any
     /// stale preview.
     fn begin_canvas_drag(&mut self, x: i32, y: i32) {
@@ -848,9 +1061,14 @@ impl App {
         self.sel = sel;
     }
 
+    /// Snap a patch against one named layer.
+    fn snap_layer(&self, layer: usize, patch: &mut Layer) {
+        draw::snap_patch(&self.doc, layer, patch);
+    }
+
     /// Snap a patch against the active layer.
     fn snap_active(&self, patch: &mut Layer) {
-        draw::snap_patch(&self.doc, self.doc.active, patch);
+        self.snap_layer(self.doc.active(), patch);
     }
 
     /// Begin a left-drag gesture at a document cell.
@@ -917,7 +1135,7 @@ impl App {
     /// the pointer, so the hover preview and the press cannot disagree.
     fn begin_entity_press(&mut self, x: i32, y: i32, shift: bool, alt: bool) {
         let state = SelState {
-            handles: self.selection_handle_rect(),
+            handles: self.selection_handles(),
             bbox: self.sel.bbox(),
         };
         let hit = pick(&self.doc, state, (x, y), PickMods { alt });
@@ -1046,51 +1264,64 @@ impl App {
     }
 
     /// Begin a resize drag from a selection handle. Only a single box or
-    /// widget offers handles: widget corners resize the widget (an edge
-    /// handle falls through to its body move), a drawn box with a known
-    /// outline style rebakes its outline.
+    /// widget offers handles; both resize from any offered handle (edge
+    /// handles move one axis).
     fn begin_handle_drag(&mut self, h: Handle, x: i32, y: i32) {
-        if self.selection_handle_rect().is_none() {
-            return;
-        }
         if let Some(idx) = self.selected_widget() {
-            if h.is_corner() {
-                if let Some(start) = self.doc.widgets.get(idx).map(|w| w.rect) {
-                    self.begin_canvas_drag(x, y);
-                    self.select_drag = Some(SelectDrag::ResizeWidget {
-                        idx,
-                        corner: h,
-                        start,
-                        current: start,
-                    });
-                    self.set_status("resize · drag a corner");
-                }
-            } else {
-                self.gesture_sel = self.sel.clone();
-                self.begin_canvas_drag(x, y);
-                self.select_drag = Some(SelectDrag::MoveSet {
-                    grab: (x, y),
-                    moved: false,
-                });
+            let Some(start) = self.doc.widgets.get(idx).map(|w| w.rect) else {
+                return;
+            };
+            if let Some(layer) = widget_layer(&self.doc, &start) {
+                self.switch_pick_layer(layer);
             }
-            return;
-        }
-        let Ent::Box { layer, rect } = (match self.sel.single() {
-            Some(e) => e.clone(),
-            None => return,
-        }) else {
-            return;
-        };
-        if let Some(style) = self.box_style_at(layer, &rect, x, y) {
             self.begin_canvas_drag(x, y);
-            self.select_drag = Some(SelectDrag::ResizeBox {
+            self.select_drag = Some(SelectDrag::ResizeWidget {
+                idx,
                 corner: h,
-                start: rect,
-                style,
-                current: rect,
+                start,
+                grab: (x, y),
+                current: start,
             });
             self.set_status("resize · drag a handle");
+            return;
         }
+        let Some(Ent::Box { layer, rect }) = self.sel.single().cloned() else {
+            return;
+        };
+        // A box may sit on a non-active layer; the rebake targets its own.
+        self.switch_pick_layer(layer);
+        let content = self.box_interior_bounds(&rect);
+        self.begin_canvas_drag(x, y);
+        self.select_drag = Some(SelectDrag::ResizeBox {
+            layer,
+            corner: h,
+            start: rect,
+            grab: (x, y),
+            content,
+            current: rect,
+        });
+        self.set_status("resize · drag a handle");
+    }
+
+    /// Bounding box of a box's interior content: non-transparent cells
+    /// strictly inside `rect` on every visible layer. A shrink stops here so
+    /// it cannot orphan text or clip what the box frames.
+    fn box_interior_bounds(&self, rect: &Rect) -> Option<Rect> {
+        let mut min = (i32::MAX, i32::MAX);
+        let mut max = (i32::MIN, i32::MIN);
+        for (_, nl) in visible_layers(&self.doc) {
+            for ((x, y), c) in nl.layer.entries() {
+                if c.is_transparent() || !rect.contains(x, y) {
+                    continue;
+                }
+                if x == rect.x || x == rect.right() || y == rect.y || y == rect.bottom() {
+                    continue;
+                }
+                min = (min.0.min(x), min.1.min(y));
+                max = (max.0.max(x), max.1.max(y));
+            }
+        }
+        (min.0 <= max.0).then(|| Rect::from_points(min.0, min.1, max.0, max.1))
     }
 
     /// Painting targets the picked entity's layer, so a pick switches the
@@ -1230,7 +1461,7 @@ impl App {
     /// whatever its colors). Existing modifiers ride along; new blocks have
     /// none.
     fn recolor_dab(&self, x: i32, y: i32) -> Option<Layer> {
-        let idx = self.doc.active;
+        let idx = self.doc.active();
         let active = self.doc.layers.get(idx)?.layer.get(x, y);
         let mut dab = Layer::new();
         if let Some(c) = active {
@@ -1508,6 +1739,7 @@ impl App {
                 idx,
                 corner,
                 start,
+                grab,
                 ..
             } => {
                 let kind = self
@@ -1516,12 +1748,13 @@ impl App {
                     .get(idx)
                     .map(|w| w.kind.clone())
                     .unwrap_or_default();
-                let r =
-                    Self::widget_resize_rect(&start, &kind, corner, (x, y), shift);
+                let target = Self::drag_cursor(&start, corner, grab, (x, y));
+                let r = Self::widget_resize_rect(&start, &kind, corner, target, shift);
                 self.select_drag = Some(SelectDrag::ResizeWidget {
                     idx,
                     corner,
                     start,
+                    grab,
                     current: r,
                 });
                 self.scratch = self.bake_widget_preview(idx, &r);
@@ -1537,22 +1770,32 @@ impl App {
                 self.set_status("line tip · release to commit");
             }
             SelectDrag::ResizeBox {
+                layer,
                 corner,
                 start,
-                style,
+                grab,
+                content,
                 ..
             } => {
-                let r = Self::box_resize_rect(&start, corner, (x, y), shift);
+                let target = Self::drag_cursor(&start, corner, grab, (x, y));
+                let (r, clamped) =
+                    Self::box_resize_rect(&start, corner, target, shift, content.as_ref());
                 self.select_drag = Some(SelectDrag::ResizeBox {
+                    layer,
                     corner,
                     start,
-                    style,
+                    grab,
+                    content,
                     current: r,
                 });
-                let mut patch = self.box_outline_patch(&start, style, &r);
-                self.snap_active(&mut patch);
+                let mut patch = self.box_outline_patch(layer, &start, &r);
+                self.snap_layer(layer, &mut patch);
                 self.scratch = patch;
-                self.set_status(format!("resize {}x{}", r.w, r.h));
+                if clamped {
+                    self.set_status("resize · stops at interior content");
+                } else {
+                    self.set_status(format!("resize {}x{}", r.w, r.h));
+                }
             }
             SelectDrag::Stamp { .. } => {
                 self.update_stamp(x, y);
@@ -1617,12 +1860,14 @@ impl App {
                 self.set_sel(Sel::None);
                 self.set_status("line reshaped");
             }
-            SelectDrag::ResizeBox { start, style, current, .. } => {
+            SelectDrag::ResizeBox {
+                layer, start, current, ..
+            } => {
                 if current == start {
                     self.set_status("resize · unchanged");
                     return;
                 }
-                self.commit_box_resize(&start, style, &current);
+                self.commit_box_resize(layer, &start, &current);
             }
             SelectDrag::Stamp { kind } => {
                 let Some(a) = self.anchor else { return };
@@ -1730,70 +1975,259 @@ impl App {
         Rect::new(rx, ry, rw, rh)
     }
 
+    /// Pointer cell adjusted for a handle drag: the press cell sits outside
+    /// the edge(s) the handle controls, so only the pointer delta may move
+    /// that edge. Without this a press on the drawn handle would grow the box
+    /// by the handle's outside offset (and by the slop distance).
+    fn drag_cursor(
+        start: &Rect,
+        corner: Handle,
+        grab: (i32, i32),
+        cursor: (i32, i32),
+    ) -> (i32, i32) {
+        let moves_x = corner.is_corner() || matches!(corner, Handle::E | Handle::W);
+        let moves_y = corner.is_corner() || matches!(corner, Handle::N | Handle::S);
+        let edge_x = if matches!(corner, Handle::W | Handle::NW | Handle::SW) {
+            start.x
+        } else {
+            start.right()
+        };
+        let edge_y = if matches!(corner, Handle::N | Handle::NW | Handle::NE) {
+            start.y
+        } else {
+            start.bottom()
+        };
+        (
+            if moves_x {
+                cursor.0.saturating_sub(grab.0.saturating_sub(edge_x))
+            } else {
+                cursor.0
+            },
+            if moves_y {
+                cursor.1.saturating_sub(grab.1.saturating_sub(edge_y))
+            } else {
+                cursor.1
+            },
+        )
+    }
+
     /// Resize rect for a drawn-box handle drag: corners resize both axes
-    /// (shift constrains to square); edge handles resize one axis. Minimum
-    /// 2×2 so a rebaked outline keeps its corners.
+    /// (Shift constrains to square); edge handles resize one axis. Minimum
+    /// 2×2 so a rebaked outline keeps its corners. The moving edge stops at
+    /// `content` (the box's interior) so a shrink cannot orphan it.
     fn box_resize_rect(
         start: &Rect,
         corner: Handle,
         cursor: (i32, i32),
         square: bool,
-    ) -> Rect {
-        Self::resize_rect_fixed(start, corner, cursor, square, 2, 2, false)
+        content: Option<&Rect>,
+    ) -> (Rect, bool) {
+        let mut r = Self::resize_rect_fixed(start, corner, cursor, square, 2, 2, false);
+        let Some(c) = content else {
+            return (r, false);
+        };
+        let mut clamped = false;
+        let moves_x = corner.is_corner() || matches!(corner, Handle::E | Handle::W);
+        let moves_y = corner.is_corner() || matches!(corner, Handle::N | Handle::S);
+        if moves_x {
+            if matches!(corner, Handle::NW | Handle::SW) {
+                let want = r.x.min(c.x.saturating_sub(1));
+                clamped |= want != r.x;
+                r.x = want;
+                r.w = (start.right() as i64 - want as i64 + 1)
+                    .clamp(1, u32::MAX as i64) as u32;
+            } else {
+                let want = r.right().max(c.right().saturating_add(1));
+                clamped |= want != r.right();
+                r.w = (want as i64 - start.x as i64 + 1)
+                    .clamp(1, u32::MAX as i64) as u32;
+            }
+        }
+        if moves_y {
+            if matches!(corner, Handle::NW | Handle::NE) {
+                let want = r.y.min(c.y.saturating_sub(1));
+                clamped |= want != r.y;
+                r.y = want;
+                r.h = (start.bottom() as i64 - want as i64 + 1)
+                    .clamp(1, u32::MAX as i64) as u32;
+            } else {
+                let want = r.bottom().max(c.bottom().saturating_add(1));
+                clamped |= want != r.bottom();
+                r.h = (want as i64 - start.y as i64 + 1)
+                    .clamp(1, u32::MAX as i64) as u32;
+            }
+        }
+        (r, clamped)
     }
 
-    /// Outline patch for resizing the drawn box `start` to `r`: erase the
-    /// old perimeter border glyphs (interior text is never touched) and paint
-    /// the new outline. The new outline inherits each cell's nearest old
-    /// outline colors, so a uniform box rebakes exactly.
-    fn box_outline_patch(
+    /// Cells of a rect's perimeter (corners repeat; callers only read).
+    fn perimeter_cells(r: &Rect) -> Vec<(i32, i32)> {
+        let mut out = Vec::new();
+        if r.w == 0 || r.h == 0 {
+            return out;
+        }
+        let (x0, y0, x1, y1) = (r.x, r.y, r.right(), r.bottom());
+        for x in x0..=x1 {
+            out.push((x, y0));
+            if y1 != y0 {
+                out.push((x, y1));
+            }
+        }
+        for y in y0..=y1 {
+            out.push((x0, y));
+            if x1 != x0 {
+                out.push((x1, y));
+            }
+        }
+        out
+    }
+
+    fn on_perimeter(r: &Rect, x: i32, y: i32) -> bool {
+        r.contains(x, y)
+            && (x == r.x || x == r.right() || y == r.y || y == r.bottom())
+    }
+
+    /// Footprint cells of a sane rect (empty for crafted oversized ones).
+    fn rect_cells(r: &Rect) -> Vec<(i32, i32)> {
+        const CAP: u32 = 512;
+        if r.w == 0 || r.h == 0 || r.w.max(r.h) > CAP {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(r.w as usize * r.h as usize);
+        for y in r.y..=r.bottom() {
+            for x in r.x..=r.right() {
+                out.push((x, y));
+            }
+        }
+        out
+    }
+
+    /// New outside-the-box anchor for an attachment of `old` after the box
+    /// became `new`: the same side, clamped into the side's span.
+    fn resize_anchor(new: &Rect, att: &entity::Attachment) -> (i32, i32) {
+        match att.out {
+            entity::UP => (
+                att.anchor.0.clamp(new.x, new.right()),
+                new.y.saturating_sub(1),
+            ),
+            entity::DOWN => (
+                att.anchor.0.clamp(new.x, new.right()),
+                new.bottom().saturating_add(1),
+            ),
+            entity::LEFT => (
+                new.x.saturating_sub(1),
+                att.anchor.1.clamp(new.y, new.bottom()),
+            ),
+            entity::RIGHT => (
+                new.right().saturating_add(1),
+                att.anchor.1.clamp(new.y, new.bottom()),
+            ),
+            _ => att.anchor,
+        }
+    }
+
+    /// Erase/draw halves of a resize's connector reflow. Each attachment
+    /// keeps its fixed far end and redraws from one cell outside the new
+    /// perimeter, as a move does; the new footprint stays blocked so a
+    /// connector never crosses the box.
+    fn box_connector_reflow(
         &self,
-        start: &Rect,
-        style: draw::BoxStyle,
-        r: &Rect,
-    ) -> Layer {
-        let idx = self.doc.active;
-        let committed = &self.doc.layers[idx].layer;
+        layer_idx: usize,
+        old: &Rect,
+        new: &Rect,
+    ) -> (Layer, Layer) {
+        use std::collections::{HashMap, HashSet};
+
+        let Some(nl) = self.doc.layers.get(layer_idx) else {
+            return (Layer::new(), Layer::new());
+        };
+        let atts = entity::trace_box_attachments(&nl.layer, old);
+        let mut erase = Layer::new();
+        let mut draw = Layer::new();
+        if atts.is_empty() {
+            return (erase, draw);
+        }
+        let blocked: HashSet<(i32, i32)> = Self::rect_cells(new).into_iter().collect();
+        let mut run_colors: HashMap<(i32, i32), Cell> = HashMap::new();
+        for att in &atts {
+            for p in &att.run {
+                if let Some(c) = nl.layer.get(p.0, p.1) {
+                    run_colors.entry(*p).or_insert(c);
+                }
+            }
+        }
+        for att in &atts {
+            let before = (
+                att.anchor.0.saturating_add(att.out.0),
+                att.anchor.1.saturating_add(att.out.1),
+            );
+            let after = Self::resize_anchor(new, att);
+            if after == before {
+                continue;
+            }
+            for p in &att.run {
+                erase.set(p.0, p.1, Cell::erased());
+            }
+            draw.set_from(&entity::connector_patch(
+                after,
+                att.out,
+                att.far,
+                nl.layer.get(att.far.0, att.far.1),
+                &blocked,
+                &run_colors,
+            ));
+            if att.arrow_into_box && !blocked.contains(&after) {
+                let (fg, bg) = match att.run.first().and_then(|p| nl.layer.get(p.0, p.1)) {
+                    Some(c) => (c.fg, c.bg),
+                    None => (PaintColor::theme("foreground"), None),
+                };
+                let head = match att.out {
+                    entity::LEFT => "◄",
+                    entity::RIGHT => "►",
+                    entity::UP => "▼",
+                    _ => "▲",
+                };
+                draw.set(after.0, after.1, Cell::new(head, fg, bg));
+            }
+        }
+        (erase, draw)
+    }
+
+    /// Outline patch for resizing the drawn box `start` to `r`: erase the old
+    /// perimeter and its connector runs (interior content is never touched),
+    /// paint the new outline in the old box's own glyph classes, keep
+    /// perimeter junctions that did not move, and reflow attached connectors
+    /// exactly as a move does.
+    fn box_outline_patch(&self, layer_idx: usize, start: &Rect, r: &Rect) -> Layer {
+        let Some(nl) = self.doc.layers.get(layer_idx) else {
+            return Layer::new();
+        };
+        let committed = &nl.layer;
+        let spec = OutlineSpec::detect(committed, start);
         let mut patch = Layer::new();
-        let x1 = start.x as i64 + start.w as i64 - 1;
-        let y1 = start.y as i64 + start.h as i64 - 1;
-        // Old outline colors, so the rebake preserves them instead of
-        // normalizing to one pot color (see below).
         let mut old_outline: Vec<((i32, i32), Cell)> = Vec::new();
-        for x in start.x as i64..=x1.min(i32::MAX as i64) {
-            for &y in &[start.y as i64, y1] {
-                if y > i32::MAX as i64 {
-                    continue;
-                }
-                if let Some(c) = committed.get(x as i32, y as i32) {
-                    if entity::is_border_glyph(&c.ch) {
-                        patch.set(x as i32, y as i32, Cell::erased());
-                        old_outline.push(((x as i32, y as i32), c));
+        let mut old_junctions: Vec<((i32, i32), Cell)> = Vec::new();
+        for p in Self::perimeter_cells(start) {
+            if let Some(c) = committed.get(p.0, p.1) {
+                if entity::is_border_glyph(&c.ch) {
+                    patch.set(p.0, p.1, Cell::erased());
+                    old_outline.push((p, c.clone()));
+                    if matches!(c.ch.as_str(), "┬" | "┴" | "├" | "┤" | "┼") {
+                        old_junctions.push((p, c));
                     }
                 }
             }
         }
-        for y in start.y as i64..=y1.min(i32::MAX as i64) {
-            for &x in &[start.x as i64, x1] {
-                if x > i32::MAX as i64 {
-                    continue;
-                }
-                if let Some(c) = committed.get(x as i32, y as i32) {
-                    if entity::is_border_glyph(&c.ch) {
-                        patch.set(x as i32, y as i32, Cell::erased());
-                        old_outline.push(((x as i32, y as i32), c));
-                    }
-                }
-            }
-        }
-        // Fallback when the old outline has no usable color (e.g. the
-        // selection corner held no border cell): old top-left, else pots.
+        let (conn_erase, conn_draw) = self.box_connector_reflow(layer_idx, start, r);
+        patch.set_from(&conn_erase);
+        // Fallback when the old outline has no usable color: old top-left,
+        // else the pots.
         let fallback = committed
             .get(start.x, start.y)
             .map(|c| (c.fg.clone(), c.bg.clone(), c.bold, c.italic))
             .unwrap_or((PaintColor::theme("foreground"), None, false, false));
-        // Nearest-neighbor sampling, capped: gigantic outlines fall back
-        // to the uniform color instead of an O(P·Q) scan per mousemove.
+        // Nearest-neighbor sampling, capped: gigantic outlines fall back to
+        // the uniform color instead of an O(P·Q) scan per mousemove.
         const MAX_SAMPLE_CELLS: usize = 4000;
         let sample = |x: i32, y: i32| -> (PaintColor, Option<PaintColor>, bool, bool) {
             if old_outline.len() > MAX_SAMPLE_CELLS {
@@ -1802,48 +2236,65 @@ impl App {
             let mut best: Option<(u64, &Cell)> = None;
             for (pos, cell) in &old_outline {
                 if pos.0 == x && pos.1 == y {
-                    return (
-                        cell.fg.clone(),
-                        cell.bg.clone(),
-                        cell.bold,
-                        cell.italic,
-                    );
+                    return (cell.fg.clone(), cell.bg.clone(), cell.bold, cell.italic);
                 }
                 let d = pos.0.abs_diff(x) as u64 + pos.1.abs_diff(y) as u64;
                 if best.is_none_or(|(bd, _)| d < bd) {
                     best = Some((d, cell));
                 }
             }
-            best.map(|(_, c)| {
-                (c.fg.clone(), c.bg.clone(), c.bold, c.italic)
-            })
-            .unwrap_or_else(|| fallback.clone())
+            best.map(|(_, c)| (c.fg.clone(), c.bg.clone(), c.bold, c.italic))
+                .unwrap_or_else(|| fallback.clone())
         };
-        for ((dx, dy), cell) in draw::draw_box(*r, style).entries() {
-            let (fg, bg, bold, italic) = sample(dx, dy);
-            patch.set(dx, dy, Cell::styled(cell.ch, fg, bg, bold, italic));
+        let (x0, y0, x1, y1) = (r.x, r.y, r.right(), r.bottom());
+        let mut glyphs: Vec<((i32, i32), &'static str)> = Vec::new();
+        for x in x0..=x1 {
+            glyphs.push(((x, y0), spec.top.horizontal()));
+            if y1 != y0 {
+                glyphs.push(((x, y1), spec.bottom.horizontal()));
+            }
         }
+        if y1 != y0 {
+            for y in y0..=y1 {
+                glyphs.push(((x0, y), spec.left.vertical()));
+                if x1 != x0 {
+                    glyphs.push(((x1, y), spec.right.vertical()));
+                }
+            }
+        }
+        if x1 != x0 && y1 != y0 {
+            glyphs.push(((x0, y0), spec.corners[0].corner(0)));
+            glyphs.push(((x1, y0), spec.corners[1].corner(1)));
+            glyphs.push(((x1, y1), spec.corners[2].corner(2)));
+            glyphs.push(((x0, y1), spec.corners[3].corner(3)));
+        }
+        for (p, ch) in glyphs {
+            let (fg, bg, bold, italic) = sample(p.0, p.1);
+            patch.set(p.0, p.1, Cell::styled(ch, fg, bg, bold, italic));
+        }
+        // A junction that did not move off the perimeter keeps its branches.
+        for (p, c) in old_junctions {
+            if Self::on_perimeter(r, p.0, p.1) {
+                patch.set(p.0, p.1, c);
+            }
+        }
+        patch.set_from(&conn_draw);
         patch
     }
 
-    /// Commit a drawn-box resize: rebaked outline in one undo entry, with
-    /// the selection following the new rect.
-    fn commit_box_resize(
-        &mut self,
-        start: &Rect,
-        style: draw::BoxStyle,
-        r: &Rect,
-    ) {
-        let mut patch = self.box_outline_patch(start, style, r);
-        self.snap_active(&mut patch);
-        self.history.set_pending_selection(self.gesture_sel.clone());
-        if self.history.commit(&mut self.doc, &patch) {
+    /// Commit a drawn-box resize: rebaked outline plus connector reflow in
+    /// one undo entry, with the selection following the new rect.
+    fn commit_box_resize(&mut self, layer: usize, start: &Rect, r: &Rect) {
+        let mut patch = self.box_outline_patch(layer, start, r);
+        self.snap_layer(layer, &mut patch);
+        self.history.set_pending_selection(Sel::None);
+        if self
+            .history
+            .commit_layer(&mut self.doc, layer, &patch, self.gesture_sel.clone())
+        {
             self.dirty = true;
         }
-        self.set_sel(Sel::Set(vec![Ent::Box {
-            layer: self.doc.active,
-            rect: *r,
-        }]));
+        self.set_sel(Sel::Set(vec![Ent::Box { layer, rect: *r }]));
         self.set_status(format!("resized {}x{}", r.w, r.h));
     }
 
@@ -2171,7 +2622,7 @@ impl App {
                 } else {
                     None
                 };
-                let layer_idx = self.doc.active;
+                let layer_idx = self.doc.active();
                 self.history.set_pending_selection(Sel::None);
                 if self.history.commit_full(
                     &mut self.doc,
@@ -2278,7 +2729,7 @@ impl App {
             }
             let prune = patches
                 .iter()
-                .find(|(l, _)| *l == self.doc.active)
+                .find(|(l, _)| *l == self.doc.active())
                 .map(|(_, p)| p.clone())
                 .unwrap_or_default();
             let widgets_before = self.prune_erased_widgets(&prune);
@@ -2296,7 +2747,7 @@ impl App {
         patch.set(self.cursor.0, self.cursor.1, Cell::erased());
         // Match the eraser/cut paths: unsnap the junction this removal
         // disconnects.
-        let idx = self.doc.active;
+        let idx = self.doc.active();
         self.snap_active(&mut patch);
         // Deleting a widget's last cell drops its entity with it.
         let widgets_before = self.prune_erased_widgets(&patch);
@@ -2698,7 +3149,7 @@ mod tests {
         app.update_stroke(8, 5, false);
         app.end_stroke();
         let start = app.doc.widgets[0].rect;
-        let (se_x, se_y) = (start.right(), start.bottom());
+        let (se_x, se_y) = (start.right() + 1, start.bottom() + 1);
         app.start_stroke(se_x, se_y, false);
         app.update_stroke(se_x + 6, se_y + 2, true);
         let current = match &app.select_drag {
@@ -2714,7 +3165,7 @@ mod tests {
         app.set_tool(Tool::Select);
         app.start_stroke(3, 2, false);
         app.end_stroke();
-        app.start_stroke(5, 3, false);
+        app.start_stroke(6, 4, false);
         app.update_stroke(9, 4, true);
         let current = match &app.select_drag {
             Some(SelectDrag::ResizeBox { current, .. }) => *current,
@@ -2729,26 +3180,43 @@ mod tests {
     }
 
     #[test]
-    fn handle_geometry_corners_and_degenerate() {
+    fn handle_geometry_outside_with_slop() {
         let r = Rect::new(2, 3, 5, 4);
-        assert_eq!(Handle::at(&r, 2, 3), Some(Handle::NW));
-        assert_eq!(Handle::at(&r, 6, 3), Some(Handle::NE));
-        assert_eq!(Handle::at(&r, 6, 6), Some(Handle::SE));
-        assert_eq!(Handle::at(&r, 2, 6), Some(Handle::SW));
-        assert_eq!(Handle::at(&r, 4, 3), Some(Handle::N));
-        assert_eq!(Handle::at(&r, 6, 5), Some(Handle::E));
-        assert_eq!(Handle::at(&r, 4, 6), Some(Handle::S));
-        assert_eq!(Handle::at(&r, 2, 5), Some(Handle::W));
-        assert_eq!(Handle::at(&r, 4, 4), None, "interior is not a handle");
-        assert_eq!(Handle::at(&r, 0, 0), None, "exterior is not a handle");
-        assert_eq!(Handle::all(&r).len(), 8);
-        // Degenerate rects merge handles; corners win the shared cells.
-        let col = Rect::new(0, 0, 1, 5);
-        let pts = Handle::all(&col);
-        assert!(pts.len() < 8);
-        assert_eq!(Handle::at(&col, 0, 0), Some(Handle::NW));
-        assert_eq!(Handle::at(&col, 0, 4), Some(Handle::SE));
-        assert!(Handle::all(&Rect::new(0, 0, 0, 3)).is_empty());
+        let hs = HandleSet {
+            rect: r,
+            axes: ResizeAxes::default(),
+        };
+        // Handles sit one cell outside each corner and side midpoint.
+        assert_eq!(Handle::NW.pos(&r), Some((1, 2)));
+        assert_eq!(Handle::N.pos(&r), Some((4, 2)));
+        assert_eq!(Handle::NE.pos(&r), Some((7, 2)));
+        assert_eq!(Handle::E.pos(&r), Some((7, 5)));
+        assert_eq!(Handle::SE.pos(&r), Some((7, 7)));
+        assert_eq!(Handle::S.pos(&r), Some((4, 7)));
+        assert_eq!(Handle::SW.pos(&r), Some((1, 7)));
+        assert_eq!(Handle::W.pos(&r), Some((1, 5)));
+        assert_eq!(hs.at(1, 2), Some(Handle::NW));
+        assert_eq!(hs.at(1, 1), Some(Handle::NW), "one cell of slop");
+        assert_eq!(hs.at(6, 2), Some(Handle::NE), "nearest handle wins");
+        assert_eq!(hs.at(7, 7), Some(Handle::SE));
+        assert_eq!(hs.at(4, 4), None, "the entity interior is never a handle");
+        assert_eq!(hs.at(3, 3), None, "the entity border is never a handle");
+        assert_eq!(hs.at(0, 0), None, "past the slop is no handle");
+        assert_eq!(Handle::all(&r, ResizeAxes::default()).len(), 8);
+        // Single-axis entities offer only the two edge midpoints.
+        let row = Rect::new(0, 0, 1, 5);
+        let handles = Handle::all(
+            &row,
+            ResizeAxes {
+                x: true,
+                y: false,
+            },
+        );
+        assert_eq!(
+            handles.iter().map(|(h, _)| *h).collect::<Vec<_>>(),
+            vec![Handle::E, Handle::W]
+        );
+        assert!(Handle::all(&Rect::new(0, 0, 0, 3), ResizeAxes::default()).is_empty());
         assert!(Handle::NW.is_corner());
         assert!(!Handle::N.is_corner());
         assert_eq!(Handle::NW.opposite_corner(&r), (6, 6));
@@ -2789,7 +3257,7 @@ mod tests {
         app.set_tool(Tool::Select);
         app.start_stroke(3, 2, false);
         app.end_stroke();
-        app.start_stroke(5, 3, false);
+        app.start_stroke(6, 4, false);
         app.end_stroke();
         assert_eq!(app.history.redo_len(), redo_before, "redo preserved");
     }
