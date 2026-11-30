@@ -184,7 +184,6 @@ impl App {
         self.palette_tab = (self.palette_tab as i32 + dir).rem_euclid(n) as usize;
         self.clear_search();
         self.doc.palette_tab = PALETTE_TAB_IDS[self.palette_tab].to_string();
-        self.set_status(format!("palette: {}", PALETTE_TABS[self.palette_tab]));
     }
 
     pub fn set_palette_tab(&mut self, idx: usize) {
@@ -203,7 +202,6 @@ impl App {
         let n = GLYPH_CATEGORIES.len() as i32;
         self.glyph_category = (self.glyph_category as i32 + dir).rem_euclid(n) as usize;
         self.palette_scroll = 0;
-        self.set_status(format!("glyphs: {}", GLYPH_CATEGORIES[self.glyph_category]));
     }
 
     /// Category + search predicate for one glyph.
@@ -330,7 +328,7 @@ impl App {
             self.unfocus_search();
         }
         self.set_status(format!(
-            "ch '{s}' fg {} tab {}",
+            "ch '{s}' · fg {} · tab {}",
             self.fg_label(),
             PALETTE_TABS[self.palette_tab]
         ));

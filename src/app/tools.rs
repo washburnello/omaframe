@@ -346,7 +346,7 @@ impl App {
         // Only one focus flag is authoritative: the tool picker wins.
         self.unfocus_search();
         self.tools_focused = true;
-        self.set_status("tools: press a tool letter (Esc cancels)");
+        self.set_status("tools: press a tool letter · Esc cancels");
     }
 
     pub fn unfocus_tools(&mut self) {
@@ -382,7 +382,6 @@ impl App {
         self.pending_widget = None;
         self.tool = t;
         self.refresh_hover();
-        self.set_status(format!("tool: {}", t.label()));
     }
 
     /// Cycle the active tool through the rail's tool rows (`keys::NextTool`).
@@ -417,7 +416,7 @@ impl App {
         }
         self.bg = if fg_empty { None } else { Some(fg) };
         self.set_status(format!(
-            "swapped pots: fg {} bg {}",
+            "swapped pots · fg {} · bg {}",
             self.fg_label(),
             self.bg_label()
         ));

@@ -64,12 +64,12 @@ impl App {
         if Self::widget_variant(kind).is_none() {
             // Never leave a previous kind armed behind a failed lookup.
             self.pending_widget = None;
-            self.set_status(format!("widget '{kind}': unknown kind"));
+            self.set_status(format!("widget '{kind}' · unknown kind"));
             return;
         }
         self.pending_widget = Some(kind.to_string());
         self.set_status(format!(
-            "widget '{kind}': drag on canvas to stamp (Shift keeps it armed)"
+            "widget '{kind}' · drag on canvas to stamp · Shift keeps it armed"
         ));
     }
 
@@ -163,16 +163,16 @@ impl App {
     /// An empty bake pushes nothing (no cell-less entity, no undo entry).
     pub(super) fn commit_stamp(&mut self, palette: String, r: Rect) {
         let Some((kind, style)) = Self::widget_variant(&palette) else {
-            self.set_status(format!("widget '{palette}': unknown kind"));
+            self.set_status(format!("widget '{palette}' · unknown kind"));
             return;
         };
         let Some(spec) = omaframe::widgets::spec(kind) else {
-            self.set_status(format!("widget '{palette}': unknown kind"));
+            self.set_status(format!("widget '{palette}' · unknown kind"));
             return;
         };
         let patch = self.bake_widget_layer(&palette, &r);
         if patch.is_empty() {
-            self.set_status(format!("widget '{palette}': nothing to stamp"));
+            self.set_status(format!("widget '{palette}' · nothing to stamp"));
             return;
         }
         let style = style
@@ -409,13 +409,13 @@ impl App {
             }
         };
         self.pending_widget = Some(kinds[next].clone());
-        self.set_status(format!("widget '{}': Space stamps it", kinds[next]));
+        self.set_status(format!("widget '{}' · Space stamps it", kinds[next]));
     }
 
     /// Stamp the armed widget at the cursor (default size).
     pub fn stamp_armed_widget_at_cursor(&mut self) {
         if self.pending_widget.is_none() {
-            self.set_status("no widget armed (use options > widget, or the Widgets panel)");
+            self.set_status("no widget armed · use options > widget or the Widgets panel");
             return;
         }
         let (x, y) = self.cursor;

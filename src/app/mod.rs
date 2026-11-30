@@ -14,7 +14,7 @@ mod widgets;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use omaframe::draw;
 use omaframe::model::{Document, History, Layer, PaintColor, Rect};
@@ -42,6 +42,17 @@ pub use palette::{
 pub use tools::{box_style_label, box_style_next, LayerHit, PickerRow, Tool, Toggle};
 #[allow(unused_imports)]
 pub use widgets::MAX_WIDGET_SPAN;
+
+/// How long an informational status message lives before it clears itself.
+pub const STATUS_MS: u64 = 4000;
+
+/// Status-line severity. Info messages expire on their own; errors wait for
+/// the next key or mouse press.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StatusKind {
+    Info,
+    Error,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ScrollBar {
@@ -110,7 +121,13 @@ pub struct App {
     pub colors_scroll: usize,
     pub preview_dark: bool,
     pub file_dialog: Option<FileDialog>,
+    /// Bottom status-line message; empty shows the Select hover hint or
+    /// nothing.
     pub status_msg: String,
+    pub status_kind: StatusKind,
+    /// When an info message self-clears; `None` for errors (and an empty
+    /// message).
+    pub status_until: Option<Instant>,
     pub text_buffer: String,
     pub file_path: Option<PathBuf>,
     pub dirty: bool,
@@ -237,6 +254,8 @@ impl App {
             file_dialog: None,
             status_msg: "click-drag draws · wheel scrolls · middle-drag pans · right-click picks · Ctrl-S saves"
                 .to_string(),
+            status_kind: StatusKind::Info,
+            status_until: Some(Instant::now() + Duration::from_millis(STATUS_MS)),
             text_buffer: String::new(),
             file_path,
             dirty: false,
@@ -279,8 +298,62 @@ impl App {
         }
     }
 
+    /// Show a transient status message for [`STATUS_MS`], then clear it.
     pub fn set_status(&mut self, msg: impl Into<String>) {
         self.status_msg = msg.into();
+        self.status_kind = StatusKind::Info;
+        self.status_until = Some(Instant::now() + Duration::from_millis(STATUS_MS));
+    }
+
+    /// Show an error status: red, and sticky until the next key/mouse press
+    /// (`dismiss_error`), so a failure cannot scroll past unnoticed.
+    pub fn set_error(&mut self, msg: impl Into<String>) {
+        self.status_msg = msg.into();
+        self.status_kind = StatusKind::Error;
+        self.status_until = None;
+    }
+
+    /// Clear a spent info message (called every event-loop tick).
+    pub fn expire_status(&mut self) {
+        if self.status_until.is_some_and(|until| Instant::now() >= until) {
+            self.status_msg.clear();
+            self.status_until = None;
+        }
+    }
+
+    /// A key or mouse press dismisses a sticky error. Called before the
+    /// handler, so the action itself may raise a fresh one.
+    pub fn dismiss_error(&mut self) {
+        if self.status_kind == StatusKind::Error {
+            self.status_msg.clear();
+            self.status_kind = StatusKind::Info;
+        }
+    }
+
+    /// The live status message and whether it is an error. Empty when no
+    /// message is showing.
+    pub fn status_message(&self) -> Option<(&str, bool)> {
+        if self.status_msg.is_empty() {
+            return None;
+        }
+        Some((self.status_msg.as_str(), self.status_kind == StatusKind::Error))
+    }
+
+    /// Hover hint for the status line, only while nothing else is showing
+    /// and no modal/overlay owns the screen.
+    pub fn status_hint(&self) -> Option<String> {
+        if !self.status_msg.is_empty() || self.overlay_open() {
+            return None;
+        }
+        self.hover_hint()
+    }
+
+    fn overlay_open(&self) -> bool {
+        self.file_dialog.is_some()
+            || self.unsaved.is_some()
+            || self.options_open
+            || self.command.is_some()
+            || self.help_open
     }
 
     /// True while a left-button canvas gesture is in flight. Hover previews

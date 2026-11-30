@@ -17,7 +17,6 @@ impl App {
             // A selection (and especially a multi-select cell set) is tied to
             // the layer it was made on; drop it rather than let it drift.
             self.clear_selection_state();
-            self.set_status(format!("layer: {}", self.doc.layers[idx].name));
         }
     }
 

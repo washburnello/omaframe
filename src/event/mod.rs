@@ -7,7 +7,7 @@ mod paste;
 #[cfg(test)]
 mod test_support;
 
-use crossterm::event::{Event, KeyEventKind};
+use crossterm::event::{Event, KeyEventKind, MouseEventKind};
 use ratatui::layout::Rect;
 
 use crate::app::App;
@@ -21,10 +21,16 @@ pub(crate) fn dispatch(app: &mut App, term: Rect, ev: Event) -> Option<(u16, u16
     match ev {
         // Only Press/Repeat act: terminals that report Release after the real
         // key must not double-fire held arrows.
-        Event::Key(k) if k.kind != KeyEventKind::Release => handle_key(app, k.code, k.modifiers),
+        Event::Key(k) if k.kind != KeyEventKind::Release => {
+            app.dismiss_error();
+            handle_key(app, k.code, k.modifiers)
+        }
         Event::Key(_) => {}
         Event::Paste(s) => handle_paste(app, &s),
         Event::Mouse(m) => {
+            if matches!(m.kind, MouseEventKind::Down(_)) {
+                app.dismiss_error();
+            }
             let areas = crate::ui::compute_layout(term, app.doc.layers.len(), app.palette_tab);
             handle_mouse(
                 app,

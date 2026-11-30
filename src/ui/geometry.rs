@@ -6,7 +6,8 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use crate::app::GLYPH_TAB;
 
 pub const MIN_W: u16 = 60;
-pub const MIN_H: u16 = 16;
+/// Minimum height includes the one-row status line at the bottom.
+pub const MIN_H: u16 = 17;
 /// Left rail width: 17 outer, 15 inner (4 pre-label cells + label + padding).
 const LEFT_W: u16 = 17;
 /// Right column: 20 outer, 18 inner — tab rows, the search magnifier plus
@@ -41,6 +42,9 @@ pub struct LayoutAreas {
     pub palette_name: Rect,
     pub widget_rows: Rect,
     pub layer_rows: Rect,
+    /// The reserved one-row status line across the very bottom of the
+    /// terminal, below every panel (never inside one).
+    pub status: Rect,
     pub too_small: bool,
 }
 
@@ -48,6 +52,7 @@ pub struct LayoutAreas {
 ///
 /// Left column: tools box on top, colors box taking the rest. Center: menu
 /// block over the canvas. Right: palette box, then widgets, then layers.
+/// The bottom row is the status line; every panel is laid out above it.
 /// `tab` is kept for call-site stability; only the Glyphs tab varies the
 /// palette box (category stepper + current-character caption).
 pub fn compute_layout(area: Rect, n_layers: usize, tab: usize) -> LayoutAreas {
@@ -57,6 +62,8 @@ pub fn compute_layout(area: Rect, n_layers: usize, tab: usize) -> LayoutAreas {
             ..Default::default()
         };
     }
+    let status = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
+    let body = Rect::new(area.x, area.y, area.width, area.height - 1);
     let h = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -66,7 +73,7 @@ pub fn compute_layout(area: Rect, n_layers: usize, tab: usize) -> LayoutAreas {
             Constraint::Length(GAP_W),
             Constraint::Length(PALETTE_W),
         ])
-        .split(area);
+        .split(body);
     let left_outer = h[0];
     let center_outer = h[2];
     let palette_outer = h[4];
@@ -214,6 +221,7 @@ pub fn compute_layout(area: Rect, n_layers: usize, tab: usize) -> LayoutAreas {
         palette_name,
         widget_rows,
         layer_rows,
+        status,
         too_small: false,
     }
 }
@@ -398,12 +406,15 @@ mod tests {
     fn layout_at_two_terminal_sizes() {
         let a = compute_layout(Rect::new(0, 0, 80, 24), 3, 3);
         assert!(!a.too_small);
+        // The bottom row is reserved for the status line.
+        assert_eq!((a.status.y, a.status.height), (23, 1));
         // Left column: tools capped to keep colors usable.
-        assert_eq!(a.tools.height, 17);
-        assert_eq!(a.colors.y, a.tools.y + 17 + 2);
+        assert_eq!(a.tools.height, 16);
+        assert_eq!(a.colors.y, a.tools.y + 16 + 2);
         assert_eq!(a.colors.height, 3);
         let tall = compute_layout(Rect::new(0, 0, 80, 30), 3, 3);
         assert_eq!(tall.tools.height, 20);
+        assert_eq!((tall.status.y, tall.status.height), (29, 1));
         assert!(tall.colors.height >= 3);
         // Glyphs tab: stepper row + caption push search and grid down.
         assert_eq!(a.palette_tabs.height, 2);

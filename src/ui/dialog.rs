@@ -49,7 +49,7 @@ pub struct DialogLayout {
 }
 
 /// Centered modal `min(75, w-4)` × `min(28, h-2)`; `None` when the area is
-/// below the 60×16 minimum or the dialog would shrink past 53×13.
+/// below the 60×17 minimum or the dialog would shrink past 53×13.
 ///
 /// `msg` must come from [`dialog_messaging`] for the live dialog: the message
 /// row only exists while an error/alarm shows, so render and hit-testing must
@@ -960,16 +960,16 @@ mod tests {
 
     #[test]
     fn dialog_list_window_follows_selection() {
-        let area = Rect::new(0, 0, 60, 16);
-        let l = dialog_layout(area, false).expect("60x16 fits");
-        assert_eq!(l.list.height, 4);
+        let area = Rect::new(0, 0, 60, 17);
+        let l = dialog_layout(area, false).expect("60x17 fits");
+        assert_eq!(l.list.height, 5);
         let dlg = many_entry_dialog(20, Some(15));
-        assert_eq!(dialog_list_start(&dlg, l.list.height), 12);
-        assert_eq!(hit_dialog_list(&l, &dlg, l.list.x, l.list.y), Some(12));
-        assert_eq!(hit_dialog_list(&l, &dlg, l.list.x, l.list.y + 3), Some(15));
+        assert_eq!(dialog_list_start(&dlg, l.list.height), 11);
+        assert_eq!(hit_dialog_list(&l, &dlg, l.list.x, l.list.y), Some(11));
+        assert_eq!(hit_dialog_list(&l, &dlg, l.list.x, l.list.y + 4), Some(15));
         // Near the end the window clamps instead of running past the list.
         let dlg = many_entry_dialog(20, Some(19));
-        assert_eq!(dialog_list_start(&dlg, l.list.height), 16);
+        assert_eq!(dialog_list_start(&dlg, l.list.height), 15);
         // The bar owns the last list column; list hits miss there.
         let dlg = many_entry_dialog(20, Some(15));
         let start = dialog_list_start(&dlg, l.list.height);

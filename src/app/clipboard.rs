@@ -100,7 +100,7 @@ impl App {
         }
         match omaframe::clipboard::copy_text(&text_rows.join("\n")) {
             Ok(method) => self.set_status(format!("copied ({method})")),
-            Err(e) => self.set_status(e),
+            Err(e) => self.set_error(e),
         }
     }
 
@@ -349,7 +349,10 @@ impl App {
             Some(r) => omaframe::model::export_selection(&self.doc, &r),
             None => omaframe::model::export_txt(&self.doc),
         };
-        self.set_status(omaframe::clipboard::copy_text(&txt).unwrap_or_else(|e| e));
+        match omaframe::clipboard::copy_text(&txt) {
+            Ok(method) => self.set_status(format!("exported ({method})")),
+            Err(e) => self.set_error(e),
+        }
     }
 }
 

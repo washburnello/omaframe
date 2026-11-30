@@ -740,7 +740,7 @@ impl App {
                 self.text_start = Some(self.cursor);
                 self.anchor = None;
                 self.drawing = false;
-                self.set_status("text: type, Enter commits, Esc commits, Shift+Enter newline");
+                self.set_status("text: type · Enter commits · Esc ends · Shift+Enter newline");
             }
 
             Tool::Pan => {
@@ -832,7 +832,7 @@ impl App {
                     widget: Some(idx),
                 });
                 self.set_status(format!(
-                    "widget '{kind}' selected: drag to move, corners resize"
+                    "widget '{kind}' selected · drag to move · corners resize"
                 ));
             }
             Pick::LineTip {
@@ -850,7 +850,7 @@ impl App {
                     cells,
                     arrow,
                 });
-                self.set_status("line tip: drag to reshape");
+                self.set_status("line tip · drag to reshape");
             }
             Pick::Box { layer, rect } => {
                 self.switch_pick_layer(layer);
@@ -869,7 +869,7 @@ impl App {
                     attachments,
                 });
                 self.set_status(format!(
-                    "box {}x{}: drag to move, handles resize",
+                    "box {}x{} · drag to move · handles resize",
                     rect.w, rect.h
                 ));
             }
@@ -885,14 +885,14 @@ impl App {
                     moved: false,
                     widget: None,
                 });
-                self.set_status("word: drag to move");
+                self.set_status("word · drag to move");
             }
             Pick::LineRun { layer, run } => {
                 self.switch_pick_layer(layer);
                 self.begin_canvas_drag(x, y);
                 self.clear_cell_selection();
                 self.select_drag = Some(SelectDrag::MoveLine { run, moved: false });
-                self.set_status("line: drag to slide");
+                self.set_status("line · drag to slide");
             }
             Pick::InsideSelection => {
                 let Some(origin) = self.sel_at_press else {
@@ -935,7 +935,7 @@ impl App {
                         start,
                         current: start,
                     });
-                    self.set_status("resize: drag a corner");
+                    self.set_status("resize · drag a corner");
                     return;
                 }
                 self.selected_widget = None;
@@ -954,7 +954,7 @@ impl App {
                     style,
                     current: sel,
                 });
-                self.set_status("resize: drag a handle");
+                self.set_status("resize · drag a handle");
                 return;
             }
             // Plain selection: rubber-adjust the selection rectangle.
@@ -965,7 +965,7 @@ impl App {
                 start: sel,
                 current: sel,
             });
-            self.set_status("resize selection: drag a handle");
+            self.set_status("resize selection · drag a handle");
         }
     }
 
@@ -1261,7 +1261,7 @@ impl App {
                 self.bg = c.bg;
                 let bg = self.bg_label();
                 self.set_status(format!(
-                    "picked '{}' fg {} bg {bg}",
+                    "picked '{}' · fg {} · bg {bg}",
                     self.ch_name(&c.ch),
                     Self::paint_label(&self.fg)
                 ));
@@ -1300,7 +1300,7 @@ impl App {
                 self.fg = c.fg;
                 self.fg_empty = false;
                 self.set_status(format!(
-                    "picked '{}' fg {}",
+                    "picked '{}' · fg {}",
                     self.ch_name(&c.ch),
                     Self::paint_label(&self.fg)
                 ));
@@ -1466,7 +1466,7 @@ impl App {
                 arrow,
             } => {
                 self.scratch = self.tip_patch(tip, anchor, &cells, arrow, (x, y));
-                self.set_status("line tip: release to commit");
+                self.set_status("line tip · release to commit");
             }
             SelectDrag::MoveBox {
                 origin,
@@ -1566,7 +1566,7 @@ impl App {
             } => {
                 if !moved {
                     // Click without drag: keep the selection.
-                    self.set_status("select: kept");
+                    self.set_status("select · kept");
                     return;
                 }
                 let dx = self.cursor.0 - (origin.x + grab_dx);
@@ -1575,7 +1575,7 @@ impl App {
             }
             SelectDrag::ResizeWidget { idx, current, start, .. } => {
                 if current == start {
-                    self.set_status("resize: unchanged");
+                    self.set_status("resize · unchanged");
                     return;
                 }
                 self.commit_widget_resize(idx, current);
@@ -1593,7 +1593,7 @@ impl App {
             } => {
                 let cur = self.cursor;
                 if cur == tip {
-                    self.set_status("line tip: unchanged");
+                    self.set_status("line tip · unchanged");
                     return;
                 }
                 let patch = self.tip_patch(tip, anchor, &cells, arrow, cur);
@@ -1614,7 +1614,7 @@ impl App {
             } => {
                 if !moved {
                     // Click without drag: keep the selection.
-                    self.set_status("grab: kept");
+                    self.set_status("grab · kept");
                     return;
                 }
                 let dx = self.cursor.0 - (origin.x + grab_dx);
@@ -1623,14 +1623,14 @@ impl App {
             }
             SelectDrag::ResizeBox { start, style, current, .. } => {
                 if current == start {
-                    self.set_status("resize: unchanged");
+                    self.set_status("resize · unchanged");
                     return;
                 }
                 self.commit_box_resize(&start, style, &current);
             }
             SelectDrag::MoveLine { run, moved } => {
                 if !moved {
-                    self.set_status("grab: kept");
+                    self.set_status("grab · kept");
                     return;
                 }
                 let (dir, units) = entity::line_drag_delta(
@@ -1638,7 +1638,7 @@ impl App {
                     (self.cursor.0, self.cursor.1),
                 );
                 if units == 0 {
-                    self.set_status("grab: kept");
+                    self.set_status("grab · kept");
                     return;
                 }
                 let idx = self.doc.active;
@@ -2067,7 +2067,7 @@ impl App {
                         if a == self.cursor {
                             self.history.clear_selection();
                             self.selected_widget = None;
-                            self.set_status("select: cleared");
+                            self.set_status("select · cleared");
                         }
                     }
                 }
@@ -2123,7 +2123,7 @@ impl App {
             // Full clear: also drop any multi-select cell set so a later
             // Shift-click cannot seed itself from an Esc'd selection.
             self.clear_selection_state();
-            self.set_status("select: cleared");
+            self.set_status("select · cleared");
         }
     }
 

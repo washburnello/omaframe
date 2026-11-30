@@ -8,6 +8,10 @@ mouse stays available.
 Press `Ctrl-K` any time for the command palette, which lists every action
 including each tool. Press `F3` for the in-app cheat sheet.
 
+Messages and hover hints appear on the status line along the bottom row:
+info messages clear after about four seconds, while errors stay red until
+the next key press or mouse press.
+
 Modifier chords (`Ctrl-…`) always work. Some terminals (e.g. `foot`) cannot
 encode `Ctrl-,`; use `F2` for Options there.
 
@@ -99,7 +103,7 @@ ends. Pick the pencil character from the palette first.
 the entity at the cursor, arrows drag it (or extend a rubber band started on
 empty space), `Space` ends. `Ctrl-A` selects all, `Ctrl-X` / `Ctrl-V` move by
 cut-paste, `Delete` clears. With the mouse, hovering shows what a press would
-pick in the canvas bottom readout.
+pick on the status line at the bottom of the screen.
 
 **Color:** `Ctrl-F` / `Ctrl-B` cycle the foreground / background pots;
 right-click a canvas cell to pick its colors, or use the dropper (`i`).

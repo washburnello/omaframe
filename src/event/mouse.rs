@@ -407,7 +407,7 @@ fn handle_colors_left(
     match theme::color_rows().get(row_idx) {
         Some(theme::ColorRow::Header(name)) => {
             app.set_status(format!(
-                "{name}: left-click sets fg, right-click sets bg"
+                "{name} · left-click fg · right-click bg"
             ));
         }
         Some(theme::ColorRow::Transparent) => {
@@ -434,7 +434,6 @@ fn handle_palette_left(
 ) -> bool {
     if let Some(tab) = ui::hit_palette_tab(areas, col, row) {
         app.set_palette_tab(tab);
-        app.set_status(format!("palette: {}", app::PALETTE_TABS[tab]));
         return true;
     }
     if let Some(dir) = ui::hit_palette_groups(areas, col, row) {
@@ -514,7 +513,7 @@ fn handle_right_down(
         let items = app.palette_visible();
         if let Some(s) = items.get(idx) {
             app.set_status(format!(
-                "pencil char '{s}': left-click the palette to load it"
+                "pencil char '{s}' · click the palette to load it"
             ));
         }
     }

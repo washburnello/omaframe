@@ -153,7 +153,7 @@ mod tests {
         let (mut app, t) = harness();
         let kinds = widget_kinds();
         let buf = render_to_buf(&mut app, &t);
-        let areas = compute_layout(Rect::new(0, 0, 80, 24), 3, 3);
+        let areas = compute_layout(Rect::new(0, 0, 80, 24), 3, app.palette_tab);
         let screen = screen_text(&buf);
         assert!(screen.contains("╭─┐Widgets┌"), "frame:\n{screen}");
         assert!(screen.contains("button"), "kinds render:\n{screen}");

@@ -139,9 +139,11 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         if app.should_quit {
             break;
         }
-        // Timed states (delete arm, copy flash) expire without input.
+        // Timed states (delete arm, copy flash, status message) expire
+        // without input; the next loop iteration redraws the cleared row.
         app.expire_delete_arm();
         app.expire_copy_flash();
+        app.expire_status();
         // Poll (don't block) so the theme watcher gets a timeslice.
         if poll(std::time::Duration::from_millis(250))? {
             let ev = read()?;

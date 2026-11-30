@@ -28,7 +28,7 @@ impl App {
                 true
             }
             Err(e) => {
-                self.set_status(format!("save failed: {e}"));
+                self.set_error(format!("save failed: {e}"));
                 false
             }
         }
@@ -124,7 +124,7 @@ impl App {
         // Prefilled name edits from the end (append/trim-then-type).
         d.filename_cursor_end();
         self.file_dialog = Some(d);
-        self.set_status("save as: pick a folder + name");
+        self.set_status("save as · pick a folder and name");
     }
 
     /// Menu → Load / dialog Load confirm: replaces the document on success,
@@ -157,7 +157,7 @@ impl App {
                 true
             }
             Err(e) => {
-                self.set_status(format!("load failed: {e}"));
+                self.set_error(format!("load failed: {e}"));
                 false
             }
         }
@@ -173,7 +173,7 @@ impl App {
                 true
             }
             Err(e) => {
-                self.set_status(format!("save failed: {e}"));
+                self.set_error(format!("save failed: {e}"));
                 false
             }
         }
@@ -240,8 +240,9 @@ impl App {
                 // can pick a working path; `after_save` keeps the intent.
                 self.unsaved = None;
                 self.after_save = Some(next);
-                self.set_status(format!("save failed: {e}"));
                 self.open_save_as_dialog();
+                // Last, so the reroute's info message cannot bury it.
+                self.set_error(format!("save failed: {e}"));
             }
         }
     }
@@ -296,7 +297,7 @@ impl App {
             && self.pending_overwrite.as_ref() != Some(&path)
         {
             self.pending_overwrite = Some(path);
-            self.set_status("exists — Enter again to overwrite");
+            self.set_status("exists · Enter again to overwrite");
             return;
         }
         self.pending_overwrite = None;

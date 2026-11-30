@@ -16,6 +16,7 @@ mod frame;
 mod geometry;
 mod overlays;
 mod panels;
+mod status;
 #[cfg(test)]
 mod test_support;
 
@@ -47,6 +48,9 @@ pub fn render(f: &mut Frame, app: &App, t: &theme::Theme) {
     render_palette(f, &areas, app, t);
     render_widgets_panel(f, &areas, app, t);
     render_layers_panel(f, &areas, app, t);
+    // Reserved bottom row, under every panel. Modals and keyboard overlays
+    // render after it and may cover it (they own the screen while open).
+    status::render_status(f, areas.status, app, t);
     // Modal file dialog / unsaved choice on top (nothing when closed
     // or too small). The unsaved modal renders through `render_dialog`
     // even with no file dialog open.

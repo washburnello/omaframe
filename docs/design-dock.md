@@ -27,6 +27,9 @@ variables (`PaintColor::Theme`, resolved per render via `tool_var` /
 - Canvas exception: the top/bottom borders carry readouts, not a title
   (`╭─┐Origin:{ox},{oy}┌──…──┐Cursor:{cx},{cy}┌─╮`,
   `╰─┘Size:{WxH}└──…──╯`); right end of the top is the fixed `┌─╮` break.
+- Status exception: the very bottom terminal row is one borderless,
+  full-width status line, below every panel (§10). All other layout lives
+  in the rows above it.
 - Dialog exception: modal dialogs recede (dark-foreground outer
   chrome, no panel title). The file dialog's middle band (header, rule,
   data rows) uses lighter-background borders/dividers; its sidebar
@@ -39,18 +42,18 @@ variables (`PaintColor::Theme`, resolved per render via `tool_var` /
 | Theme var | Used for |
 |---|---|
 | `yellow` | Panel frames: top/bottom borders, `│` sides, `├ ┤` divider ends, menu border breaks, tools/palette tabs dividers |
-| `dark_foreground` | Modal dialog frames (file + unsaved: borders, sides, button boxes), `~Group~` headers, canvas label words + numbers (`Origin`, `Cursor`, `Size` digits), inactive-row hotkey letters |
+| `dark_foreground` | Modal dialog frames (file + unsaved: borders, sides, button boxes), `~Group~` headers, canvas label words + numbers (`Origin`, `Cursor`, `Size` digits), inactive-row hotkey letters, status-line hover hint |
 | `lighter_background` | File-dialog middle band (header/rule/data borders + column dividers) |
 | `light_foreground` | Panel titles (`Tools`, `Colors`, `Layers`, `File:` label), scrollbar `▲ ▼` ends and `┃` thumb, dialog path row + caret ink |
 | `foreground` | Body text and glyphs: inactive tool rows, layer names/eyes, add row, pot radios (`○ ● ◉`), dialog rows/buttons/message, unsaved title + button labels |
 | `background` | Text sitting ON an accent block (active-row glyphs/labels) |
 | `accent` (field `t.accent` for block fills; resolved var for dialog chrome) | Active/selected full-bleed blocks (active tool, active tab, active layer, selected dialog rows), dialog sidebar places + confirm frame, Save-family menu actions, `-empty-` row text, search magnifier + caret, scroll arrows in palette grid, stepper label |
-| `red` | Hotkey letter on an active block, layer delete `x`, dirty `*` on File/Save |
-| `selection` | Divider `─` runs, scrollbar `│` track, `:` separators in readouts |
+| `red` | Hotkey letter on an active block, layer delete `x`, dirty `*` on File/Save, status-line errors (text + `▏` marker) |
+| `selection` | Divider `─` runs, scrollbar `│` track, `:` separators in readouts, status-line info/hint marker |
 | `lighter_background` | Canvas doc −1 guides (`┊`/`┄`, vertical wins the crossing) |
 | `dim` | Legacy value, no longer used in chrome (palette + dialogs migrated to the dock standard) |
 | `highlight` (field) | Cursor cell background (`bg`, with `bg`-colored fg + BOLD) |
-| `muted` | `File:` colon, Quit hotkey `Q` |
+| `muted` | `File:` colon, Quit hotkey `Q`, status-line info message text |
 
 Notes:
 
@@ -95,8 +98,12 @@ Notes:
   between palette and layers.
 - Layers box caps at 7 outer rows; overflow scrolls (topmost-first
   windowing), never squeezes the palette below its 8-row minimum chrome.
-- Minimum terminal 60×16 (`MIN_W`/`MIN_H`); below it a one-line guard
-  message replaces the whole layout, and the dialog renders nothing.
+- Minimum terminal 60×17 (`MIN_W`/`MIN_H`): the last row is the status
+  line, the body above it is the old 60×16. Below the minimum a one-line
+  guard message replaces the whole layout, and the dialog renders nothing.
+- Status line: one full-width row on the very bottom terminal row, outside
+  every panel (`LayoutAreas::status`); no frame, app background. Panels
+  lose one row of height relative to an un-reserved screen.
 
 ## 4. Iconography (Nerd Font glyphs; fall back gracefully, never panic)
 
@@ -155,11 +162,8 @@ Notes:
 - Canvas: `Origin:{ox},{oy}` left, `Cursor:{cx},{cy}` right (signed ints,
   no padding); bottom `Size:{W}x{H}`, or `Size:empty` when there is no
   content. Label words + digits in `dark_foreground`, `:`/`,` in
-  `selection`. On the Select tool a hover hint takes the bottom readout's
-  place when something is hovered — `Box 9×5 · drag`, `Word · drag`,
-  `Line tip · drag to reshape`, `Widget button 8×1 · drag`, `Line · drag to
-  slide`, `Handle · drag to resize`, `Selection 4×3 · drag` — in
-  `dark_foreground`; the size readout returns when nothing is hovered.
+  `selection`. The bottom readout always shows the size; Select hover
+  hints moved to the status line (§10).
 - Search row: ` {query}█ {shown}/{total}` when focused, ` {query}
   {shown}/{total}` when filtering unfocused, ` search… {total}` when
   empty (whole empty row in `selection`, counts `dark_foreground`
@@ -229,7 +233,35 @@ Notes:
 - All chrome measuring goes through `disp_w`; all fitting through
   `truncate_to` / `fit_to` (exact-width pad). Never `chars().count()`.
 
-## 10. Open questions / risks (for the manager)
+## 10. Status line (bottom row)
+
+- One borderless, full-width row on the very bottom terminal row, under all
+  panels (`LayoutAreas::status`). No title, no frame; the row background is
+  the app background (`t.bg`).
+- Marker: a single `▏` at column 0, then one space. Content truncates by
+  display width (`truncate_to`), so the row never wraps or panics at narrow
+  widths. An empty line renders nothing.
+- Roles: info messages in `muted` with a `selection` marker; errors in
+  `red` BOLD with a `red` marker; the Select hover hint in
+  `dark_foreground` with a `selection` marker.
+- Message lifetime: `App::set_status` shows for `STATUS_MS` (~4 s) and then
+  clears. `App::set_error` is sticky — red until the next key press or
+  mouse press — and is reserved for failures (save/load/export, clipboard).
+  The event loop expires info messages on its 250 ms tick.
+- Hover hints: on the Select tool, when no message is live and no
+  modal/overlay is open, the line carries the hover pick — `Box 9×5 · drag`,
+  `Word · drag`, `Line tip · drag to reshape`, `Widget button 8×1 · drag`,
+  `Line · drag to slide`, `Handle · drag to resize`,
+  `Selection 4×3 · drag`. Nothing shows when nothing is hovered.
+- Dialog messages: the file dialog keeps its own inline error row while a
+  dialog is open; failures raised there are mirrored to a sticky status
+  error, so a message raised behind a modal is never invisible. The press
+  that closes the dialog starts the next message lifecycle.
+- Wording: short, lowercase, ` · ` between clauses. Do not echo state the
+  panels already show (active tool, palette tab, active glyph category,
+  active layer); keep onboarding hints and mutation confirmations.
+
+## 11. Open questions / risks (for the manager)
 
 - Narrow terminals clip trailing menu items to zero width (by design, no
   spill) — clipped actions are undiscoverable; consider overflow affordance.

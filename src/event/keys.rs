@@ -203,7 +203,7 @@ fn handle_ctrl_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         }
         KeyCode::Char('t' | 'T') => {
             app.focus_tools();
-            app.set_status("tools: p e b l f i t s c h (Esc closes)");
+            app.set_status("tools: p e b l f i t s c h · Esc closes");
         }
         _ => {}
     }
@@ -318,10 +318,10 @@ fn export_clipboard(app: &mut App) {
         Some(r) => omaframe::model::export_selection(&app.doc, &r),
         None => omaframe::model::export_txt(&app.doc),
     };
-    let msg = match clipboard::copy_text(&txt) {
-        Ok(msg) | Err(msg) => msg,
-    };
-    app.set_status(msg);
+    match clipboard::copy_text(&txt) {
+        Ok(method) => app.set_status(format!("exported ({method})")),
+        Err(e) => app.set_error(e),
+    }
 }
 
 #[cfg(test)]

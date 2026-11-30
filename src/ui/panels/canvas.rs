@@ -12,7 +12,7 @@ use omaframe::model::{self, PaintColor};
 use omaframe::theme;
 
 use crate::app::{App, Handle, Pick};
-use crate::ui::frame::{disp_w, draw_box, tool_var, truncate_to};
+use crate::ui::frame::{draw_box, tool_var, truncate_to};
 use crate::ui::geometry::{contains, outer_of, LayoutAreas};
 
 /// Map a canvas click to a document cell (viewport-adjusted).
@@ -82,43 +82,32 @@ fn canvas_top(w: usize, ox: i32, oy: i32, cx: i32, cy: i32, t: &theme::Theme) ->
 }
 
 /// Canvas bottom border: `╰─┘Size:{WxH}└──…──╯` (`"empty"` when there is no
-/// content), exactly `w + 2` cells. On the Select tool a hover hint replaces
-/// the size readout.
-fn canvas_bottom(
-    w: usize,
-    size: Option<(u32, u32)>,
-    hint: Option<&str>,
-    t: &theme::Theme,
-) -> Line<'static> {
+/// content), exactly `w + 2` cells. Hover hints live on the status line.
+fn canvas_bottom(w: usize, size: Option<(u32, u32)>, t: &theme::Theme) -> Line<'static> {
     let edge = Style::default().fg(tool_var(t, "yellow"));
     let word = Style::default().fg(tool_var(t, "dark_foreground"));
     let sep = Style::default().fg(tool_var(t, "selection"));
     let digits = Style::default().fg(tool_var(t, "dark_foreground"));
     let mut head: Vec<Span> = vec![Span::styled("╰─┘".to_string(), edge)];
     let mut head_len = 3;
-    if let Some(hint) = hint {
-        head_len += disp_w(hint);
-        head.push(Span::styled(hint.to_string(), word));
-    } else {
-        head.push(Span::styled("Size".to_string(), word));
-        head.push(Span::styled(":".to_string(), sep));
-        head_len += 4 + 1;
-        match size {
-            Some((sw, sh)) => {
-                for (n, after) in [(sw, "x"), (sh, "")] {
-                    let s = n.to_string();
-                    head_len += s.len();
-                    head.push(Span::styled(s, digits));
-                    if !after.is_empty() {
-                        head.push(Span::styled(after.to_string(), sep));
-                        head_len += 1;
-                    }
+    head.push(Span::styled("Size".to_string(), word));
+    head.push(Span::styled(":".to_string(), sep));
+    head_len += 4 + 1;
+    match size {
+        Some((sw, sh)) => {
+            for (n, after) in [(sw, "x"), (sh, "")] {
+                let s = n.to_string();
+                head_len += s.len();
+                head.push(Span::styled(s, digits));
+                if !after.is_empty() {
+                    head.push(Span::styled(after.to_string(), sep));
+                    head_len += 1;
                 }
             }
-            None => {
-                head.push(Span::styled("empty".to_string(), word));
-                head_len += 5;
-            }
+        }
+        None => {
+            head.push(Span::styled("empty".to_string(), word));
+            head_len += 5;
         }
     }
     head.push(Span::styled("└".to_string(), edge));
@@ -126,12 +115,9 @@ fn canvas_bottom(
     // Tail is the rounded corner alone; dashes fill the rest.
     let total = w + 2;
     if head_len + 1 > total {
-        let plain = match hint {
-            Some(hint) => format!("╰─┘{hint}└╯"),
-            None => match size {
-                Some((sw, sh)) => format!("╰─┘Size:{sw}x{sh}└╯"),
-                None => "╰─┘Size:empty└╯".to_string(),
-            },
+        let plain = match size {
+            Some((sw, sh)) => format!("╰─┘Size:{sw}x{sh}└╯"),
+            None => "╰─┘Size:empty└╯".to_string(),
         };
         return Line::from(Span::styled(truncate_to(&plain, total), edge));
     }
@@ -292,7 +278,6 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
     }
     f.render_widget(Paragraph::new(lines), areas.canvas);
     let size = model::content_bounds(&app.doc).map(|b| (b.w, b.h));
-    let hint = app.hover_hint();
     draw_box(
         f,
         outer,
@@ -305,7 +290,7 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
             t,
         ),
         Style::default().fg(tool_var(t, "yellow")),
-        canvas_bottom(w, size, hint.as_deref(), t),
+        canvas_bottom(w, size, t),
     );
 }
 
@@ -387,7 +372,7 @@ mod tests {
         assert_eq!(truncate_to("ab", 5), "ab");
         assert_eq!(fit_to("漢", 3), "漢 ");
         let t = theme::defaults();
-        assert_eq!(canvas_bottom(20, Some((1, 1)), None, &t).width(), 22);
+        assert_eq!(canvas_bottom(20, Some((1, 1)), &t).width(), 22);
         assert_eq!(canvas_top(20, 0, 0, 3, 4, &t).width(), 22);
         // A wide char on the canvas's last column ellipsizes rather than
         // bleeding into the border.
