@@ -85,7 +85,6 @@ fn tool_icon(tool: Tool) -> &'static str {
         Tool::Dropper => "\u{F1FB}",
         Tool::Text => "Tt",
         Tool::Select => "\u{EFA5}",
-        Tool::Move => "\u{F047}",
         Tool::Pan => "\u{F256}",
     }
 }
@@ -286,7 +285,7 @@ mod tests {
         let a = compute_layout(Rect::new(0, 0, 80, 30), 3, 3);
         let at = |i: u16| hit_tool(&a, 0, a.tools.x + 1, a.tools.y + i);
         // pencil, erase, sep, box, line, sharp, round, hollow, sep, color,
-        // fill, dropper, sep, text, bold, italic, sep, select, move, pan.
+        // fill, dropper, sep, text, bold, italic, sep, select, pan.
         assert_eq!(at(0), Some(PickerRow::Tool(Tool::Pencil)));
         assert_eq!(at(1), Some(PickerRow::Tool(Tool::Erase)));
         assert_eq!(at(2), None, "divider is not clickable");
@@ -296,8 +295,8 @@ mod tests {
         assert_eq!(at(11), Some(PickerRow::Tool(Tool::Dropper)));
         assert_eq!(at(14), Some(PickerRow::Toggle(Toggle::Bold)));
         assert_eq!(at(15), Some(PickerRow::Toggle(Toggle::Italic)));
-        assert_eq!(at(19), Some(PickerRow::Tool(Tool::Pan)));
-        assert_eq!(at(20), None, "past the last row");
+        assert_eq!(at(18), Some(PickerRow::Tool(Tool::Pan)));
+        assert_eq!(at(19), None, "past the last row");
         assert_eq!(hit_tool(&a, 0, 60, 20), None, "outside the rail");
     }
 }

@@ -173,6 +173,282 @@ pub enum SelectDrag {
     },
 }
 
+// ---------------------------------------------------------------------------
+// Picking (pure)
+// ---------------------------------------------------------------------------
+
+/// Modifier state shared by the press dispatcher and the hover.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct PickMods {
+    pub alt: bool,
+}
+
+/// Selection state a pick reads. `Copy + Eq` so it can sit in the memo key.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct SelState {
+    pub rect: Option<Rect>,
+    pub widget: Option<usize>,
+    pub multi: bool,
+}
+
+/// Memo key for the hover pick: document generation, cell, modifiers and the
+/// selection state the pick depends on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct HoverKey {
+    generation: u64,
+    cell: (i32, i32),
+    alt: bool,
+    sel: Option<Rect>,
+    widget: Option<usize>,
+    multi: bool,
+    /// Whether a hover applies at all (Select tool, no text/rename session).
+    active: bool,
+}
+
+/// What a press at a cell acts on. Produced by [`pick`] and consumed by both
+/// the press dispatcher and the hover preview, so they cannot disagree.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Pick {
+    /// A resize handle of the live selection.
+    Handle(Handle),
+    /// A widget entity, with the visible layer its cells sit on.
+    Widget { idx: usize, layer: usize },
+    /// A line/arrow tip, already traced for the reshape drag.
+    LineTip {
+        layer: usize,
+        tip: (i32, i32),
+        anchor: (i32, i32),
+        cells: Vec<(i32, i32)>,
+        arrow: bool,
+    },
+    /// A drawn box (border or interior), smallest enclosing.
+    Box { layer: usize, rect: Rect },
+    /// A word of text.
+    Word { layer: usize, rect: Rect },
+    /// A straight line run; a corner or junction seeds the leg it belongs to.
+    LineRun { layer: usize, run: entity::LineRun },
+    /// The press is inside the live selection (reachable with Alt only): the
+    /// selection itself moves, whatever is underneath.
+    InsideSelection,
+    /// Nothing pickable.
+    Empty,
+}
+
+impl Pick {
+    /// True when the hover outline covers `(x, y)`.
+    pub fn covers(&self, doc: &Document, x: i32, y: i32) -> bool {
+        match self {
+            Pick::Widget { idx, .. } => doc
+                .widgets
+                .get(*idx)
+                .is_some_and(|w| w.rect.contains(x, y)),
+            Pick::LineTip { cells, .. } => cells.contains(&(x, y)),
+            // Boxes outline their perimeter: a label inside stays legible.
+            Pick::Box { rect, .. } => {
+                rect.contains(x, y)
+                    && (x == rect.x || x == rect.right() || y == rect.y || y == rect.bottom())
+            }
+            Pick::Word { rect, .. } => rect.contains(x, y),
+            Pick::LineRun { run, .. } => run.positions.contains(&(x, y)),
+            Pick::Handle(_) | Pick::InsideSelection | Pick::Empty => false,
+        }
+    }
+}
+
+/// Visible named layers, topmost first: the order rendering composes.
+fn visible_layers(
+    doc: &Document,
+) -> impl Iterator<Item = (usize, &omaframe::model::NamedLayer)> + '_ {
+    doc.layers
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, nl)| nl.visible)
+}
+
+/// Topmost widget containing `cell` whose cells live on a visible layer, and
+/// that layer.
+fn widget_pick(doc: &Document, x: i32, y: i32) -> Option<(usize, usize)> {
+    let idx = doc.widgets.iter().rposition(|w| w.rect.contains(x, y))?;
+    let rect = doc.widgets[idx].rect;
+    widget_layer(doc, &rect).map(|layer| (idx, layer))
+}
+
+/// Topmost visible layer holding any cell of `rect`. Crafted oversized rects
+/// fall back to the active layer instead of scanning unbounded area.
+fn widget_layer(doc: &Document, rect: &Rect) -> Option<usize> {
+    if rect.w == 0 || rect.h == 0 {
+        return None;
+    }
+    let scan = rect.w <= MAX_WIDGET_SPAN
+        && rect.h <= MAX_WIDGET_SPAN
+        && rect.w as u64 * rect.h as u64 <= 65_536;
+    if !scan {
+        return Some(doc.active);
+    }
+    let (x1, y1) = (rect.right(), rect.bottom());
+    for (idx, nl) in visible_layers(doc) {
+        let mut y = rect.y;
+        while y <= y1 {
+            let mut x = rect.x;
+            while x <= x1 {
+                if nl.layer.get(x, y).is_some() {
+                    return Some(idx);
+                }
+                if x == i32::MAX {
+                    break;
+                }
+                x += 1;
+            }
+            if y == i32::MAX {
+                break;
+            }
+            y += 1;
+        }
+    }
+    None
+}
+
+/// The pure pick: what a press at `cell` would act on, without touching any
+/// state. Priority is handle → widget → line tip → box (smallest) → word →
+/// line run → empty; `Alt` inside the live selection short-circuits to a
+/// selection move. Each class is searched topmost visible layer first.
+pub fn pick(doc: &Document, sel: SelState, cell: (i32, i32), mods: PickMods) -> Pick {
+    let (x, y) = cell;
+    if mods.alt && sel.rect.is_some_and(|r| r.contains(x, y)) {
+        return Pick::InsideSelection;
+    }
+    if !sel.multi {
+        if let Some(r) = sel.rect {
+            if let Some(h) = Handle::at(&r, x, y) {
+                return Pick::Handle(h);
+            }
+        }
+    }
+    if let Some((idx, layer)) = widget_pick(doc, x, y) {
+        return Pick::Widget { idx, layer };
+    }
+    for (layer, nl) in visible_layers(doc) {
+        if let Some(hit) = entity::detect_line_tip(&nl.layer, x, y) {
+            return Pick::LineTip {
+                layer,
+                tip: hit.tip,
+                anchor: hit.anchor,
+                cells: entity::tip_cells(&nl.layer, x, y),
+                arrow: hit.arrow.is_some(),
+            };
+        }
+    }
+    for (layer, nl) in visible_layers(doc) {
+        if let Some(hit) = entity::find_box(&nl.layer, x, y) {
+            return Pick::Box {
+                layer,
+                rect: hit.rect,
+            };
+        }
+    }
+    for (layer, nl) in visible_layers(doc) {
+        if let Some(cells) = entity::detect_word(&nl.layer, x, y) {
+            if let Some(rect) = entity::word_rect(&nl.layer, &cells) {
+                return Pick::Word { layer, rect };
+            }
+        }
+    }
+    for (layer, nl) in visible_layers(doc) {
+        if let Some(run) = entity::trace_line_run(&nl.layer, x, y) {
+            return Pick::LineRun { layer, run };
+        }
+    }
+    Pick::Empty
+}
+
+impl App {
+    /// Recompute the Select-tool hover pick, memoized on the document
+    /// generation, cell, modifiers and selection state. Cheap to call every
+    /// frame; frozen while a drag is in flight.
+    pub fn refresh_hover(&mut self) {
+        if self.is_drawing() {
+            return;
+        }
+        if !self.hover_on_canvas {
+            self.hover = None;
+            self.hover_key = None;
+            return;
+        }
+        let sel = self.history.selection();
+        let widget = self.selected_widget;
+        let multi = self.sel_cells.is_some();
+        let active = self.tool == Tool::Select
+            && !self.is_text_session()
+            && !self.is_renaming_layer();
+        let key = HoverKey {
+            generation: self.history.generation(),
+            cell: self.cursor,
+            alt: self.hover_alt,
+            sel,
+            widget,
+            multi,
+            active,
+        };
+        if self.hover_key == Some(key) {
+            return;
+        }
+        self.hover_key = Some(key);
+        self.hover = active.then(|| {
+            let state = SelState {
+                rect: sel,
+                widget,
+                multi,
+            };
+            (
+                self.cursor,
+                pick(&self.doc, state, self.cursor, PickMods { alt: self.hover_alt }),
+            )
+        });
+    }
+
+    /// The pointer left the canvas: drop the outline and forget the memo key.
+    pub fn hide_hover(&mut self) {
+        self.hover_on_canvas = false;
+        self.hover = None;
+        self.hover_key = None;
+    }
+
+    /// Pointer (or keyboard cursor) landed on a canvas cell: move the cursor
+    /// there and refresh the hover preview.
+    pub fn hover_to(&mut self, cell: (i32, i32), alt: bool) {
+        self.cursor = cell;
+        self.clamp_cursor();
+        self.hover_on_canvas = true;
+        self.hover_alt = alt;
+        self.refresh_hover();
+    }
+
+    /// Short hint for the hovered entity, shown in the canvas bottom readout.
+    pub fn hover_hint(&self) -> Option<String> {
+        if self.tool != Tool::Select {
+            return None;
+        }
+        let (_, p) = self.hover.as_ref()?;
+        Some(match p {
+            Pick::Handle(_) => "Handle · drag to resize".to_string(),
+            Pick::Widget { idx, .. } => {
+                let w = self.doc.widgets.get(*idx)?;
+                format!("Widget {} {}×{} · drag", w.kind, w.rect.w, w.rect.h)
+            }
+            Pick::LineTip { .. } => "Line tip · drag to reshape".to_string(),
+            Pick::Box { rect, .. } => format!("Box {}×{} · drag", rect.w, rect.h),
+            Pick::Word { .. } => "Word · drag".to_string(),
+            Pick::LineRun { .. } => "Line · drag to slide".to_string(),
+            Pick::InsideSelection => {
+                let r = self.history.selection()?;
+                format!("Selection {}×{} · drag", r.w, r.h)
+            }
+            Pick::Empty => return None,
+        })
+    }
+}
+
 impl App {
     /// Drop the live selection, its widget back-ref, and any pending entity
     /// gesture. Used on tool change and when another tool takes over.
@@ -415,22 +691,6 @@ impl App {
         }
     }
 
-    /// Tight bbox of a cell list (words are single-row runs; the rect is
-    /// what the selection layer stores).
-    fn cells_bbox(cells: &[(i32, i32)]) -> Rect {
-        let Some(first) = cells.first().copied() else {
-            return Rect::new(0, 0, 1, 1);
-        };
-        let (mut x0, mut y0, mut x1, mut y1) = (first.0, first.1, first.0, first.1);
-        for &(x, y) in &cells[1..] {
-            x0 = x0.min(x);
-            y0 = y0.min(y);
-            x1 = x1.max(x);
-            y1 = y1.max(y);
-        }
-        Rect::from_points(x0, y0, x1, y1)
-    }
-
     /// Begin a canvas drag at `(x, y)`: anchor it, mark drawing, drop any
     /// stale preview.
     fn begin_canvas_drag(&mut self, x: i32, y: i32) {
@@ -453,6 +713,11 @@ impl App {
 
     /// Begin a left-drag gesture at a document cell.
     pub fn start_stroke(&mut self, x: i32, y: i32, shift: bool) {
+        self.start_stroke_mods(x, y, shift, false);
+    }
+
+    /// [`App::start_stroke`] with the modifier set a mouse press carries.
+    pub fn start_stroke_mods(&mut self, x: i32, y: i32, shift: bool, alt: bool) {
         self.pending_delete_layer = None;
         self.pending_delete_at = None;
         let (x, y) = self.resolve_guard(x, y);
@@ -461,10 +726,10 @@ impl App {
         // Snapshot the selection for the undo entry (restored on undo).
         self.gesture_sel = self.history.selection();
         match self.tool {
-            Tool::Move | Tool::Select => {
+            Tool::Select => {
                 // Detection is stateless (re-run per press), so undo/redo
                 // cannot strand an entity.
-                self.begin_entity_press(x, y, shift);
+                self.begin_entity_press(x, y, shift, alt);
             }
             Tool::Text => {
                 // A new click commits the pending session rather than
@@ -506,103 +771,39 @@ impl App {
         }
     }
 
-    /// Shared Move/Select press dispatch. Detection order:
-    /// handle → Shift-add → widget → inside-selection move → line tip →
-    /// word → box → line body → rubber-band.
-    ///
-    /// A handle press starts an explicit resize drag, so it can never be
-    /// mistaken for a move by the inside-selection check.
-    fn begin_entity_press(&mut self, x: i32, y: i32, shift: bool) {
-        let layer_idx = self.doc.active;
+    /// Select-tool press dispatch. The pure [`pick`] decides what is under
+    /// the pointer, so the hover preview and the press cannot disagree.
+    fn begin_entity_press(&mut self, x: i32, y: i32, shift: bool, alt: bool) {
         self.sel_at_press = self.history.selection();
         self.selected_widget = self
             .sel_at_press
             .as_ref()
             .and_then(|r| self.selected_widget_for(r));
+        let state = SelState {
+            rect: self.sel_at_press,
+            widget: self.selected_widget,
+            multi: self.sel_cells.is_some(),
+        };
+        let hit = pick(&self.doc, state, (x, y), PickMods { alt });
 
-        if let Some(sel) = self.sel_at_press {
-            if self.sel_cells.is_some() {
-                // Multi-selection: its bbox corners are pinned by selected
-                // cells, so handles are not offered; fall through to move.
-            } else if let Some(h) = Handle::at(&sel, x, y) {
-                // Widget corner: resize the entity.
-                if h.is_corner() {
-                    if let Some(idx) = self.selected_widget {
-                        if let Some(start) = self.doc.widgets.get(idx).map(|w| w.rect) {
-                            self.begin_canvas_drag(x, y);
-                            self.select_drag = Some(SelectDrag::ResizeWidget {
-                                idx,
-                                corner: h,
-                                start,
-                                current: start,
-                            });
-                            self.set_status("resize: drag a corner");
-                            return;
-                        }
-                        self.selected_widget = None;
-                    }
-                }
-                // Only widgets resize by their corners; an edge-handle press
-                // on a widget (1-tall rects always have one) falls through to
-                // the body-move path rather than rubber-adjusting.
-                if self.selected_widget.is_none() {
-                    // Detected drawn box with a known outline style: rebake.
-                    if let Some(style) = self.box_style_at(layer_idx, &sel, x, y) {
-                        self.begin_canvas_drag(x, y);
-                        self.select_drag = Some(SelectDrag::ResizeBox {
-                            corner: h,
-                            start: sel,
-                            style,
-                            current: sel,
-                        });
-                        self.set_status("resize: drag a handle");
-                        return;
-                    }
-                    // Plain selection: rubber-adjust the selection rectangle.
-                    self.begin_canvas_drag(x, y);
-                    self.clear_cell_selection();
-                    self.select_drag = Some(SelectDrag::ResizeSel {
-                        corner: h,
-                        start: sel,
-                        current: sel,
-                    });
-                    self.set_status("resize selection: drag a handle");
-                    return;
-                }
-            }
+        if let Pick::Handle(h) = hit {
+            self.begin_handle_drag(h, x, y);
+            return;
         }
 
         // Shift-click adds an entity (widget/word/box) to the current
         // selection. Handles above already returned, so Shift still
         // square-constrains a handle resize.
         if shift {
-            let mut added_widget: Option<usize> = None;
-            let cells: Option<Vec<(i32, i32)>> = if let Some(idx) = self.widget_at(x, y) {
-                added_widget = Some(idx);
-                Some(
-                    self.widget_baked_cells(idx)
-                        .into_iter()
-                        .map(|((cx, cy), _)| (cx, cy))
-                        .collect(),
-                )
-            } else {
-                let layer = &self.doc.layers[layer_idx].layer;
-                if let Some(word) = entity::detect_word(layer, x, y) {
-                    Some(word)
-                } else {
-                    entity::find_box(layer, x, y)
-                        .map(|hit| entity::cells_in_box(layer, &hit.rect))
-                }
-            };
-            if let Some(cells) = cells.filter(|c| !c.is_empty()) {
+            if let Some(cells) = self.pick_entity_cells(&hit) {
                 let mut acc = self.selection_seed_cells();
                 acc.extend(cells);
-                self.sel_cells = Some(acc);
-                if let Some(idx) = added_widget {
+                if let Pick::Widget { idx, .. } = hit {
                     if !self.sel_widgets.contains(&idx) {
                         self.sel_widgets.push(idx);
                     }
                 }
+                self.sel_cells = Some(acc);
                 self.refresh_selection_bbox();
                 self.selected_widget = None;
                 self.sel_at_press = self.history.selection();
@@ -612,112 +813,186 @@ impl App {
             }
         }
 
-        // Widget body next: a widget is an explicit entity and its baked
-        // cells (`[X]`, a divider run, a panel outline) must not be
-        // re-detected as a word/box/line. Checking it before the
-        // inside-selection move means clicking an overlapping widget
-        // selects that widget rather than dragging the older selection.
-        if let Some(idx) = self.widget_at(x, y) {
-            let Some((rect, kind)) = self
-                .doc
-                .widgets
-                .get(idx)
-                .map(|w| (w.rect, w.kind.clone()))
-            else {
-                return;
-            };
-            self.select_rect(rect);
-            self.selected_widget = Some(idx);
-            self.begin_canvas_drag(x, y);
-            self.set_status(format!(
-                "widget '{kind}' selected: drag to move, corners resize"
-            ));
-            return;
-        }
-
-        // Inside the live selection: pending move, confirmed once the
-        // cursor leaves the press cell.
-        if let Some(sel) = self.sel_at_press {
-            if sel.contains(x, y) {
+        match hit {
+            Pick::Handle(_) => {}
+            Pick::Widget { idx, layer } => {
+                self.switch_pick_layer(layer);
+                let Some(rect) = self.doc.widgets.get(idx).map(|w| w.rect) else {
+                    return;
+                };
+                let kind = self.doc.widgets[idx].kind.clone();
+                self.select_rect(rect);
+                self.selected_widget = Some(idx);
+                self.begin_canvas_drag(x, y);
+                self.select_drag = Some(SelectDrag::Move {
+                    origin: rect,
+                    grab_dx: x - rect.x,
+                    grab_dy: y - rect.y,
+                    moved: false,
+                    widget: Some(idx),
+                });
+                self.set_status(format!(
+                    "widget '{kind}' selected: drag to move, corners resize"
+                ));
+            }
+            Pick::LineTip {
+                layer,
+                tip,
+                anchor,
+                cells,
+                arrow,
+            } => {
+                self.switch_pick_layer(layer);
+                self.begin_canvas_drag(x, y);
+                self.select_drag = Some(SelectDrag::Tip {
+                    tip,
+                    anchor,
+                    cells,
+                    arrow,
+                });
+                self.set_status("line tip: drag to reshape");
+            }
+            Pick::Box { layer, rect } => {
+                self.switch_pick_layer(layer);
+                let attachments = {
+                    let layer = &self.doc.layers[layer].layer;
+                    entity::trace_box_attachments(layer, &rect)
+                };
+                self.select_rect(rect);
+                self.selected_widget = None;
+                self.begin_canvas_drag(x, y);
+                self.select_drag = Some(SelectDrag::MoveBox {
+                    origin: rect,
+                    grab_dx: x - rect.x,
+                    grab_dy: y - rect.y,
+                    moved: false,
+                    attachments,
+                });
+                self.set_status(format!(
+                    "box {}x{}: drag to move, handles resize",
+                    rect.w, rect.h
+                ));
+            }
+            Pick::Word { layer, rect } => {
+                self.switch_pick_layer(layer);
+                self.select_rect(rect);
+                self.selected_widget = None;
+                self.begin_canvas_drag(x, y);
+                self.select_drag = Some(SelectDrag::Move {
+                    origin: rect,
+                    grab_dx: x - rect.x,
+                    grab_dy: y - rect.y,
+                    moved: false,
+                    widget: None,
+                });
+                self.set_status("word: drag to move");
+            }
+            Pick::LineRun { layer, run } => {
+                self.switch_pick_layer(layer);
+                self.begin_canvas_drag(x, y);
+                self.clear_cell_selection();
+                self.select_drag = Some(SelectDrag::MoveLine { run, moved: false });
+                self.set_status("line: drag to slide");
+            }
+            Pick::InsideSelection => {
+                let Some(origin) = self.sel_at_press else {
+                    return;
+                };
                 let widget = self.selected_widget;
                 self.begin_canvas_drag(x, y);
                 self.select_drag = Some(SelectDrag::Move {
-                    origin: sel,
-                    grab_dx: x - sel.x,
-                    grab_dy: y - sel.y,
+                    origin,
+                    grab_dx: x - origin.x,
+                    grab_dy: y - origin.y,
                     moved: false,
                     widget,
                 });
-                return;
+            }
+            Pick::Empty => {
+                self.selected_widget = None;
+                self.sel_at_press = None;
+                self.clear_cell_selection();
+                self.begin_canvas_drag(x, y);
             }
         }
+    }
 
-        // Line tip (arrows included): reshape from the traced anchor.
-        let tip_hit = {
-            let layer = &self.doc.layers[layer_idx].layer;
-            entity::detect_line_tip(layer, x, y).map(|hit| {
-                let cells = entity::tip_cells(layer, x, y);
-                (hit, cells)
-            })
-        };
-        if let Some((hit, cells)) = tip_hit {
-            self.begin_canvas_drag(x, y);
-            self.select_drag = Some(SelectDrag::Tip {
-                tip: hit.tip,
-                anchor: hit.anchor,
-                cells,
-                arrow: hit.arrow.is_some(),
-            });
-            self.set_status("line tip: drag to reshape");
+    /// Begin a resize drag from a selection handle: widget corner, drawn-box
+    /// handle, or a plain rubber-adjust of the selection.
+    fn begin_handle_drag(&mut self, h: Handle, x: i32, y: i32) {
+        let Some(sel) = self.sel_at_press else {
             return;
-        }
-
-        // Word of text, including a lone glyph: select it, drag to move.
-        let word = {
-            let layer = &self.doc.layers[layer_idx].layer;
-            entity::detect_word(layer, x, y)
         };
-        if let Some(cells) = word {
-            let r = Self::cells_bbox(&cells);
-            self.select_rect(r);
-            self.selected_widget = None;
-            self.begin_canvas_drag(x, y);
-            self.set_status("word: drag to move");
-            return;
+        let layer_idx = self.doc.active;
+        // Widget corner: resize the entity.
+        if h.is_corner() {
+            if let Some(idx) = self.selected_widget {
+                if let Some(start) = self.doc.widgets.get(idx).map(|w| w.rect) {
+                    self.begin_canvas_drag(x, y);
+                    self.select_drag = Some(SelectDrag::ResizeWidget {
+                        idx,
+                        corner: h,
+                        start,
+                        current: start,
+                    });
+                    self.set_status("resize: drag a corner");
+                    return;
+                }
+                self.selected_widget = None;
+            }
         }
-
-        // Drawn box, border or (empty) interior: select the entity. A
-        // follow-up drag moves it with attached-line reflow.
-        let box_hit = {
-            let layer = &self.doc.layers[layer_idx].layer;
-            entity::find_box(layer, x, y)
-        };
-        if let Some(hit) = box_hit {
-            self.select_rect(hit.rect);
-            self.selected_widget = None;
-            self.begin_canvas_drag(x, y);
-            self.set_status("box: drag to move, handles resize");
-            return;
-        }
-
-        // Free line body: perpendicular slide.
-        let run = {
-            let layer = &self.doc.layers[layer_idx].layer;
-            entity::trace_line_run(layer, x, y)
-        };
-        if let Some(run) = run {
+        // Only widgets resize by their corners; an edge-handle press on a
+        // widget (1-tall rects always have one) falls through to the
+        // body-move path rather than rubber-adjusting.
+        if self.selected_widget.is_none() {
+            // Detected drawn box with a known outline style: rebake.
+            if let Some(style) = self.box_style_at(layer_idx, &sel, x, y) {
+                self.begin_canvas_drag(x, y);
+                self.select_drag = Some(SelectDrag::ResizeBox {
+                    corner: h,
+                    start: sel,
+                    style,
+                    current: sel,
+                });
+                self.set_status("resize: drag a handle");
+                return;
+            }
+            // Plain selection: rubber-adjust the selection rectangle.
             self.begin_canvas_drag(x, y);
             self.clear_cell_selection();
-            self.select_drag = Some(SelectDrag::MoveLine { run, moved: false });
-            self.set_status("line: drag to slide");
-            return;
+            self.select_drag = Some(SelectDrag::ResizeSel {
+                corner: h,
+                start: sel,
+                current: sel,
+            });
+            self.set_status("resize selection: drag a handle");
         }
+    }
 
-        // Plain content under Move/Select: rubber-band.
-        self.selected_widget = None;
-        self.sel_at_press = None;
-        self.clear_cell_selection();
-        self.begin_canvas_drag(x, y);
+    /// Painting targets the picked entity's layer (undo commits one layer
+    /// per entry), so a pick switches the active layer.
+    fn switch_pick_layer(&mut self, layer: usize) {
+        self.doc.set_active(layer);
+    }
+
+    /// Cells a Shift-click adds for a pick: widgets, words and boxes only.
+    fn pick_entity_cells(&mut self, hit: &Pick) -> Option<Vec<(i32, i32)>> {
+        let (layer, rect) = match hit {
+            Pick::Widget { idx, layer } => {
+                self.switch_pick_layer(*layer);
+                let cells: Vec<(i32, i32)> = self
+                    .widget_baked_cells(*idx)
+                    .into_iter()
+                    .map(|((x, y), _)| (x, y))
+                    .collect();
+                return (!cells.is_empty()).then_some(cells);
+            }
+            Pick::Word { layer, rect } | Pick::Box { layer, rect } => (*layer, *rect),
+            _ => return None,
+        };
+        self.switch_pick_layer(layer);
+        let cells = entity::cells_in_box(&self.doc.layers[layer].layer, &rect);
+        (!cells.is_empty()).then_some(cells)
     }
 
     /// Extend the live gesture. Shape previews rebuild from anchor+cursor;
@@ -795,62 +1070,16 @@ impl App {
                 self.snap_active(&mut patch);
                 self.scratch = patch;
             }
-            Tool::Move | Tool::Select => {
+            Tool::Select => {
                 // Active entity drag: update its preview.
                 if self.select_drag.is_some() {
                     self.update_select_drag(x, y, shift);
                     return;
                 }
-                // A press selected an entity (box/word/widget): leaving the
-                // press cell begins a move — a reflow move when the press
-                // re-detects the selected box, a plain block move otherwise.
-                if let Some(origin) = self.sel_at_press {
-                    if let Some(a) = self.anchor {
-                        if (x, y) != a && origin.contains(a.0, a.1) {
-                            let widget = self.selected_widget;
-                            let mut began = false;
-                            if widget.is_none() {
-                                let layer_idx = self.doc.active;
-                                let box_hit = {
-                                    let layer = &self.doc.layers[layer_idx].layer;
-                                    entity::find_box(layer, a.0, a.1)
-                                };
-                                if box_hit.is_some_and(|hit| hit.rect == origin) {
-                                    let attachments = {
-                                        let layer =
-                                            &self.doc.layers[layer_idx].layer;
-                                        entity::trace_box_attachments(layer, &origin)
-                                    };
-                                    self.select_drag = Some(SelectDrag::MoveBox {
-                                        origin,
-                                        grab_dx: a.0 - origin.x,
-                                        grab_dy: a.1 - origin.y,
-                                        moved: false,
-                                        attachments,
-                                    });
-                                    began = true;
-                                }
-                            }
-                            if !began {
-                                self.select_drag = Some(SelectDrag::Move {
-                                    origin,
-                                    grab_dx: a.0 - origin.x,
-                                    grab_dy: a.1 - origin.y,
-                                    moved: false,
-                                    widget,
-                                });
-                            }
-                            self.update_select_drag(x, y, shift);
-                            return;
-                        }
-                    }
-                    return; // entity selected, no drag yet
-                }
-                // Rubber-band update.
+                // Nothing pickable at the press: rubber-band update.
                 let r = Rect::from_points(a.0, a.1, x, y);
                 self.history.set_selection(Some(r));
-                let verb = if self.tool == Tool::Move { "move" } else { "select" };
-                self.set_status(format!("{verb} {}x{}", r.w, r.h));
+                self.set_status(format!("select {}x{}", r.w, r.h));
             }
             Tool::Fill | Tool::Dropper | Tool::Text | Tool::Pan => {}
         }
@@ -1793,6 +2022,7 @@ impl App {
             self.anchor = None;
             self.drawing = false;
             self.sel_at_press = None;
+            self.refresh_hover();
             return;
         }
         match self.tool {
@@ -1828,21 +2058,16 @@ impl App {
                 self.anchor = None;
                 self.drawing = false;
             }
-            Tool::Select | Tool::Move => {
-                // A click without drag clears, unless the press began inside
-                // a selection or on a widget (then it keeps it); a
-                // rubber-band keeps its rect and commits nothing.
+            Tool::Select => {
+                // A click without drag clears, unless the press picked an
+                // entity (then it keeps it); a rubber-band keeps its rect and
+                // commits nothing.
                 if self.sel_at_press.is_none() {
                     if let Some(a) = self.anchor {
                         if a == self.cursor {
                             self.history.clear_selection();
                             self.selected_widget = None;
-                            let verb = if self.tool == Tool::Move {
-                                "move"
-                            } else {
-                                "select"
-                            };
-                            self.set_status(format!("{verb}: cleared"));
+                            self.set_status("select: cleared");
                         }
                     }
                 }
@@ -1855,6 +2080,7 @@ impl App {
                 self.drawing = false;
             }
         }
+        self.refresh_hover();
     }
 
     /// Esc: cancel a shape gesture, commit pending text, else clear drag
@@ -1981,10 +2207,13 @@ impl App {
         } else {
             self.move_cursor(dx, dy);
         }
+        // The keyboard cursor acts as the pointer for hover previews.
+        self.hover_on_canvas = true;
         if self.drawing {
             let (x, y) = self.cursor;
             self.update_stroke(x, y, false);
         }
+        self.refresh_hover();
     }
 
     /// Keyboard primary/secondary click. Primary starts (or ends) a stroke at
@@ -2251,8 +2480,9 @@ mod tests {
         let sel = app.history.selection().expect("rubber selection");
         assert_eq!((sel.x, sel.y, sel.w, sel.h), (1, 1, 4, 4));
         let undo_before = app.history.undo_len();
-        // (3,2) is interior, not a handle of the 1,1+4x4 rect.
-        app.start_stroke(3, 2, false);
+        // (3,2) is interior, not a handle of the 1,1+4x4 rect. Alt-drag moves
+        // the live selection; a plain press would re-pick what is there.
+        app.start_stroke_mods(3, 2, false, true);
         app.update_stroke(4, 3, false);
         app.end_stroke();
         assert_eq!(app.history.undo_len(), undo_before + 1, "single entry");
@@ -2275,10 +2505,18 @@ mod tests {
         app.end_stroke();
         assert!(app.history.selection().is_some());
         let undo_before = app.history.undo_len();
+        // A plain press re-picks what is under the pointer (nothing here), so
+        // the selection clears; Alt keeps it for a drag.
         app.start_stroke(2, 2, false);
         app.end_stroke();
+        assert_eq!(app.history.selection(), None, "re-pick clears the empty");
+        app.start_stroke(0, 0, false);
+        app.update_stroke(5, 5, false);
+        app.end_stroke();
+        app.start_stroke_mods(2, 2, false, true);
+        app.end_stroke();
         assert_eq!(app.history.undo_len(), undo_before);
-        assert!(app.history.selection().is_some());
+        assert!(app.history.selection().is_some(), "Alt click keeps it");
         app.start_stroke(50, 50, false);
         app.end_stroke();
         assert_eq!(app.history.selection(), None, "outside click clears");
@@ -2293,7 +2531,7 @@ mod tests {
         app.update_stroke(9, 2, false);
         app.end_stroke();
         assert_eq!(app.doc.cell(9, 2).unwrap().ch, "─");
-        app.set_tool(Tool::Move);
+        app.set_tool(Tool::Select);
         app.start_stroke(3, 2, false);
         assert_eq!(
             app.history.selection(),
@@ -2338,7 +2576,7 @@ mod tests {
 
         let mut app = App::new(test_doc(), None);
         draw_test_box(&mut app);
-        app.set_tool(Tool::Move);
+        app.set_tool(Tool::Select);
         app.start_stroke(3, 2, false);
         app.end_stroke();
         app.start_stroke(5, 3, false);
@@ -2409,7 +2647,7 @@ mod tests {
         app.undo();
         let redo_before = app.history.redo_len();
         assert!(redo_before > 0);
-        app.set_tool(Tool::Move);
+        app.set_tool(Tool::Select);
         app.start_stroke(3, 2, false);
         app.end_stroke();
         app.start_stroke(5, 3, false);
@@ -2438,3 +2676,6 @@ mod tests {
         assert_eq!(app.history.selection(), before);
     }
 }
+
+
+

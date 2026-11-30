@@ -130,6 +130,7 @@ pub struct History {
     redo: Vec<HistoryEntry>,
     pending_selection: Option<Rect>,
     selection: Option<Rect>,
+    generation: u64,                  // bumped on commit/undo/redo
 }
 ```
 
@@ -138,6 +139,9 @@ pub struct History {
 - `commit_full(..., widgets_before)` also snapshots the widget list.
 - `commit_structure(doc, layers_before, active_before, selection)` records a
   whole-stack change (layer add/delete/rename/reorder) with an empty diff.
+- `generation()` is the cheap invalidation key for derived state that scans
+  the document (the select-tool hover pick); `touch()` bumps it for structural
+  toggles that change what is drawn without an undo entry (layer visibility).
 
 Rules: an entry is pushed only when the diff is non-empty — except a widget
 change with identical cells, which still needs an entry. Any commit clears

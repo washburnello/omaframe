@@ -102,7 +102,7 @@ Notes:
 
 - Tools: pencil `F040`, erase `F12D`, box `F096`, line `EF0F`,
   color `EE72`, fill `EE3F`, dropper `F1FB`, text literal `Tt` (not a
-  glyph), select `EFA5`, move `F047`, pan `F256`.
+  glyph), select `EFA5`, pan `F256`.
 - Toggles: round `F1DB`, bold `F49D`, italic `F49F`; state `F49E` on /
   `F10C` off.
 - Layers: eye `F06E` / eye-off `F070`; delete `F52F` (red on accent,
@@ -155,7 +155,11 @@ Notes:
 - Canvas: `Origin:{ox},{oy}` left, `Cursor:{cx},{cy}` right (signed ints,
   no padding); bottom `Size:{W}x{H}`, or `Size:empty` when there is no
   content. Label words + digits in `dark_foreground`, `:`/`,` in
-  `selection`.
+  `selection`. On the Select tool a hover hint takes the bottom readout's
+  place when something is hovered — `Box 9×5 · drag`, `Word · drag`,
+  `Line tip · drag to reshape`, `Widget button 8×1 · drag`, `Line · drag to
+  slide`, `Handle · drag to resize`, `Selection 4×3 · drag` — in
+  `dark_foreground`; the size readout returns when nothing is hovered.
 - Search row: ` {query}█ {shown}/{total}` when focused, ` {query}
   {shown}/{total}` when filtering unfocused, ` search… {total}` when
   empty (whole empty row in `selection`, counts `dark_foreground`
@@ -181,6 +185,10 @@ Notes:
   (`foreground` glyphs, `dark_foreground` hotkey).
 - Selections on canvas: REVERSED body; the 8 drag-handle cells add BOLD +
   accent fg; the cursor cell composes (never hides a selection).
+- Select hover (Select tool only): the picked entity's cells take accent fg
+  + UNDERLINED (no inversion); a picked handle cell is a solid accent block
+  (`accent` background, `background` foreground). Hover never changes a live
+  selection's body, only adds the outline.
 - Armed delete: the `x` renders REVERSED and the spacer right of it lights
   red-on-accent, so the two cells read as one lit button (3 s timeout).
 - Dirty File/Save `*`: red, BOLD.

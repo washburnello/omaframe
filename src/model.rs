@@ -659,6 +659,9 @@ pub struct History {
     redo: Vec<HistoryEntry>,
     pending_selection: Option<Rect>,
     selection: Option<Rect>,
+    /// Bumped on every applied commit/undo/redo. Cheap invalidation key for
+    /// derived state that scans the document (the select-tool hover pick).
+    generation: u64,
 }
 
 impl History {
@@ -753,6 +756,7 @@ impl History {
         if self.undo.len() > MAX_UNDO {
             self.undo.drain(..self.undo.len() - MAX_UNDO);
         }
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// Undo the newest entry. Returns false when the stack is empty or the
@@ -809,7 +813,20 @@ impl History {
             to.drain(..to.len() - MAX_UNDO);
         }
         self.selection = entry.selection;
+        self.generation = self.generation.wrapping_add(1);
         true
+    }
+
+    /// Changes whenever committed content, the widget list or the layer stack
+    /// changes (commit, undo, redo). Structural non-cell toggles that affect
+    /// what is drawn bump it through their own paths.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Mark derived document state stale without touching the stacks.
+    pub fn touch(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// Capture the live selection as a gesture begins; the next

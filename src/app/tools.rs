@@ -49,7 +49,6 @@ pub enum Tool {
     Dropper,
     Text,
     Select,
-    Move,
     Pan,
 }
 
@@ -65,7 +64,6 @@ impl Tool {
             Tool::Dropper => "dropper",
             Tool::Text => "text",
             Tool::Select => "select",
-            Tool::Move => "move",
             Tool::Pan => "pan",
         }
     }
@@ -82,7 +80,6 @@ impl Tool {
             Tool::Dropper => Some('i'),
             Tool::Text => Some('t'),
             Tool::Select => Some('s'),
-            Tool::Move => Some('m'),
             Tool::Pan => Some('h'),
         }
     }
@@ -143,7 +140,7 @@ pub enum PickerRow {
 
 impl PickerRow {
     /// Rail rows in display order.
-    pub const ROWS: [PickerRow; 20] = [
+    pub const ROWS: [PickerRow; 19] = [
         PickerRow::Tool(Tool::Pencil),
         PickerRow::Tool(Tool::Erase),
         PickerRow::Sep,
@@ -162,7 +159,6 @@ impl PickerRow {
         PickerRow::Toggle(Toggle::Italic),
         PickerRow::Sep,
         PickerRow::Tool(Tool::Select),
-        PickerRow::Tool(Tool::Move),
         PickerRow::Tool(Tool::Pan),
     ];
 }
@@ -374,11 +370,9 @@ impl App {
             self.anchor = None;
             self.drawing = false;
         }
-        // Leaving the selection tools drops the selection and every entity
-        // gesture; switching between Select and Move keeps it.
-        let was_selection = matches!(self.tool, Tool::Select | Tool::Move);
-        let is_selection = matches!(t, Tool::Select | Tool::Move);
-        if was_selection && !is_selection {
+        // Leaving the selection tool drops the selection and every entity
+        // gesture.
+        if self.tool == Tool::Select && t != Tool::Select {
             self.clear_selection_state();
         }
         // Any in-progress gesture never survives a tool switch.
@@ -387,6 +381,7 @@ impl App {
         self.gesture_sel = None;
         self.pending_widget = None;
         self.tool = t;
+        self.refresh_hover();
         self.set_status(format!("tool: {}", t.label()));
     }
 

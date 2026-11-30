@@ -137,12 +137,12 @@ fn econnects(ch: &str, dir: (i32, i32)) -> bool {
     }
 }
 
-/// True for every glyph allowed on a box perimeter: the border set plus the
-/// four arrow heads, so a box with an arrow terminating on its border still
-/// verifies. [`is_border_glyph`] and [`is_text_ch`] deliberately exclude
-/// arrows.
+/// True for every glyph allowed on a box perimeter: the border set, the four
+/// arrow heads, and the junctions a snapped line leaves behind (`├ ┤ ┬ ┴ ┼`),
+/// so a box with connectors still verifies. [`is_border_glyph`] and
+/// [`is_text_ch`] deliberately exclude arrows and junctions.
 fn is_perimeter_glyph(ch: &str) -> bool {
-    is_border_glyph(ch) || is_arrow(ch)
+    is_border_glyph(ch) || is_arrow(ch) || matches!(ch, "┬" | "┴" | "┤" | "├" | "┼")
 }
 
 /// True for printable label/text content: non-transparent, not a border or
@@ -154,34 +154,69 @@ pub fn is_text_ch(ch: &str) -> bool {
 // --- Word detection ---------------------------------------------------------
 
 /// Maximal horizontal run of text characters through `(x, y)`, or `None`
-/// when the seed cell is not text.
+/// when the seed cell is not text. Returns the glyph anchors left to right;
+/// stepping follows display width, so a wide run (`日本語`) stays one word and
+/// its continuation guards are skipped.
 pub fn detect_word(layer: &Layer, x: i32, y: i32) -> Option<Vec<(i32, i32)>> {
     if !is_text_ch(&ch_at(layer, (x, y))) {
         return None;
     }
     let mut left = x;
-    loop {
-        let nx = left.saturating_add(-1);
-        if nx == left || !is_text_ch(&ch_at(layer, (nx, y))) {
-            break;
-        }
-        left = nx;
+    while let Some(prev) = word_prev(layer, left, y) {
+        left = prev;
     }
     let mut right = x;
-    loop {
-        let nx = right.saturating_add(1);
-        if nx == right || !is_text_ch(&ch_at(layer, (nx, y))) {
-            break;
-        }
-        right = nx;
+    while let Some(next) = word_next(layer, right, y) {
+        right = next;
     }
     let mut out = Vec::new();
-    let mut cx = left as i64;
-    while cx <= right as i64 {
-        out.push((cx as i32, y));
-        cx += 1;
+    let mut cx = left;
+    loop {
+        out.push((cx, y));
+        if cx >= right {
+            break;
+        }
+        let w = layer.get(cx, y).map(|c| c.width()).unwrap_or(1).max(1) as i32;
+        let next = cx.saturating_add(w);
+        if next <= cx {
+            break;
+        }
+        cx = next;
     }
     Some(out)
+}
+
+/// Next glyph anchor to the right of `x`, skipping `x`'s continuation guard.
+fn word_next(layer: &Layer, x: i32, y: i32) -> Option<i32> {
+    let w = layer.get(x, y).map(|c| c.width()).unwrap_or(1).max(1) as i32;
+    let nx = x.checked_add(w)?;
+    is_text_ch(&ch_at(layer, (nx, y))).then_some(nx)
+}
+
+/// Previous glyph anchor to the left of `x`; a wide glyph's guard resolves to
+/// its anchor.
+fn word_prev(layer: &Layer, x: i32, y: i32) -> Option<i32> {
+    let nx = x.checked_sub(1)?;
+    if is_text_ch(&ch_at(layer, (nx, y))) {
+        return Some(nx);
+    }
+    let anchor = nx.checked_sub(1)?;
+    (layer.get(anchor, y).is_some_and(|c| c.width() >= 2)).then_some(anchor)
+}
+
+/// Tight rect of a detected word: its anchors plus the display width of the
+/// rightmost glyph, so a wide run covers its continuation guards.
+pub fn word_rect(layer: &Layer, cells: &[(i32, i32)]) -> Option<Rect> {
+    let first = *cells.first()?;
+    let last = *cells.last()?;
+    let w = layer.get(last.0, last.1).map(|c| c.width()).unwrap_or(1).max(1);
+    let span = (last.0 as i64 - first.0 as i64).max(0) + w as i64;
+    Some(Rect::new(
+        first.0,
+        first.1,
+        span.min(u32::MAX as i64) as u32,
+        1,
+    ))
 }
 
 // --- Box detection ----------------------------------------------------------
@@ -988,13 +1023,25 @@ fn trace_attachment(layer: &Layer, pos: (i32, i32), dir: (i32, i32)) -> LineAtta
 }
 
 /// Trace the straight run through a `─`/`│` seed plus its perpendicular
-/// attachments. Anything else (text, corner, junction, arrow, empty) yields
+/// attachments. A corner or junction seed (`┐ ├ ┼` …) traces the horizontal
+/// leg when it has one, else the vertical leg, so those cells pick their line
+/// instead of nothing. Text, arrows without a body, and empty cells yield
 /// `None`.
 pub fn trace_line_run(layer: &Layer, x: i32, y: i32) -> Option<LineRun> {
     let value = ch_at(layer, (x, y));
     let horizontal = match value.as_str() {
         "─" => true,
         "│" => false,
+        _ if is_border_glyph(&value)
+            && (econnects(&value, LEFT) || econnects(&value, RIGHT)) =>
+        {
+            true
+        }
+        _ if is_border_glyph(&value)
+            && (econnects(&value, UP) || econnects(&value, DOWN)) =>
+        {
+            false
+        }
         _ => return None,
     };
     let dirs = if horizontal { [LEFT, RIGHT] } else { [UP, DOWN] };
@@ -1344,7 +1391,10 @@ mod tests {
         assert_eq!(run.attachments[0].end, (2, 1));
         assert_eq!(run.attachments[0].direction, DOWN);
 
-        assert_eq!(trace_line_run(&t, 2, 0), None, "junction");
+        // A junction seeds the horizontal run it sits in, arm included.
+        let run = trace_line_run(&t, 2, 0).expect("junction picks its run");
+        assert_eq!(run.positions.len(), 5);
+        assert_eq!(run.attachments.len(), 1);
         assert_eq!(trace_line_run(&t, 0, 5), None, "empty");
         assert_eq!(trace_line_run(&layer_from_text(&["hello"]), 1, 0), None);
     }

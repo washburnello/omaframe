@@ -1023,7 +1023,7 @@ mod tests {
         // Ratatui merges span styles into the cell, so an opaque modal base
         // is what keeps a canvas selection's REVERSED out of the dialog.
         let (mut app, t) = harness();
-        app.set_tool(Tool::Move);
+        app.set_tool(Tool::Select);
         app.start_stroke(0, 0, false);
         app.update_stroke(10, 10, false);
         app.end_stroke();

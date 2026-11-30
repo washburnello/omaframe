@@ -11,15 +11,6 @@ use super::*;
 pub const MAX_WIDGET_SPAN: u32 = 4096;
 
 impl App {
-    /// Topmost widget entity containing `(x, y)`, if any.
-    pub fn widget_at(&self, x: i32, y: i32) -> Option<usize> {
-        // `Rect::contains` is i64-based, so a crafted huge rect cannot wrap.
-        self.doc
-            .widgets
-            .iter()
-            .rposition(|w| w.rect.contains(x, y))
-    }
-
     /// The selected widget, when the live selection is exactly its rect.
     pub(super) fn selected_widget_for(&self, sel: &Rect) -> Option<usize> {
         self.selected_widget.filter(|idx| {

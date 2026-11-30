@@ -203,7 +203,7 @@ fn handle_ctrl_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         }
         KeyCode::Char('t' | 'T') => {
             app.focus_tools();
-            app.set_status("tools: p e b l f i t s m c h (Esc closes)");
+            app.set_status("tools: p e b l f i t s c h (Esc closes)");
         }
         _ => {}
     }

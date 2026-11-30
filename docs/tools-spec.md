@@ -172,41 +172,67 @@ An overwrite session, not a text object.
   primary click copies the composed cell's foreground into the fg pot; a
   secondary click copies its background into the bg pot.
 
-## 7. Select and Move
+## 7. Select
 
-Both tools share one stateless press dispatch. Detection is re-run on every
-press, so undo/redo can never strand a drag on a vanished entity.
+One tool, `s`. A press picks the entity under the pointer, even inside an
+existing selection, so a second box is re-picked as a box and moves with its
+own attached-line reflow. `Alt`-drag always block-moves the live selection,
+whatever is underneath.
 
-### 7.1 Press priority
+Picking is one pure function — `pick(doc, sel_state, cell, mods) -> Pick` in
+`src/app/gesture.rs` — shared by the press dispatcher and the hover preview,
+so the preview and the action cannot disagree. Detection is re-run on every
+press and hover cell, so undo/redo can never strand a drag on a vanished
+entity.
 
-1. **Selection handle** on the live selection (single rect selections only;
-   multi-cell selections fall through to a move): a corner on a selected
-   widget resizes the widget, while a widget edge handle falls through to its
-   body move. Any handle on a detected drawn box with a known outline style
-   resizes the box (re-baked in that style). Any other handle rubber-adjusts
-   the selection itself, with the opposite corner fixed and no undo entry.
-2. **Shift-click**: add a widget, word or drawn box to the current selection.
-3. **Widget body**: select the widget entity. Its baked cells are not
-   re-detected as words, boxes or lines.
-4. **Inside the live selection**: start a move (by bounding box, so empty
-   space inside the rect counts).
-5. **Line tip**: a `─`, `│` or arrow head that connects to a body on
-   exactly one side; dragging reshapes the last segment from the traced
-   anchor (first bend, or the far end of a straight run).
-6. **Word**: a maximal horizontal run of text characters. A lone glyph is a
-   one-cell word.
-7. **Drawn box**: seed-ray or border-flood detection over light, heavy,
-   double, rounded and ASCII outlines; the smallest area wins and an
-   attached line must not break the perimeter check.
-8. **Free line body**: a `─`/`│` run slides perpendicular to its axis,
-   clamped inside its attachments.
-9. **Otherwise**: rubber-band select. Content cells inside the band become
-   the selection; a click without a drag clears it.
+### 7.1 Pick priority
 
-Leaving Select/Move for another tool clears the selection; switching between
-the two keeps it.
+1. **Handle** on the live selection (single rect selections only; a multi-cell
+   selection offers none): a corner on a selected widget resizes the widget,
+   a widget edge handle falls through to its body move, a handle on a detected
+   drawn box with a known outline style resizes the box, and any other handle
+   rubber-adjusts the selection itself (opposite corner fixed, no undo entry).
+2. **Widget** body: the topmost widget entity whose cells are on a visible
+   layer. Its baked cells are not re-detected as words, boxes or lines.
+3. **Line tip**: a `─`, `│` or arrow head that connects to a body on exactly
+   one side; dragging reshapes the last segment from the traced anchor.
+4. **Box**: the smallest box enclosing the seed (border or interior) over
+   light, heavy, double, rounded and ASCII outlines. A snapped junction or an
+   arrow on the perimeter still verifies, so a corner or junction on a box's
+   border picks the box.
+5. **Word**: a maximal horizontal run of text characters. Stepping follows
+   display width, so `日本語` picks as one word; a lone glyph is a one-cell
+   word.
+6. **Line run**: a straight `─`/`│` run. A corner or junction seed (`┐ ├ ┼`)
+   picks the leg it starts or belongs to instead of returning nothing.
+7. **Empty**: rubber-band select. Content cells inside the band become the
+   selection; a click without a drag clears it.
 
-### 7.2 Word and block moves
+Every visible layer is searched topmost first (render order). `Alt` inside the
+live selection short-circuits to an inside-selection pick, which block-moves
+the selection. Shift-click adds a widget, word or box to the current
+selection.
+
+A pick also switches the **active layer** to the picked entity's layer:
+painting still targets the active layer and undo commits one layer per entry.
+Leaving Select for another tool clears the selection.
+
+### 7.2 Hover preview
+
+Select tool only. The hover is memoized on the document generation, the cell,
+the modifiers and the selection state; a box-border pick costs ~100–500 µs,
+so a stale-key check is the whole optimisation. It freezes while a drag is in
+flight and is recomputed on pointer moves, keyboard cursor moves, tool
+changes, selection changes, layer visibility, undo/redo and document edits.
+
+Rendering: the picked entity's cells get `accent` foreground + UNDERLINED (no
+inversion); a picked handle cell is a solid accent block (`accent` background,
+`background` foreground). A live selection keeps its look and hover only adds
+the outline. The canvas bottom readout shows a short hint (`Box 9×5 · drag`,
+`Word · drag`, `Line tip · drag to reshape`, `Widget button 8×1 · drag`, …)
+in place of `Size:`; with nothing hovered the size readout returns.
+
+### 7.3 Word and block moves
 
 Moves are committed in two passes, erase all then paint all, so an
 overlapping origin and target resolve deterministically. The moved cells are
@@ -214,7 +240,7 @@ protected from the snap pass; only the cells left behind are tidied. A
 widget moves with its cells and its `widgets[]` rect is updated in the same
 entry.
 
-### 7.3 Box move with attached-line reflow
+### 7.4 Box move with attached-line reflow
 
 A detected box drags as an entity: the box content moves, and every traced
 attachment is redrawn from its border anchor to its fixed far end as an
@@ -222,14 +248,14 @@ L-shaped connector. An arrowhead pointing into the box rides along and keeps
 pointing in. The moved box cells are never re-glyphed; only connectors and
 their surroundings are snapped.
 
-### 7.4 Line-tip reshape
+### 7.5 Line-tip reshape
 
 The tip plus the walk to the first bend is erased, and a new line is drawn
 from the anchor to the cursor with vertical-first bending. An arrowhead is
 re-pointed along the drawn approach. Releasing on the original cell commits
 nothing.
 
-### 7.5 Line slide
+### 7.6 Line slide
 
 A line run slides perpendicular by whole cells, clamped to the attachment
 bounds. Connectors on the push side are cleared and on the trail side

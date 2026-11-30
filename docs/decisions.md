@@ -26,7 +26,7 @@ Current product decisions, grouped by topic. Each is enforced by the code.
 - Eraser paints single-cell deletions along the drag and unsnaps the junctions it disconnects on commit. Erasing a widget's last cell drops the widget.
 - Fill floods connected same-colour content, or empty space, inside the visible viewport; one fill is capped at 20,000 cells and commits immediately.
 - Dropper picks the foreground pot on a click and the background pot on a secondary click. It never paints or switches tools.
-- Select and Move share one entity dispatch and keep the selection when switched between; leaving both for another tool clears it.
+- Select is one tool (`s`). A press picks what is under the pointer (even inside the live selection, so a box is re-picked as a box); `Alt`-drag always moves the selection. A pick switches the active layer to the picked entity's layer because painting and undo act on the active layer. Leaving Select for another tool clears the selection.
 
 ## Files
 

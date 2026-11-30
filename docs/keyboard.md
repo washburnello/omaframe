@@ -51,7 +51,6 @@ One lowercase letter per tool, always:
 | `i` | dropper |
 | `t` | text |
 | `s` | select |
-| `m` | move |
 | `c` | color |
 | `h` | pan |
 
@@ -94,9 +93,13 @@ ends. Pick the pencil character from the palette first.
 **Text:** press `t`, `Space` to place the caret, type, `Enter` commits
 (`Shift-Enter` for a newline), `Esc` ends the session.
 
-**Select and move:** press `s` or `m`, `Space` to start the rubber band,
-arrows extend it, `Space` ends. `Ctrl-A` selects all, `Ctrl-X` / `Ctrl-V`
-move by cut-paste, `Delete` clears.
+**Select and move:** press `s`. A press picks the entity under the pointer
+(a second press inside a selection re-picks, so that box moves as a box);
+`Alt`-drag always moves the live selection. From the keyboard, `Space` picks
+the entity at the cursor, arrows drag it (or extend a rubber band started on
+empty space), `Space` ends. `Ctrl-A` selects all, `Ctrl-X` / `Ctrl-V` move by
+cut-paste, `Delete` clears. With the mouse, hovering shows what a press would
+pick in the canvas bottom readout.
 
 **Color:** `Ctrl-F` / `Ctrl-B` cycle the foreground / background pots;
 right-click a canvas cell to pick its colors, or use the dropper (`i`).

@@ -15,11 +15,11 @@ use crate::ui::{self, LayoutAreas};
 use super::dialogs::handle_modal_mouse;
 
 /// A canvas gesture while renaming commits the pending name first.
-fn handle_canvas_press(app: &mut App, doc_pos: (i32, i32), shift: bool) {
+fn handle_canvas_press(app: &mut App, doc_pos: (i32, i32), shift: bool, alt: bool) {
     if app.is_renaming_layer() {
         app.commit_layer_rename();
     }
-    app.start_stroke(doc_pos.0, doc_pos.1, shift);
+    app.start_stroke_mods(doc_pos.0, doc_pos.1, shift, alt);
 }
 
 /// Swatch colour for a [`theme::ColorRow::Entry`] address. `None` only when
@@ -139,11 +139,12 @@ pub(crate) fn handle_mouse(
         return;
     }
     let shift = mods.contains(KeyModifiers::SHIFT);
+    let alt = mods.contains(KeyModifiers::ALT);
     // Built once per event: allocating the groups per swatch lookup is not.
     let groups = theme::color_groups();
     match kind {
         MouseEventKind::Down(MouseButton::Left) => {
-            handle_left_down(app, areas, &groups, col, row, shift)
+            handle_left_down(app, areas, &groups, col, row, shift, alt)
         }
         MouseEventKind::Drag(MouseButton::Left) => {
             if app.scroll_drag.is_some() {
@@ -187,11 +188,13 @@ pub(crate) fn handle_mouse(
         MouseEventKind::ScrollDown => handle_wheel(app, areas, col, row, 1, shift),
         MouseEventKind::ScrollUp => handle_wheel(app, areas, col, row, -1, shift),
         MouseEventKind::Moved => {
-            if let Some(pos) = ui::hit_canvas(areas, app, col, row) {
-                if !stroke_active(app) {
-                    app.cursor = pos;
-                    app.clamp_cursor();
-                }
+            if app.is_drawing() || app.is_text_session() {
+                app.hover_alt = alt;
+                return;
+            }
+            match ui::hit_canvas(areas, app, col, row) {
+                Some(pos) => app.hover_to(pos, alt),
+                None => app.hide_hover(),
             }
         }
         _ => {}
@@ -207,6 +210,7 @@ fn handle_left_down(
     col: u16,
     row: u16,
     shift: bool,
+    alt: bool,
 ) {
     if let Some(action) = ui::hit_menu(areas, col, row) {
         menu_action(app, action);
@@ -232,7 +236,7 @@ fn handle_left_down(
         return;
     }
     if let Some(pos) = ui::hit_canvas(areas, app, col, row) {
-        handle_canvas_click(app, pos, col, row, shift);
+        handle_canvas_click(app, pos, col, row, shift, alt);
     }
 }
 
@@ -242,6 +246,7 @@ fn handle_canvas_click(
     col: u16,
     row: u16,
     shift: bool,
+    alt: bool,
 ) {
     if app.tool == Tool::Pan {
         app.start_pan(col, row);
@@ -249,7 +254,7 @@ fn handle_canvas_click(
         // An armed widget stamp bypasses the active tool.
         app.start_stamp(pos.0, pos.1, shift);
     } else {
-        handle_canvas_press(app, pos, shift);
+        handle_canvas_press(app, pos, shift, alt);
     }
 }
 
@@ -562,12 +567,6 @@ fn handle_wheel(
             app.viewport.1 += 3 * dir;
         }
     }
-}
-
-/// Whether a canvas gesture is in flight. `App` keeps `drawing` private, so
-/// this infers it from the scratch layer or a live text session.
-fn stroke_active(app: &App) -> bool {
-    !app.scratch.is_empty() || app.is_text_session()
 }
 
 #[cfg(test)]

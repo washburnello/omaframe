@@ -43,6 +43,8 @@ impl App {
             name,
             if visible { "shown" } else { "hidden" }
         ));
+        // Visibility changes what picking sees, without an undo entry.
+        self.history.touch();
     }
 
     /// True for the bottom layer (index 0, the `Background`): it can

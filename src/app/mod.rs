@@ -30,7 +30,7 @@ pub use files::{
     FileDialog,
 };
 #[allow(unused_imports)]
-pub use gesture::{Handle, SelectDrag};
+pub use gesture::{Handle, HoverKey, Pick, PickMods, SelState, SelectDrag};
 #[allow(unused_imports)]
 pub use layers::DELETE_ARM_TIMEOUT_MS;
 #[allow(unused_imports)]
@@ -166,6 +166,16 @@ pub struct App {
     pub selected_widget: Option<usize>,
     /// In-progress select/stamp drag (a rubber-band uses anchor + `None`).
     select_drag: Option<SelectDrag>,
+    /// Select-tool hover: the cell under the cursor and its pure pick. Frozen
+    /// while a canvas drag is in flight.
+    pub hover: Option<((i32, i32), Pick)>,
+    /// Memo key for `hover`: generation, cell, modifiers and the state the
+    /// pick reads (selection rect, selected widget, multi-select flag).
+    hover_key: Option<HoverKey>,
+    /// Alt was held during the last pointer move (`InsideSelection` preview).
+    pub hover_alt: bool,
+    /// The pointer is over the canvas (keyboard moves count as on-canvas).
+    hover_on_canvas: bool,
     /// Selection captured at press time (move-begin detection + rubber
     /// adjust from the opposite corner).
     sel_at_press: Option<Rect>,
@@ -253,6 +263,10 @@ impl App {
             pending_widget: None,
             selected_widget: None,
             select_drag: None,
+            hover: None,
+            hover_key: None,
+            hover_alt: false,
+            hover_on_canvas: true,
             sel_at_press: None,
             gesture_sel: None,
             sel_cells: None,
@@ -267,6 +281,12 @@ impl App {
 
     pub fn set_status(&mut self, msg: impl Into<String>) {
         self.status_msg = msg.into();
+    }
+
+    /// True while a left-button canvas gesture is in flight. Hover previews
+    /// freeze during a drag instead of following the pointer.
+    pub fn is_drawing(&self) -> bool {
+        self.drawing
     }
 
     pub fn fg_label(&self) -> String {
@@ -374,17 +394,23 @@ impl App {
     pub fn key_move_to_home(&mut self) {
         self.cursor.0 = self.viewport.0;
         self.clamp_cursor();
+        self.hover_on_canvas = true;
+        self.refresh_hover();
     }
 
     /// Jump the cursor to the last visible column.
     pub fn key_move_to_end(&mut self) {
         self.cursor.0 = self.viewport.0 + self.visible.0.max(1) - 1;
         self.clamp_cursor();
+        self.hover_on_canvas = true;
+        self.refresh_hover();
     }
 
     /// Jump to the top-left of the viewport.
     pub fn key_move_to_origin(&mut self) {
         self.cursor = self.viewport;
+        self.hover_on_canvas = true;
+        self.refresh_hover();
     }
 
     /// Pan the viewport by one step (3 cells) in `(dx, dy)`.

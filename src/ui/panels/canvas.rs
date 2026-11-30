@@ -11,8 +11,8 @@ use ratatui::{
 use omaframe::model::{self, PaintColor};
 use omaframe::theme;
 
-use crate::app::{App, Handle};
-use crate::ui::frame::{draw_box, tool_var, truncate_to};
+use crate::app::{App, Handle, Pick};
+use crate::ui::frame::{disp_w, draw_box, tool_var, truncate_to};
 use crate::ui::geometry::{contains, outer_of, LayoutAreas};
 
 /// Map a canvas click to a document cell (viewport-adjusted).
@@ -82,33 +82,43 @@ fn canvas_top(w: usize, ox: i32, oy: i32, cx: i32, cy: i32, t: &theme::Theme) ->
 }
 
 /// Canvas bottom border: `╰─┘Size:{WxH}└──…──╯` (`"empty"` when there is no
-/// content), exactly `w + 2` cells.
-fn canvas_bottom(w: usize, size: Option<(u32, u32)>, t: &theme::Theme) -> Line<'static> {
+/// content), exactly `w + 2` cells. On the Select tool a hover hint replaces
+/// the size readout.
+fn canvas_bottom(
+    w: usize,
+    size: Option<(u32, u32)>,
+    hint: Option<&str>,
+    t: &theme::Theme,
+) -> Line<'static> {
     let edge = Style::default().fg(tool_var(t, "yellow"));
     let word = Style::default().fg(tool_var(t, "dark_foreground"));
     let sep = Style::default().fg(tool_var(t, "selection"));
     let digits = Style::default().fg(tool_var(t, "dark_foreground"));
-    let mut head: Vec<Span> = vec![
-        Span::styled("╰─┘".to_string(), edge),
-        Span::styled("Size".to_string(), word),
-        Span::styled(":".to_string(), sep),
-    ];
-    let mut head_len = 3 + 4 + 1;
-    match size {
-        Some((sw, sh)) => {
-            for (n, after) in [(sw, "x"), (sh, "")] {
-                let s = n.to_string();
-                head_len += s.len();
-                head.push(Span::styled(s, digits));
-                if !after.is_empty() {
-                    head.push(Span::styled(after.to_string(), sep));
-                    head_len += 1;
+    let mut head: Vec<Span> = vec![Span::styled("╰─┘".to_string(), edge)];
+    let mut head_len = 3;
+    if let Some(hint) = hint {
+        head_len += disp_w(hint);
+        head.push(Span::styled(hint.to_string(), word));
+    } else {
+        head.push(Span::styled("Size".to_string(), word));
+        head.push(Span::styled(":".to_string(), sep));
+        head_len += 4 + 1;
+        match size {
+            Some((sw, sh)) => {
+                for (n, after) in [(sw, "x"), (sh, "")] {
+                    let s = n.to_string();
+                    head_len += s.len();
+                    head.push(Span::styled(s, digits));
+                    if !after.is_empty() {
+                        head.push(Span::styled(after.to_string(), sep));
+                        head_len += 1;
+                    }
                 }
             }
-        }
-        None => {
-            head.push(Span::styled("empty".to_string(), word));
-            head_len += 5;
+            None => {
+                head.push(Span::styled("empty".to_string(), word));
+                head_len += 5;
+            }
         }
     }
     head.push(Span::styled("└".to_string(), edge));
@@ -116,9 +126,12 @@ fn canvas_bottom(w: usize, size: Option<(u32, u32)>, t: &theme::Theme) -> Line<'
     // Tail is the rounded corner alone; dashes fill the rest.
     let total = w + 2;
     if head_len + 1 > total {
-        let plain = match size {
-            Some((sw, sh)) => format!("╰─┘Size:{sw}x{sh}└╯"),
-            None => "╰─┘Size:empty└╯".to_string(),
+        let plain = match hint {
+            Some(hint) => format!("╰─┘{hint}└╯"),
+            None => match size {
+                Some((sw, sh)) => format!("╰─┘Size:{sw}x{sh}└╯"),
+                None => "╰─┘Size:empty└╯".to_string(),
+            },
         };
         return Line::from(Span::styled(truncate_to(&plain, total), edge));
     }
@@ -170,6 +183,9 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
         .fg(t.bg)
         .add_modifier(Modifier::BOLD);
     let sel = app.history.selection();
+    // Select-tool hover: the cells of the picked entity get an accent
+    // underline; a picked handle is a solid accent block.
+    let hover = app.hover.as_ref();
     // Handle cells (corners + edge midpoints) render distinct from the body.
     let handles: std::collections::HashSet<(i32, i32)> = sel
         .map(|r| Handle::all(&r).into_iter().map(|(_, p)| p).collect())
@@ -255,12 +271,28 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
                     st = st.add_modifier(Modifier::BOLD);
                 }
             }
+            // Hover adds the outline without inverting the cell; a hovered
+            // handle is a solid accent block. Selection cells keep their
+            // inverted colours and gain only the underline.
+            if let Some((hcell, pick)) = hover {
+                if matches!(pick, Pick::Handle(_)) {
+                    if *hcell == (doc_x, doc_y) {
+                        st = Style::default().bg(t.accent).fg(t.bg);
+                    }
+                } else if pick.covers(&app.doc, doc_x, doc_y) {
+                    if !(in_sel || erased_preview) {
+                        st = st.fg(t.accent);
+                    }
+                    st = st.add_modifier(Modifier::UNDERLINED);
+                }
+            }
             spans.push(Span::styled(glyph, st));
         }
         lines.push(Line::from(spans));
     }
     f.render_widget(Paragraph::new(lines), areas.canvas);
     let size = model::content_bounds(&app.doc).map(|b| (b.w, b.h));
+    let hint = app.hover_hint();
     draw_box(
         f,
         outer,
@@ -273,7 +305,7 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
             t,
         ),
         Style::default().fg(tool_var(t, "yellow")),
-        canvas_bottom(w, size, t),
+        canvas_bottom(w, size, hint.as_deref(), t),
     );
 }
 
@@ -355,7 +387,7 @@ mod tests {
         assert_eq!(truncate_to("ab", 5), "ab");
         assert_eq!(fit_to("漢", 3), "漢 ");
         let t = theme::defaults();
-        assert_eq!(canvas_bottom(20, Some((1, 1)), &t).width(), 22);
+        assert_eq!(canvas_bottom(20, Some((1, 1)), None, &t).width(), 22);
         assert_eq!(canvas_top(20, 0, 0, 3, 4, &t).width(), 22);
         // A wide char on the canvas's last column ellipsizes rather than
         // bleeding into the border.
@@ -384,3 +416,4 @@ mod tests {
         assert_eq!(hit_canvas(&areas, &app, sx, sy), Some((2, 5)));
     }
 }
+

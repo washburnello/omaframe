@@ -112,6 +112,9 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         // The live frame's own area drives the cursor clamp, before render,
         // so the same frame already shows the correct window.
         let mut cur = (tw, th);
+        // Hover previews follow the cursor; memoized, so a stationary pointer
+        // costs a generation check per frame.
+        app.refresh_hover();
         terminal.draw(|f| {
             let area = f.area();
             cur = (area.width, area.height);
