@@ -77,6 +77,7 @@ pub enum Action {
     WidgetNext,
     WidgetPrev,
     WidgetStamp,
+    FlattenWidget,
     // files
     New,
     Open,
@@ -155,6 +156,7 @@ pub fn action_label(a: Action) -> &'static str {
         Action::WidgetNext => "next widget kind",
         Action::WidgetPrev => "previous widget kind",
         Action::WidgetStamp => "stamp armed widget",
+        Action::FlattenWidget => "flatten widget",
         Action::New => "new file",
         Action::Open => "open file",
         Action::Save => "save",
@@ -225,6 +227,7 @@ pub fn catalog() -> Vec<Action> {
         Action::LayerNext, Action::LayerPrev, Action::LayerToggleVisible,
         Action::LayerAdd, Action::LayerDelete, Action::LayerRename,
         Action::WidgetNext, Action::WidgetPrev, Action::WidgetStamp,
+        Action::FlattenWidget,
         Action::New, Action::Open, Action::Save, Action::SaveAs, Action::Export,
         Action::Quit, Action::TogglePreview, Action::OpenOptions, Action::OpenHelp,
     ]
@@ -519,6 +522,7 @@ pub fn apply(app: &mut App, action: Action) -> bool {
         Action::WidgetNext => app.cycle_widget_kind(1),
         Action::WidgetPrev => app.cycle_widget_kind(-1),
         Action::WidgetStamp => app.stamp_armed_widget_at_cursor(),
+        Action::FlattenWidget => app.flatten_selected_widgets(),
         Action::New => app.new_file_request(),
         Action::Open => app.open_load_dialog(),
         Action::Save => app.menu_save(),

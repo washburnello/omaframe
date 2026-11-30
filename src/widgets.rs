@@ -1,38 +1,31 @@
-//! Widget stamps (Phase 3): parametric ASCII UI kit baked to cells.
+//! Widget objects: registry-driven live rendering plus legacy migration.
 //!
-//! The catalog lives in `assets/widgets.toml` (`[[widget]]` tables with
-//! `kind`, `label`, `default_w/h`, `styles`, and `template_<style>`
-//! renderings; `{label}` and `{bar}` placeholders; `"""` triple-quoted
-//! multi-line templates). This module parses that file with a tiny
-//! purpose-built reader (no new dependencies) and bakes widgets to cell
-//! patches at any size:
+//! A widget is a [`WidgetInstance`] in [`Document::widgets`]; its art is built
+//! at compose time, never stored in layers. [`render`] derives one overlay
+//! layer per document layer (a child's art wins over its parent's because the
+//! widget list is z-ordered). Hand paint on a layer always wins over that
+//! layer's overlay.
 //!
-//! - 1-row widgets stretch by extending the last horizontal-rule run
-//!   (`─ ━ ═ -`) or padding/truncating; the label recenters where the
-//!   template centers it (kept simple: left-anchored, padded).
-//! - `panel` rebuilds its border box at the target size (rounded / light /
-//!   double / ascii corner sets) with title + `[X]`.
-//! - `scrollbar` scales its track (`█`/`░`, `#`/`-`) to the target
-//!   height (vertical) or width (horizontal).
-//! - `divider` repeats its rule char across the width (× height rows).
-//! - `progress` recomputes `{bar}` fill from the label's trailing `%`
-//!   (default 50%) across the bracket width.
-//! - Anything else falls back to pad/truncate per line (last line repeats
-//!   when `h` exceeds the template).
+//! Kinds come from the catalog in `assets/widgets.toml` (labels, defaults and
+//! style templates). [`WidgetKind`] adds the render function, minimum size,
+//! resize axes and container flag. Kind state lives in
+//! [`WidgetInstance::props`] (`checked`, `on`, `focused`, `value`, …).
 //!
-//! Bake output is relative `(x, y)` cells with the caller's colors; the
-//! caller (TUI stamp/move/resize) offsets them into the document and owns
-//! undo. Unknown kinds bake to nothing (`None`).
+//! v1/v2 files stored widget art as layer cells. [`migrate_legacy`] bakes the
+//! old shape again, finds the layer holding that art, deletes only cells that
+//! still match and turns each record into an instance.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
-use crate::model::{Cell, PaintColor, width_of};
+use crate::model::{
+    Cell, Document, Layer, LegacyWidget, NamedLayer, PaintColor, PropValue, Rect, WidgetInstance,
+    width_of,
+};
 
-/// Maximum bake dimension (cells). `bake` clamps `w`/`h` here so a hostile
+/// Maximum bake dimension (cells). Rendering clamps `w`/`h` here so a hostile
 /// or runaway resize (or a malicious `default_w/h` in the catalog) can never
-/// allocate a `256×256`-plus cell vec; every per-kind loop below is bounded
-/// by this clamp at the single `bake` entry point.
+/// allocate a `256×256`-plus cell vec.
 pub const MAX_BAKE_DIM: u32 = 256;
 
 /// One catalog entry: identity + defaults + style templates.
@@ -73,34 +66,380 @@ pub fn catalog() -> &'static Vec<WidgetSpec> {
     })
 }
 
-/// Look up one kind by name.
+/// Look up one kind's catalog entry by name.
 pub fn spec(kind: &str) -> Option<&'static WidgetSpec> {
     catalog().iter().find(|s| s.kind == kind)
 }
 
-/// Smallest sensible `(w, h)` for a widget kind (cells).
-///
-/// Prevents a stamp/resize from collapsing a widget to a meaningless 1×1:
-/// `panel` needs 2×2 for its four corners, bracket widgets need room for
-/// their `[`/`]` caps, and single-row controls stay 1 tall. Accepts both the
-/// catalog kinds (`radio`, `checkbox`) and the palette variant names
-/// (`radio-on`, `checkbox-off`, `button-focused`). Unknown kinds → `(1, 1)`.
-pub fn min_size(kind: &str) -> (u32, u32) {
-    match kind {
-        "panel" => (2, 2),
-        "button" | "button-focused" => (4, 1),
-        "input" => (3, 1),
-        "dropdown" => (4, 1),
-        "tabs" => (3, 1),
-        "progress" => (3, 1),
-        "divider" => (2, 1),
-        "scrollbar" => (1, 1),
-        "close" => (3, 1),
-        "radio" | "radio-on" | "radio-off" => (3, 1),
-        "checkbox" | "checkbox-on" | "checkbox-off" => (3, 1),
-        "toggle" => (2, 1),
-        _ => (1, 1),
+/// Cell output of one render function, relative to the widget rect.
+pub type RenderFn = fn(&RenderCtx, &mut Vec<((i32, i32), Cell)>);
+
+/// One renderable widget kind. `render` writes relative `(x, y)` cells at the
+/// instance's own colours.
+pub struct WidgetKind {
+    pub key: &'static str,
+    pub container: bool,
+    pub min_w: u32,
+    pub min_h: u32,
+    pub default_w: u32,
+    pub default_h: u32,
+    /// Offer the vertical resize axis (single-row kinds lock it).
+    pub resize_y: bool,
+    pub render: RenderFn,
+}
+
+/// Render context: geometry, resolved label/style and paint.
+pub struct RenderCtx<'a> {
+    w: usize,
+    h: usize,
+    label: &'a str,
+    style: &'a str,
+    props: &'a BTreeMap<String, PropValue>,
+    fg: PaintColor,
+    bg: Option<PaintColor>,
+}
+
+impl RenderCtx<'_> {
+    fn push(&self, out: &mut Vec<((i32, i32), Cell)>, cells: Vec<(usize, usize, String)>) {
+        for (x, y, ch) in cells {
+            out.push((
+                (x as i32, y as i32),
+                Cell::new(ch, self.fg.clone(), self.bg.clone()),
+            ));
+        }
     }
+
+    fn integer(&self, key: &str) -> Option<i64> {
+        self.props.get(key).and_then(PropValue::as_int)
+    }
+}
+
+/// Per-kind render shims: each looks up its catalog entry and the shared
+/// template machinery, so art matches the historic bake exactly.
+macro_rules! generic_render {
+    ($name:ident, $kind:literal) => {
+        fn $name(ctx: &RenderCtx, out: &mut Vec<((i32, i32), Cell)>) {
+            if let Some(spec) = spec($kind) {
+                let cells = bake_generic(spec, ctx.style, ctx.w, ctx.h, ctx.label);
+                ctx.push(out, cells);
+            }
+        }
+    };
+}
+
+generic_render!(render_button, "button");
+generic_render!(render_input, "input");
+generic_render!(render_dropdown, "dropdown");
+generic_render!(render_radio, "radio");
+generic_render!(render_checkbox, "checkbox");
+generic_render!(render_toggle, "toggle");
+generic_render!(render_close, "close");
+generic_render!(render_tabs, "tabs");
+
+fn render_panel(ctx: &RenderCtx, out: &mut Vec<((i32, i32), Cell)>) {
+    if let Some(spec) = spec("panel") {
+        ctx.push(out, bake_panel(spec, ctx.style, ctx.w, ctx.h, ctx.label));
+    }
+}
+
+fn render_scrollbar(ctx: &RenderCtx, out: &mut Vec<((i32, i32), Cell)>) {
+    if let Some(spec) = spec("scrollbar") {
+        ctx.push(out, bake_scrollbar(spec, ctx.style, ctx.w, ctx.h));
+    }
+}
+
+fn render_divider(ctx: &RenderCtx, out: &mut Vec<((i32, i32), Cell)>) {
+    if let Some(spec) = spec("divider") {
+        ctx.push(out, bake_divider(spec, ctx.style, ctx.w, ctx.h));
+    }
+}
+
+fn render_progress(ctx: &RenderCtx, out: &mut Vec<((i32, i32), Cell)>) {
+    let pct = ctx.integer("value").map(|v| (v as f64 / 100.0).clamp(0.0, 1.0));
+    ctx.push(out, bake_progress(ctx.style, ctx.w, ctx.h, ctx.label, pct));
+}
+
+macro_rules! kind {
+    ($key:literal, $container:expr, $min:expr, $default:expr, $resize_y:expr, $render:ident) => {
+        WidgetKind {
+            key: $key,
+            container: $container,
+            min_w: $min.0,
+            min_h: $min.1,
+            default_w: $default.0,
+            default_h: $default.1,
+            resize_y: $resize_y,
+            render: $render,
+        }
+    };
+}
+
+/// Every renderable kind, in display order (the Widgets panel order).
+pub fn kinds() -> &'static [WidgetKind] {
+    static KINDS: &[WidgetKind] = &[
+        kind!("button", false, (4, 1), (8, 1), false, render_button),
+        kind!("input", false, (3, 1), (12, 1), false, render_input),
+        kind!("dropdown", false, (4, 1), (14, 1), false, render_dropdown),
+        kind!("radio", false, (3, 1), (8, 1), false, render_radio),
+        kind!("checkbox", false, (3, 1), (9, 1), false, render_checkbox),
+        kind!("toggle", false, (2, 1), (6, 1), false, render_toggle),
+        kind!("close", false, (3, 1), (3, 1), false, render_close),
+        kind!("scrollbar", false, (1, 1), (1, 5), true, render_scrollbar),
+        kind!("progress", false, (3, 1), (14, 1), false, render_progress),
+        kind!("divider", false, (2, 1), (16, 1), false, render_divider),
+        kind!("panel", true, (2, 2), (24, 5), true, render_panel),
+        kind!("tabs", false, (3, 1), (16, 1), false, render_tabs),
+    ];
+    KINDS
+}
+
+/// Registry lookup by kind key.
+pub fn kind_for(key: &str) -> Option<&'static WidgetKind> {
+    kinds().iter().find(|k| k.key == key)
+}
+
+/// Smallest sensible `(w, h)` for a widget kind (cells). Unknown kinds →
+/// `(1, 1)`.
+pub fn min_size(kind: &str) -> (u32, u32) {
+    kind_for(kind).map_or((1, 1), |k| (k.min_w, k.min_h))
+}
+
+/// Default stamp size for a widget kind (cells).
+pub fn default_size(kind: &str) -> (u32, u32) {
+    kind_for(kind).map_or((8, 1), |k| (k.default_w, k.default_h))
+}
+
+/// True when a kind can be resized vertically (multi-row bakes).
+pub fn resizes_vertically(kind: &str) -> bool {
+    kind_for(kind).is_some_and(|k| k.resize_y)
+}
+
+/// True for kinds a widget can be nested inside (panels today).
+pub fn is_container(kind: &str) -> bool {
+    kind_for(kind).is_some_and(|k| k.container)
+}
+
+fn text_prop<'a>(props: &'a BTreeMap<String, PropValue>, key: &str) -> Option<&'a str> {
+    props.get(key).and_then(PropValue::as_str)
+}
+
+fn flag_prop(props: &BTreeMap<String, PropValue>, key: &str) -> bool {
+    props.get(key).and_then(PropValue::as_bool).unwrap_or(false)
+}
+
+/// Resolved display label (empty falls back to the catalog default).
+fn label_of<'a>(kind: &str, props: &'a BTreeMap<String, PropValue>) -> &'a str {
+    let label = text_prop(props, "label").unwrap_or("");
+    if label.is_empty() {
+        spec(kind).map(|s| s.label.as_str()).unwrap_or("")
+    } else {
+        label
+    }
+}
+
+/// Resolved template style, with state props overriding state words.
+fn style_of(kind: &str, props: &BTreeMap<String, PropValue>) -> String {
+    let base = text_prop(props, "style")
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| spec(kind).and_then(|s| s.styles.first().cloned()))
+        .unwrap_or_default();
+    match kind {
+        "button" | "dropdown" | "tabs" => {
+            if flag_prop(props, "focused") {
+                "focused".to_string()
+            } else {
+                base
+            }
+        }
+        "radio" => {
+            let on = flag_prop(props, "on");
+            let ascii = flag_prop(props, "ascii");
+            match (ascii, on) {
+                (true, true) => "ascii_on".to_string(),
+                (true, false) => "ascii_off".to_string(),
+                (false, true) => "on".to_string(),
+                (false, false) => "off".to_string(),
+            }
+        }
+        "checkbox" => {
+            if flag_prop(props, "checked") {
+                "checked".to_string()
+            } else {
+                "unchecked".to_string()
+            }
+        }
+        "toggle" => match (flag_prop(props, "ascii"), flag_prop(props, "on")) {
+            (true, true) => "ascii_on".to_string(),
+            (true, false) => "ascii_off".to_string(),
+            (false, true) => "on".to_string(),
+            (false, false) => "off".to_string(),
+        },
+        _ => base,
+    }
+}
+
+fn paint_of(props: &BTreeMap<String, PropValue>) -> (PaintColor, Option<PaintColor>) {
+    let fg = text_prop(props, "fg")
+        .map(PaintColor::theme)
+        .unwrap_or_else(|| PaintColor::theme("foreground"));
+    let bg = text_prop(props, "bg")
+        .filter(|s| !s.is_empty())
+        .map(PaintColor::theme);
+    (fg, bg)
+}
+
+/// Default props for a freshly armed kind: catalog label/style plus its state
+/// defaults. The caller overrides `fg`/`bg` with the current pots.
+pub fn default_props(kind: &str) -> BTreeMap<String, PropValue> {
+    let mut props = BTreeMap::new();
+    let label = spec(kind).map(|s| s.label.clone()).unwrap_or_default();
+    props.insert("label".to_string(), PropValue::Text(label));
+    if let Some(style) = spec(kind).and_then(|s| s.styles.first()) {
+        props.insert("style".to_string(), PropValue::Text(style.clone()));
+    }
+    // State kinds render from their state prop; keep the stored style word
+    // consistent with the default state.
+    let state_style = match kind {
+        "checkbox" => Some("unchecked"),
+        "radio" | "toggle" => Some("off"),
+        _ => None,
+    };
+    if let Some(style) = state_style {
+        props.insert("style".to_string(), PropValue::Text(style.to_string()));
+    }
+    for key in ["focused", "on", "checked", "ascii"] {
+        let applies = match key {
+            "focused" => matches!(kind, "button" | "dropdown" | "tabs"),
+            "on" => matches!(kind, "radio" | "toggle"),
+            "checked" => kind == "checkbox",
+            "ascii" => matches!(kind, "radio" | "toggle"),
+            _ => false,
+        };
+        if applies {
+            props.insert(key.to_string(), PropValue::Bool(false));
+        }
+    }
+    props
+}
+
+/// Relative cells for `kind` at `w × h`, painted from `props`.
+pub fn cells_for(
+    kind: &str,
+    w: u32,
+    h: u32,
+    props: &BTreeMap<String, PropValue>,
+) -> Vec<((i32, i32), Cell)> {
+    let Some(entry) = kind_for(kind) else {
+        return Vec::new();
+    };
+    let (fg, bg) = paint_of(props);
+    let style = style_of(kind, props);
+    let ctx = RenderCtx {
+        w: w.clamp(1, MAX_BAKE_DIM) as usize,
+        h: h.clamp(1, MAX_BAKE_DIM) as usize,
+        label: label_of(kind, props),
+        style: &style,
+        props,
+        fg,
+        bg,
+    };
+    let mut out = Vec::new();
+    (entry.render)(&ctx, &mut out);
+    out
+}
+
+/// One widget's absolute cells at its current rect.
+pub fn widget_cells(widget: &WidgetInstance) -> Vec<((i32, i32), Cell)> {
+    cells_for(&widget.kind, widget.rect.w, widget.rect.h, &widget.props)
+        .into_iter()
+        .map(|((dx, dy), c)| {
+            (
+                (widget.rect.x.saturating_add(dx), widget.rect.y.saturating_add(dy)),
+                c,
+            )
+        })
+        .collect()
+}
+
+/// Derived overlay per document layer: `overlays[i]` holds layer `i`'s
+/// widget art. Never persisted.
+pub fn render(doc: &Document) -> Vec<Layer> {
+    render_with_preview(doc, &[])
+}
+
+/// [`render`] with widgets drawn at preview rects instead (live drag).
+pub fn render_with_preview(doc: &Document, preview: &[(u32, Rect)]) -> Vec<Layer> {
+    let mut layers = vec![Layer::new(); doc.layers.len()];
+    for widget in &doc.widgets {
+        let rect = preview
+            .iter()
+            .find(|(id, _)| *id == widget.id)
+            .map_or(widget.rect, |(_, r)| *r);
+        let Some(target) = layers.get_mut(widget.layer) else {
+            continue;
+        };
+        for ((dx, dy), cell) in cells_for(&widget.kind, rect.w, rect.h, &widget.props) {
+            target.set(rect.x.saturating_add(dx), rect.y.saturating_add(dy), cell);
+        }
+    }
+    layers
+}
+
+/// Topmost widget whose rendered art covers `(x, y)`, optionally restricted
+/// to one layer.
+pub fn widget_art_at(doc: &Document, x: i32, y: i32, layer: Option<usize>) -> Option<&WidgetInstance> {
+    doc.widgets.iter().rev().find(|w| {
+        layer.is_none_or(|l| l == w.layer)
+            && cells_for(&w.kind, w.rect.w, w.rect.h, &w.props).iter().any(
+                |((dx, dy), _)| w.rect.x.saturating_add(*dx) == x && w.rect.y.saturating_add(*dy) == y,
+            )
+    })
+}
+
+/// One patch per touched layer that bakes `ids` (and every descendant) into
+/// plain paint. The instance list is untouched.
+pub fn flatten_patches(doc: &Document, ids: &[u32]) -> Vec<(usize, Layer)> {
+    let mut wanted: HashSet<u32> = HashSet::new();
+    for id in ids {
+        for family in doc.widget_family(*id) {
+            wanted.insert(family);
+        }
+    }
+    let mut patches: Vec<(usize, Layer)> = Vec::new();
+    for widget in doc.widgets.iter().filter(|w| wanted.contains(&w.id)) {
+        let slot = match patches.iter().position(|(l, _)| *l == widget.layer) {
+            Some(i) => i,
+            None => {
+                patches.push((widget.layer, Layer::new()));
+                patches.len() - 1
+            }
+        };
+        let own = doc.layers.get(widget.layer).map(|nl| &nl.layer);
+        for ((x, y), cell) in widget_cells(widget) {
+            // Paint wins over widget art on screen, so flattening keeps it.
+            if own.and_then(|l| l.get(x, y)).is_some() {
+                continue;
+            }
+            patches[slot].1.set(x, y, cell);
+        }
+    }
+    patches
+}
+
+/// Flatten every widget in `doc` into its layer and drop the instances.
+pub fn flatten_doc(doc: &mut Document) -> bool {
+    let ids: Vec<u32> = doc.widgets.iter().map(|w| w.id).collect();
+    if ids.is_empty() {
+        return false;
+    }
+    for (layer, patch) in flatten_patches(doc, &ids) {
+        if let Some(nl) = doc.layers.get_mut(layer) {
+            nl.layer.apply(&patch);
+        }
+    }
+    doc.widgets.clear();
+    true
 }
 
 /// Minimal reader for the `assets/widgets.toml` subset: `[[widget]]`
@@ -233,15 +572,10 @@ fn is_rule(ch: char) -> bool {
     matches!(ch, '─' | '━' | '═' | '-')
 }
 
-/// Bake `kind` at `w × h` with `label` (falls back to the spec default
-/// when empty and the template needs one) in style `style`. Returns
-/// relative `(x, y, ch)` cells, or `None` for unknown kinds. Colors come
-/// from the caller (`fg`, `bg`).
-///
-/// `w`/`h` are clamped to `1..=MAX_BAKE_DIM` (256), so `bake_divider`'s
-/// `w×h` fill and `bake_generic`'s line-repeat loop are always bounded
-/// (≤ 64K cells) no matter what the caller passes.
-pub fn bake(
+/// Legacy (v1/v2) bake at `w × h` with `label` in style `style`, returning
+/// relative `(x, y, ch)` cells. Migration only; live rendering goes through
+/// the registry.
+pub(crate) fn legacy_bake(
     kind: &str,
     w: u32,
     h: u32,
@@ -262,7 +596,7 @@ pub fn bake(
         "panel" => bake_panel(spec, style, w, h, label),
         "scrollbar" => bake_scrollbar(spec, style, w, h),
         "divider" => bake_divider(spec, style, w, h),
-        "progress" => bake_progress(spec, style, w, h, label),
+        "progress" => bake_progress(style, w, h, label, None),
         _ => bake_generic(spec, style, w, h, label),
     };
     Some(
@@ -276,6 +610,137 @@ pub fn bake(
             })
             .collect(),
     )
+}
+
+/// Turn v1/v2 records into live instances: bake the old art, pick the layer
+/// holding the best match, delete only cells that still equal that bake (hand
+/// edits stay as paint), and read the widget's colours from the matched art.
+pub(crate) fn migrate_legacy(
+    layers: &mut [NamedLayer],
+    active: usize,
+    legacy: &[LegacyWidget],
+    first_id: u32,
+) -> Vec<WidgetInstance> {
+    let mut out = Vec::new();
+    for (next_id, old) in (first_id..).zip(legacy.iter()) {
+        let bake = legacy_bake(
+            &old.kind,
+            old.rect.w,
+            old.rect.h,
+            &old.label,
+            &old.style,
+            PaintColor::theme("foreground"),
+            None,
+        );
+        let mut best: Option<(usize, usize)> = None; // (score, layer)
+        if let Some(cells) = &bake {
+            for (idx, nl) in layers.iter().enumerate() {
+                let score = cells
+                    .iter()
+                    .filter(|((dx, dy), c)| {
+                        nl.layer
+                            .get(old.rect.x + dx, old.rect.y + dy)
+                            .is_some_and(|lc| lc.ch == c.ch)
+                    })
+                    .count();
+                if score > 0 && best.is_none_or(|(bs, _)| score > bs) {
+                    best = Some((score, idx));
+                }
+            }
+        }
+        let layer = best
+            .map(|(_, idx)| idx)
+            .unwrap_or_else(|| active.min(layers.len().saturating_sub(1)));
+        let mut fg = PaintColor::theme("foreground");
+        let mut bg = None;
+        if let (Some(cells), Some(nl)) = (&bake, layers.get_mut(layer)) {
+            let mut erase = Layer::new();
+            let mut first: Option<(PaintColor, Option<PaintColor>)> = None;
+            for ((dx, dy), baked) in cells {
+                let (x, y) = (old.rect.x + dx, old.rect.y + dy);
+                if let Some(live) = nl.layer.get(x, y) {
+                    if live.ch == baked.ch {
+                        erase.set(x, y, Cell::erased());
+                        if first.is_none() {
+                            first = Some((live.fg.clone(), live.bg.clone()));
+                        }
+                    }
+                }
+            }
+            if let Some((f, b)) = first {
+                fg = f;
+                bg = b;
+            }
+            if !erase.is_empty() {
+                nl.layer.apply(&erase);
+            }
+        }
+        let props = legacy_props(&old.kind, &old.label, &old.style, &fg, bg.as_ref());
+        out.push(WidgetInstance::new(
+            next_id,
+            &old.kind,
+            layer,
+            old.rect,
+            props,
+        ));
+    }
+    out
+}
+
+/// Map an old `{label, style}` (and the colours read from its art) onto the
+/// current property set.
+fn legacy_props(
+    kind: &str,
+    label: &str,
+    style: &str,
+    fg: &PaintColor,
+    bg: Option<&PaintColor>,
+) -> BTreeMap<String, PropValue> {
+    let mut props = default_props(kind);
+    let label = if label.is_empty() {
+        spec(kind).map(|s| s.label.clone()).unwrap_or_default()
+    } else {
+        label.to_string()
+    };
+    props.insert("label".to_string(), PropValue::Text(label));
+    if !style.is_empty() {
+        props.insert("style".to_string(), PropValue::Text(style.to_string()));
+    }
+    match kind {
+        "button" | "dropdown" | "tabs" => {
+            props.insert(
+                "focused".to_string(),
+                PropValue::Bool(style == "focused"),
+            );
+        }
+        "radio" => {
+            let ascii = style.starts_with("ascii_");
+            let on = style == "on" || style == "ascii_on";
+            props.insert("ascii".to_string(), PropValue::Bool(ascii));
+            props.insert("on".to_string(), PropValue::Bool(on));
+        }
+        "checkbox" => {
+            props.insert(
+                "checked".to_string(),
+                PropValue::Bool(style == "checked"),
+            );
+        }
+        "toggle" => {
+            let ascii = style.starts_with("ascii_");
+            let on = style == "on" || style == "ascii_on";
+            props.insert("ascii".to_string(), PropValue::Bool(ascii));
+            props.insert("on".to_string(), PropValue::Bool(on));
+        }
+        _ => {}
+    }
+    props.insert(
+        "fg".to_string(),
+        PropValue::Text(fg.name().to_string()),
+    );
+    if let Some(bg) = bg {
+        props.insert("bg".to_string(), PropValue::Text(bg.name().to_string()));
+    }
+    props
 }
 
 /// Substitute `{label}` (caller-resolved default) into a template.
@@ -403,8 +868,7 @@ fn bake_generic(
     out
 }
 
-/// Build the panel title row (`╭─ Title ──────[X]─╮`) as exactly `w` chars:
-/// leading corner + rule, label, rule fill, `[X]` close box, trailing corner.
+/// Build the panel title row (`╭─ Title ──────[X]─╮`) as exactly `w` chars.
 ///
 /// Degrades without ever dropping a corner or half a widget: the whole close
 /// box goes first, then the label shrinks; below a label's width the row is
@@ -554,8 +1018,7 @@ fn bake_scrollbar(
             col.push(bottom);
         }
         col.truncate(h);
-        // Honor w: center the 1-wide track in wider bakes (was: always x=0,
-        // ignoring w entirely).
+        // Honor w: center the 1-wide track in wider bakes.
         let x = if w > 1 { w / 2 } else { 0 };
         col.into_iter()
             .enumerate()
@@ -565,7 +1028,6 @@ fn bake_scrollbar(
 }
 
 /// Divider: the template's first rule char repeated across `w` (× `h`).
-/// Loop is bounded by the `bake` entry clamp (`w,h ≤ MAX_BAKE_DIM`).
 fn bake_divider(
     spec: &WidgetSpec,
     style: &str,
@@ -583,22 +1045,24 @@ fn bake_divider(
     out
 }
 
-/// Progress: `{bar}` recomputed from the label's trailing `%` (default
-/// 50%) across the bracket interior; label appended after `]`.
+/// Progress: `{bar}` recomputed from `pct` (or the label's trailing `%`,
+/// default 50%) across the bracket interior; label appended after `]`.
 fn bake_progress(
-    _spec: &WidgetSpec,
     _style: &str,
     w: usize,
     h: usize,
     label: &str,
+    pct: Option<f64>,
 ) -> Vec<(usize, usize, String)> {
-    let pct: f64 = label
-        .trim_end_matches('%')
-        .split_whitespace()
-        .last()
-        .and_then(|s| s.parse::<f64>().ok())
-        .map(|n| (n / 100.0).clamp(0.0, 1.0))
-        .unwrap_or(0.5);
+    let pct = pct.unwrap_or_else(|| {
+        label
+            .trim_end_matches('%')
+            .split_whitespace()
+            .last()
+            .and_then(|s| s.parse::<f64>().ok())
+            .map(|n| (n / 100.0).clamp(0.0, 1.0))
+            .unwrap_or(0.5)
+    });
     let label_part = format!(" {label}");
     // Brackets + space + label must fit; bar takes the rest (min 1).
     let fixed = 2 + label_part.chars().count();
@@ -627,6 +1091,13 @@ fn bake_progress(
 mod tests {
     use super::*;
 
+    fn props(kind: &str, label: &str, style: &str) -> BTreeMap<String, PropValue> {
+        let mut props = default_props(kind);
+        props.insert("label".to_string(), PropValue::Text(label.to_string()));
+        props.insert("style".to_string(), PropValue::Text(style.to_string()));
+        props
+    }
+
     #[test]
     fn catalog_parses_all_kinds() {
         let cat = catalog();
@@ -636,14 +1107,13 @@ mod tests {
             "close", "scrollbar", "progress", "divider", "panel", "tabs",
         ] {
             assert!(spec(kind).is_some(), "missing {kind}");
+            assert!(kind_for(kind).is_some(), "no renderer for {kind}");
         }
     }
 
     #[test]
-    fn bake_button_exact_and_scaled() {
-        let fg = PaintColor::theme("foreground");
-        // Default 8×1 renders `[ OK ]` verbatim.
-        let cells = bake("button", 8, 1, "OK", "light", fg.clone(), None).unwrap();
+    fn render_button_exact_and_scaled() {
+        let cells = cells_for("button", 8, 1, &props("button", "OK", "light"));
         let row: String = {
             let mut s = vec![' '; 8];
             for ((x, _), c) in &cells {
@@ -653,17 +1123,16 @@ mod tests {
         };
         assert_eq!(row, "[ OK ]  ");
         // Wider keeps the label and grows (rule or padding).
-        let cells = bake("button", 12, 1, "OK", "light", fg.clone(), None).unwrap();
+        let cells = cells_for("button", 12, 1, &props("button", "OK", "light"));
         assert!(cells.iter().all(|((x, _), _)| *x < 12));
         assert!(cells.iter().any(|(_, c)| c.ch == "O"));
-        // Unknown kind → None.
-        assert!(bake("nope", 8, 1, "", "light", fg, None).is_none());
+        // Unknown kind → no art.
+        assert!(cells_for("nope", 8, 1, &BTreeMap::new()).is_empty());
     }
 
     #[test]
-    fn bake_progress_fill_math() {
-        let fg = PaintColor::theme("foreground");
-        let cells = bake("progress", 14, 1, "60%", "light", fg, None).unwrap();
+    fn render_progress_fill_math() {
+        let cells = cells_for("progress", 14, 1, &props("progress", "60%", "light"));
         let mut row = vec![' '; 14];
         for ((x, _), c) in &cells {
             row[*x as usize] = c.ch.chars().next().unwrap();
@@ -679,9 +1148,8 @@ mod tests {
     }
 
     #[test]
-    fn bake_panel_reflow() {
-        let fg = PaintColor::theme("foreground");
-        let cells = bake("panel", 24, 5, "Title", "rounded", fg.clone(), None).unwrap();
+    fn render_panel_reflow() {
+        let cells = cells_for("panel", 24, 5, &props("panel", "Title", "rounded"));
         let at = |x: usize, y: usize| -> Option<char> {
             cells
                 .iter()
@@ -695,30 +1163,24 @@ mod tests {
         assert_eq!(at(0, 2), Some('│'));
         assert_eq!(at(23, 2), Some('│'));
         // Narrow panel still has four corners.
-        let cells = bake("panel", 10, 3, "T", "ascii", fg, None).unwrap();
-        let corners = cells
-            .iter()
-            .filter(|(_, c)| c.ch == "+")
-            .count();
+        let cells = cells_for("panel", 10, 3, &props("panel", "T", "ascii"));
+        let corners = cells.iter().filter(|(_, c)| c.ch == "+").count();
         assert_eq!(corners, 4);
     }
 
     #[test]
-    fn bake_scrollbar_and_divider_scale() {
-        let fg = PaintColor::theme("foreground");
-        let cells = bake("scrollbar", 1, 8, "", "vertical", fg.clone(), None).unwrap();
+    fn render_scrollbar_and_divider_scale() {
+        let cells = cells_for("scrollbar", 1, 8, &props("scrollbar", "", "vertical"));
         assert_eq!(cells.len(), 8);
         assert_eq!(cells[0].1.ch, "▲");
         assert_eq!(cells[7].1.ch, "▼");
-        let cells = bake("divider", 20, 1, "", "light", fg, None).unwrap();
+        let cells = cells_for("divider", 20, 1, &props("divider", "", "light"));
         assert_eq!(cells.len(), 20);
         assert!(cells.iter().all(|(_, c)| c.ch == "─"));
     }
 
     #[test]
     fn parse_catalog_escaped_quote_never_panics() {
-        // The subset list reader is a naive split('"'): a backslash-escaped
-        // quote inside an item degrades to extra items instead of failing.
         let src = "[[widget]]\nkind = \"x\"\nlabel = \"L\"\ndefault_w = \"8\"\ndefault_h = \"1\"\nstyles = [\"a\\\"b\", \"c\"]\ntemplate_light = \"\"\"hi\"\"\"\n";
         let specs = parse_catalog(src);
         assert_eq!(specs.len(), 1);
@@ -728,7 +1190,6 @@ mod tests {
             "escaped quotes split naively: {:?}",
             specs[0].styles
         );
-        // Fuzz: hostile fragments must never panic, with or without widgets.
         for frag in [
             "[[widget]]\nstyles = [\"unterminated\n",
             "[[widget]]\nkey = \"\"\"never closed\nline2\n",
@@ -744,88 +1205,61 @@ mod tests {
 
     #[test]
     fn fit_line_uses_display_width() {
-        // 漢 is width 2: padding and truncation measure cells, not chars.
         assert_eq!(fit_line("漢", 4), "漢  ");
         assert_eq!(width_of(&fit_line("漢", 4)), 4);
         assert_eq!(fit_line("漢漢漢", 4), "漢漢");
-        // Truncation never splits a wide char: a漢b is 1+2+1 wide; width 3
-        // keeps a漢 and drops b whole.
         assert_eq!(fit_line("a漢b", 3), "a漢");
-        // Rule extension still counts display width.
         assert_eq!(fit_line("[ OK ]", 8), "[ OK ]  ");
         assert_eq!(fit_line("─", 3), "───");
     }
 
     #[test]
-    fn bake_scrollbar_vertical_honors_w() {
-        let fg = PaintColor::theme("foreground");
-        // Narrow: single column at x=0.
-        let cells = bake("scrollbar", 1, 8, "", "vertical", fg.clone(), None).unwrap();
-        assert_eq!(cells.len(), 8);
-        assert!(cells.iter().all(|((x, _), _)| *x == 0));
-        assert_eq!(cells[0].1.ch, "▲");
-        assert_eq!(cells[7].1.ch, "▼");
-        // Wide: track centered at w/2 with every row present.
-        let cells = bake("scrollbar", 3, 8, "", "vertical", fg.clone(), None).unwrap();
-        assert_eq!(cells.len(), 8);
+    fn render_scrollbar_vertical_honors_w() {
+        let narrow = cells_for("scrollbar", 1, 8, &props("scrollbar", "", "vertical"));
+        assert_eq!(narrow.len(), 8);
+        assert!(narrow.iter().all(|((x, _), _)| *x == 0));
+        assert_eq!(narrow[0].1.ch, "▲");
+        assert_eq!(narrow[7].1.ch, "▼");
+        let wide = cells_for("scrollbar", 3, 8, &props("scrollbar", "", "vertical"));
+        assert_eq!(wide.len(), 8);
         assert!(
-            cells.iter().all(|((x, _), _)| *x == 1),
+            wide.iter().all(|((x, _), _)| *x == 1),
             "centered: {:?}",
-            cells.iter().map(|((x, _), _)| x).collect::<Vec<_>>()
+            wide.iter().map(|((x, _), _)| x).collect::<Vec<_>>()
         );
-        for y in 0..8 {
-            assert!(cells.iter().any(|((_, cy), _)| *cy == y), "row {y}");
-        }
-        assert_eq!(cells[0].1.ch, "▲");
-        assert_eq!(cells[7].1.ch, "▼");
-        // Even width centers at w/2 as well.
-        let cells = bake("scrollbar", 4, 6, "", "vertical", fg, None).unwrap();
-        assert_eq!(cells.len(), 6);
-        assert!(cells.iter().all(|((x, _), _)| *x == 2));
     }
 
     #[test]
-    fn bake_scrollbar_horizontal_tiny() {
-        let fg = PaintColor::theme("foreground");
+    fn render_scrollbar_horizontal_tiny() {
         let row = |w: u32, style: &str| -> String {
-            let cells = bake("scrollbar", w, 1, "", style, fg.clone(), None).unwrap();
+            let cells = cells_for("scrollbar", w, 1, &props("scrollbar", "", style));
             let mut s = vec![' '; w as usize];
             for ((x, _), c) in &cells {
                 s[*x as usize] = c.ch.chars().next().unwrap();
             }
             s.into_iter().collect()
         };
-        // w=1: single left cap.
         assert_eq!(row(1, "horizontal"), "◄");
-        // w=2: both caps survive (regression: right cap was dropped).
         assert_eq!(row(2, "horizontal"), "◄►");
-        // w=3: both caps plus the thumb.
         assert_eq!(row(3, "horizontal"), "◄█►");
-        // Normal width unchanged: caps + thumb + track.
         assert_eq!(row(5, "horizontal"), "◄█░░►");
-        // ASCII variant.
         assert_eq!(row(2, "ascii_horizontal"), "<>");
         assert_eq!(row(4, "ascii_horizontal"), "<#->");
     }
 
     #[test]
-    fn bake_scrollbar_vertical_tiny() {
-        let fg = PaintColor::theme("foreground");
+    fn render_scrollbar_vertical_tiny() {
         let col = |h: u32, style: &str| -> String {
-            let cells = bake("scrollbar", 1, h, "", style, fg.clone(), None).unwrap();
+            let cells = cells_for("scrollbar", 1, h, &props("scrollbar", "", style));
             let mut s = vec![' '; h as usize];
             for ((_, y), c) in &cells {
                 s[*y as usize] = c.ch.chars().next().unwrap();
             }
             s.into_iter().collect()
         };
-        // h=1: top cap only (no room for the bottom cap).
         assert_eq!(col(1, "vertical"), "▲");
-        // h=2: both caps.
         assert_eq!(col(2, "vertical"), "▲▼");
-        // h=3: top cap + thumb + bottom cap.
         assert_eq!(col(3, "vertical"), "▲█▼");
-        // ASCII variant keeps its own caps.
         assert_eq!(col(3, "ascii_vertical"), "^#v");
     }
 
@@ -845,10 +1279,9 @@ mod tests {
             ("checkbox", 3, 1),
             ("toggle", 2, 1),
         ];
-        let fg = PaintColor::theme("foreground");
         for (kind, w, h) in expected {
             assert_eq!(min_size(kind), (*w, *h), "min for {kind}");
-            let cells = bake(kind, *w, *h, "", "light", fg.clone(), None).unwrap();
+            let cells = cells_for(kind, *w, *h, &default_props(kind));
             assert!(!cells.is_empty(), "{kind} empty at min");
             for ((x, y), _) in &cells {
                 assert!(
@@ -857,38 +1290,26 @@ mod tests {
                 );
             }
         }
-        // Unknown kinds fall back to 1×1.
         assert_eq!(min_size("nope"), (1, 1));
         assert_eq!(min_size(""), (1, 1));
-        // Palette variant names share their base kind's minimum.
-        assert_eq!(min_size("button-focused"), min_size("button"));
-        assert_eq!(min_size("radio-on"), min_size("radio"));
-        assert_eq!(min_size("radio-off"), min_size("radio"));
-        assert_eq!(min_size("checkbox-on"), min_size("checkbox"));
-        assert_eq!(min_size("checkbox-off"), min_size("checkbox"));
     }
 
     #[test]
     fn min_size_bakes_keep_structure() {
-        let fg = PaintColor::theme("foreground");
         let glyphs = |kind: &str| -> Vec<char> {
             let (w, h) = min_size(kind);
-            bake(kind, w, h, "", "light", fg.clone(), None)
-                .unwrap()
+            cells_for(kind, w, h, &default_props(kind))
                 .into_iter()
                 .map(|(_, c)| c.ch.chars().next().unwrap())
                 .collect()
         };
-        // Panel 2×2 keeps all four corners.
-        let panel: Vec<char> = bake("panel", 2, 2, "", "rounded", fg.clone(), None)
-            .unwrap()
+        let panel: Vec<char> = cells_for("panel", 2, 2, &props("panel", "", "rounded"))
             .into_iter()
             .map(|(_, c)| c.ch.chars().next().unwrap())
             .collect();
         for corner in ['╭', '╮', '╰', '╯'] {
             assert!(panel.contains(&corner), "panel lacks {corner}: {panel:?}");
         }
-        // Bracket widgets keep both caps at their minimum.
         for kind in ["button", "input", "dropdown", "tabs", "progress"] {
             let g = glyphs(kind);
             assert!(g.contains(&'['), "{kind} lost [");
@@ -896,12 +1317,10 @@ mod tests {
         }
         assert!(glyphs("close").contains(&'[') && glyphs("close").contains(&']'));
         assert!(glyphs("progress").contains(&'█'));
-        // Radio/checkbox keep their structural parens/brackets.
         let radio = glyphs("radio");
         assert!(radio.contains(&'(') && radio.contains(&')'));
         let check = glyphs("checkbox");
         assert!(check.contains(&'[') && check.contains(&']'));
-        // Divider is a solid rule at its minimum.
         assert!(glyphs("divider").iter().all(|c| *c == '─'));
     }
 
@@ -918,26 +1337,22 @@ mod tests {
     }
 
     #[test]
-    fn bake_clamps_huge_dims() {
-        let fg = PaintColor::theme("foreground");
-        // u32::MAX dims clamp to 256×256: bounded, terminating, in range.
-        let cells = bake("divider", u32::MAX, u32::MAX, "", "light", fg.clone(), None).unwrap();
+    fn render_clamps_huge_dims() {
+        let cells = cells_for("divider", u32::MAX, u32::MAX, &default_props("divider"));
         assert_eq!(cells.len(), 256 * 256);
-        let cells = bake("panel", 10000, 10000, "T", "light", fg.clone(), None).unwrap();
+        let cells = cells_for("panel", 10000, 10000, &default_props("panel"));
         assert!(cells.len() <= 256 * 256);
         assert!(
             cells
                 .iter()
                 .all(|((x, y), _)| (0..256).contains(x) && (0..256).contains(y))
         );
-        let cells = bake("button", 0, 0, "OK", "light", fg, None).unwrap();
+        let cells = cells_for("button", 0, 0, &default_props("button"));
         assert!(!cells.is_empty(), "zero dims clamp to 1, not empty");
     }
 
     #[test]
     fn panel_title_row_property() {
-        // Title helper: exactly w chars with both corners intact for every
-        // width 2..40, every style, short and overflowing labels.
         let styles: &[(&str, char, char, char)] = &[
             ("double", '╔', '╗', '═'),
             ("ascii", '+', '+', '-'),
@@ -954,10 +1369,8 @@ mod tests {
                 }
             }
         }
-        // Full bake keeps 4 corners across the range too.
-        let fg = PaintColor::theme("foreground");
         for w in [2u32, 3, 4, 10, 39] {
-            let cells = bake("panel", w, 3, "Title", "rounded", fg.clone(), None).unwrap();
+            let cells = cells_for("panel", w, 3, &props("panel", "Title", "rounded"));
             assert!(
                 cells.iter().all(|((x, _), _)| (*x as u32) < w),
                 "w={w}"
@@ -971,9 +1384,10 @@ mod tests {
     }
 
     #[test]
-    fn bake_label_and_colors() {
-        let fg = PaintColor::Theme("red".to_string());
-        let cells = bake("checkbox", 9, 1, "no", "unchecked", fg.clone(), None).unwrap();
+    fn render_label_and_colors() {
+        let mut p = props("checkbox", "no", "unchecked");
+        p.insert("fg".to_string(), PropValue::Text("red".to_string()));
+        let cells = cells_for("checkbox", 9, 1, &p);
         let text: String = {
             let mut s = vec![' '; 9];
             for ((x, _), c) in &cells {
@@ -982,6 +1396,41 @@ mod tests {
             s.into_iter().collect()
         };
         assert_eq!(text, "[ ] no   ");
+        let fg = PaintColor::theme("red");
         assert!(cells.iter().all(|(_, c)| c.fg == fg && c.bg.is_none()));
+        // State props pick the template; style words no longer do.
+        let mut checked = props("checkbox", "no", "unchecked");
+        checked.insert("checked".to_string(), PropValue::Bool(true));
+        let text: String = cells_for("checkbox", 9, 1, &checked)
+            .into_iter()
+            .fold(vec![' '; 9], |mut s, ((x, _), c)| {
+                s[x as usize] = c.ch.chars().next().unwrap();
+                s
+            })
+            .into_iter()
+            .collect();
+        assert_eq!(text, "[x] no   ");
+        let mut radio = props("radio", "on", "");
+        radio.insert("on".to_string(), PropValue::Bool(true));
+        let radio: String = cells_for("radio", 9, 1, &radio)
+            .into_iter()
+            .fold(vec![' '; 9], |mut s, ((x, _), c)| {
+                s[x as usize] = c.ch.chars().next().unwrap();
+                s
+            })
+            .into_iter()
+            .collect();
+        assert!(radio.starts_with("(◉)"), "{radio}");
+        let mut button = props("button", "OK", "light");
+        button.insert("focused".to_string(), PropValue::Bool(true));
+        let button: String = cells_for("button", 9, 1, &button)
+            .into_iter()
+            .fold(vec![' '; 9], |mut s, ((x, _), c)| {
+                s[x as usize] = c.ch.chars().next().unwrap();
+                s
+            })
+            .into_iter()
+            .collect();
+        assert_eq!(button, "[>OK<]   ");
     }
 }

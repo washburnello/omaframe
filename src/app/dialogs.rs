@@ -90,6 +90,7 @@ impl App {
     /// clean, cursor home, no selection.
     pub fn new_blank(&mut self) {
         self.doc = Document::new("untitled", 80, 24);
+        self.overlay_cache.invalidate();
         self.preview_dark = self.doc.preview_dark;
         self.palette_tab = palette_tab_index(&self.doc.palette_tab);
         self.history = History::new();
@@ -136,6 +137,7 @@ impl App {
                 self.preview_dark = doc.preview_dark;
                 self.palette_tab = palette_tab_index(&doc.palette_tab);
                 self.doc = doc;
+                self.overlay_cache.invalidate();
                 self.file_path = Some(abs.clone());
                 if let Some(parent) = abs.parent() {
                     let parent = parent.to_path_buf();

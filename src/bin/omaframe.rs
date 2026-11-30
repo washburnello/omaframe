@@ -4,6 +4,7 @@
 //! omaframe --open FILE.oframe --export {txt|md|ansi} [--to OUT]
 //!          [--selection x,y,w,h] [--copy]
 //!          [--theme {default|live|PATH}] [--no-theme]
+//! omaframe --open FILE.oframe --flatten [--to OUT]
 //! ```
 //!
 //! Prints to stdout, or writes `OUT` when `--to` is given; `--copy` also
@@ -31,10 +32,15 @@ fn usage() -> String {
     [
         "usage: omaframe --open FILE.oframe --export {txt|md|ansi} [--to OUT]",
         "       [--selection x,y,w,h] [--copy] [--theme {default|live|PATH}] [--no-theme]",
+        "       omaframe --open FILE.oframe --flatten|--convert [--to OUT]",
         "",
         "  --open FILE    .oframe file to load (other extensions are rejected,",
         "                 same gate as model::load_file).",
         "  --export FMT   txt (plain), md (fenced), ansi (SGR colors).",
+        "  --flatten      bake every widget into its layer and write the",
+        "                 resulting .oframe JSON (no text export).",
+        "  --convert      load and rewrite the canonically formatted .oframe",
+        "                 JSON (upgrades v1/v2 to v3; no text export).",
         "  --to OUT       write output to OUT instead of stdout.",
         "  --selection x,y,w,h  export only a rect (unbounded canvas).",
         "  --copy         also pipe output through the clipboard backend.",
@@ -133,6 +139,8 @@ pub fn run(args: &[String]) -> Result<RunResult, String> {
     let mut copy = false;
     let mut theme_opt: Option<String> = None;
     let mut no_theme = false;
+    let mut flatten = false;
+    let mut convert = false;
 
     let mut i = 0;
     while i < argv.len() {
@@ -180,6 +188,12 @@ pub fn run(args: &[String]) -> Result<RunResult, String> {
             "--copy" => {
                 copy = true;
             }
+            "--flatten" => {
+                flatten = true;
+            }
+            "--convert" => {
+                convert = true;
+            }
             "--help" | "-h" => {
                 return Ok(RunResult::Help(usage()));
             }
@@ -191,15 +205,32 @@ pub fn run(args: &[String]) -> Result<RunResult, String> {
     }
 
     let open_path = open.ok_or_else(usage)?;
-    let export_fmt = export.ok_or_else(usage)?;
-    if export_fmt != "txt" && export_fmt != "md" && export_fmt != "ansi" {
-        return Err(format!(
-            "bad --export {export_fmt:?} (want txt|md|ansi)"
-        ));
+    let export_fmt = match export {
+        Some(fmt) => fmt,
+        None if flatten || convert => String::new(),
+        None => return Err(usage()),
+    };
+    if !flatten && !convert && export_fmt != "txt" && export_fmt != "md" && export_fmt != "ansi" {
+        return Err(format!("bad --export {export_fmt:?} (want txt|md|ansi)"));
     }
 
-    let doc =
+    let mut doc =
         model::load_file(&open_path).map_err(|e| format!("cannot load {open_path}: {e}"))?;
+    if flatten || convert {
+        if flatten {
+            omaframe::widgets::flatten_doc(&mut doc);
+        }
+        let output = model::save_json(&doc).map_err(|e| e.to_string())?;
+        let wrote_to = to.is_some();
+        if let Some(out_path) = to {
+            std::fs::write(&out_path, &output)
+                .map_err(|e| format!("cannot write {out_path}: {e}"))?;
+        }
+        if copy {
+            clipboard::copy_text(&output).map_err(|e| format!("copy failed: {e}"))?;
+        }
+        return Ok(RunResult::Export { output, wrote_to });
+    }
     let selection_rect = match selection.as_deref() {
         Some(s) => Some(parse_selection(s)?),
         None => None,

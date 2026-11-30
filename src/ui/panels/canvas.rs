@@ -129,11 +129,12 @@ fn canvas_bottom(w: usize, size: Option<(u32, u32)>, t: &theme::Theme) -> Line<'
 
 fn is_guard(
     doc: &omaframe::model::Document,
+    overlays: &[omaframe::model::Layer],
     scratch: &omaframe::model::Layer,
     x: i32,
     y: i32,
 ) -> bool {
-    if doc.is_continuation(x, y) {
+    if doc.is_continuation_with(overlays, x, y) {
         return true;
     }
     // Scratch-side wide anchors (pencil typing CJK before commit).
@@ -186,12 +187,13 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
         _ => None,
     };
     let mut lines: Vec<Line> = Vec::with_capacity(ch as usize);
+    let overlays = app.widget_overlays();
     for dy in 0..ch {
         let doc_y = app.viewport.1 + dy;
         let mut spans: Vec<Span> = Vec::new();
         for dx in 0..cw {
             let doc_x = app.viewport.0 + dx;
-            if is_guard(&app.doc, &app.scratch, doc_x, doc_y) {
+            if is_guard(&app.doc, &overlays, &app.scratch, doc_x, doc_y) {
                 // The wide anchor normally occupies both terminal columns.
                 // When that anchor is clipped off the left edge there is no
                 // emitted span to cover this column, so render a blank to
@@ -217,7 +219,7 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
                 .scratch
                 .get_raw(doc_x, doc_y)
                 .is_some_and(|c| c.is_transparent());
-            let composed = app.doc.compose(&app.scratch, doc_x, doc_y);
+            let composed = app.doc.compose_with(&overlays, &app.scratch, doc_x, doc_y);
             let mut st = match &composed {
                 Some(c) => theme::cell_style(&c.fg, c.bg.as_ref(), t, app.preview_dark),
                 None => empty_style,

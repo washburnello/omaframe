@@ -46,7 +46,8 @@ Every drawing tool follows the same protocol:
   drag, and the whole drag is one undo entry.
 - Commit runs the snap pass over the patch, so a junction whose stem was
   erased downgrades (`┼` → `┬`/`┴`/`├`/`┤`, and so on).
-- Erasing a widget's last baked cell drops the widget entity with it.
+- Erasing a widget's art does nothing to the object; the status line says
+  `widget · select and Delete, or flatten`.
 - Lower layers show through the deleted cell; erasing only ever touches the
   active layer.
 
@@ -183,7 +184,7 @@ One tool, `s`. The live selection is a **set of entities**, not a cell bag:
 | `Box { layer, rect }` | a detected drawn box: border + interior cells |
 | `Word { layer, rect }` | a maximal horizontal text run |
 | `Line { layer, cells }` | a whole polyline: runs, bends, junctions, stubs |
-| `Widget { idx, rect }` | a widget entity and its baked cells |
+| `Widget { id, rect }` | a live widget object by stable id; its art is rendered, not stored |
 | `Cells { layer, cells }` | loose raw art owned by no entity |
 
 `src/model.rs` owns `Sel`/`Ent` because undo snapshots the selection; `App::sel`
@@ -220,8 +221,9 @@ entity.
 
 ### 7.2 Pick priority
 
-1. **Widget** body: the topmost widget entity whose cells are on a visible
-   layer. Its baked cells are not re-detected as words, boxes or lines.
+1. **Widget** body: the innermost widget object under the pointer on a visible
+   layer (deepest child in the parent chain, newest on a tie). Widget art is
+   derived, so it is never re-detected as a word, box or line.
 2. **Line tip**: a `─`, `│` or arrow head that connects to a body on exactly
    one side; dragging reshapes the last segment from the traced anchor.
 3. **Box**: the smallest box enclosing the seed (border or interior) over
@@ -266,13 +268,15 @@ flash adds BOLD.
 ### 7.5 Copy, cut, delete
 
 `Ctrl-C`, `Ctrl-X` and `Delete` resolve the set to **exactly its entities'
-cells** — box border + interior, word cells, polyline cells, widget bake,
-loose cells. Copy lays those cells out in their bbox with gaps for positions
-that belong to no selected entity, so pasting cannot duplicate unselected
-content (A M B with A and B selected pastes A and B, no M). Cut is exact copy
-plus the exact delete. Delete builds one patch per touched layer, snaps each,
-and commits a single undo entry. A selection with no resolved cells deletes
-nothing; with no selection Delete removes one cell at the cursor.
+cells** — box border + interior, word cells, polyline cells, widget art
+(rendered, not stored), loose cells. Copy lays those cells out in their bbox
+with gaps for positions that belong to no selected entity, so pasting cannot
+duplicate unselected content (A M B with A and B selected pastes A and B, no
+M). Cut is exact copy plus the exact delete. Delete removes selected widget
+objects (family included) and builds one patch per touched layer for the other
+entities, snaps each, and commits a single undo entry. A selection with no
+resolved cells deletes nothing; with no selection Delete removes one cell at
+the cursor.
 
 ### 7.6 Moves
 
@@ -289,8 +293,8 @@ per-layer inverse diff list. The planner builds one patch per touched layer:
 3. A selected polyline moves as a whole. An endpoint that touched an
    unselected box gets a connector redrawn from that box to the moved endpoint,
    so it stays attached instead of floating.
-4. Widget entities translate their cells and their `widgets[]` rect in the
-   same entry.
+4. Widget objects translate their rects (the whole family for a selected
+   parent) with no cell patches at all.
 
 Every touched layer is then snapped against the pre-move document. The patch
 contains both the vacated and the landed cells, so the two-pass one-ring snap
@@ -362,8 +366,9 @@ Press/release:
   side's span) to its fixed far end; the new footprint is blocked and a far
   arrow is re-pointed.
 - Widgets resize by corners and edges within `widgets::min_size`; a kind whose
-  default bake is one row locks the vertical axis. The old bake is erased
-  exactly and the new one baked with the widget's own colours.
+  default render is one row locks the vertical axis. Only the object's rect
+  changes (a parent's frame re-renders; children keep absolute rects), and the
+  live preview is the derived overlay at the new rect.
 - One gesture is one undo entry (unchanged release → none); the selection
   follows the new rect.
 
@@ -410,6 +415,7 @@ One gesture pushes at most one entry, at release (or on commit keys).
 | Fill click | 1 (empty result → 0) |
 | Widget stamp | 1 |
 | Widget move / resize | 1 (unchanged → 0) |
+| Flatten widget | 1 |
 | Box move / resize | 1 (unchanged → 0) |
 | Line-tip reshape | 1 (unmoved → 0) |
 | Selection move (any set, any number of layers) | 1 (unmoved → 0) |

@@ -95,7 +95,9 @@ Notes:
   then the grid; on the Glyphs tab a `◀ {category} ▶` stepper row +
   divider insert above search (search + grid shift down two, box
   minimum 8 → 10); widgets panel (own box, capped like layers) sits
-  between palette and layers.
+  between palette and layers and lists the 12 base kinds — kind state
+  (`checked`, `focused`, `on`) is a property of the stamped instance, not a
+  separate palette row.
 - Layers box caps at 7 outer rows; overflow scrolls (topmost-first
   windowing), never squeezes the palette below its 8-row minimum chrome.
 - Minimum terminal 60×17 (`MIN_W`/`MIN_H`): the last row is the status
@@ -195,7 +197,7 @@ Notes:
   a hovered handle is a solid accent block (`accent` bg, `background` fg).
   They are overlays: drawn over whatever that cell holds (art included),
   clipped at the canvas edge, and never committed to the document. A
-  single-row widget (a kind that bakes one cell tall) offers W/E only;
+  single-row widget (a kind whose default render is one cell tall) offers W/E only;
   words, lines, loose cells and multi-selections show none (they move from
   any of their cells). Hit slop is one cell (Chebyshev, exact handle first);
   the entity's own interior/border cells are never handles.

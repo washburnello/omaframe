@@ -20,11 +20,11 @@ Top-level object:
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `version` | integer | yes | `2` (current). `1` still loads: integer colour slots become theme names. |
+| `version` | integer | yes | `3` (current). `1`/`2` still load: integer colour slots become theme names and legacy widgets migrate to live objects. |
 | `name` | string | yes | Wireframe name, e.g. `"settings-panel"`. |
 | `grid` | `{w, h}` | yes | Grid size in cells. 1 cell = 1 terminal character. 500x200 is an advisory soft cap; larger files load. |
 | `layers` | array | yes | Bottom layer first. Default trio: `Background` + `Frames` (structure) + `Text` (labels). |
-| `widgets` | array | no | Parametric entities (`{kind, x, y, w, h, label?, style?}`); each rect is the move/resize source of truth. `layers` holds the baked cells used for export. |
+| `widgets` | array | no | Live widget objects (`{id, kind, layer, x, y, w, h, props, roles?, parent?}`). Art is rendered from the object; never store it in `layers`. See §6. |
 | `preview` | `{dark?}` | no | Dark/light canvas-background hint. Flips the background surface only; wireframe colors never change. |
 | `paletteTab` | string | no | Last-active Palette tab id (`"basic"`, `"blocks"`, `"symbols"`, `"nerds"`). Informational only. |
 | `activeLayer` | integer | no | Paint-target layer index (bottom-first). Absent means the top layer is active. |
@@ -63,15 +63,16 @@ Transparency and compose ("top-wins"):
   `(x, y)`, or when the entry's `ch` is a space (spaces are never stored, so
   in practice: missing entry = transparent).
 - The eraser writes transparency (deletes the entry); there is no magic
-  transparency character.
+  transparency character. It never erases widget art.
 - Compose order: layers array order, bottom first — the **topmost visible
-  layer with a non-transparent cell wins** at each position.
-- Typical pattern: the `Frames` layer draws full borders and widget frames and
-  the `Text` layer overwrites spans of them with text (e.g. a title sitting
-  on the top border). `testdata/demo.oframe` is a legacy two-layer fixture
-  with `wireframe`/`labels` in those roles: the panel border and its baked
-  widget cells (including `[X]`) live in `wireframe`, and the `Settings`
-  title cells live in `labels`.
+  layer with a non-transparent cell wins** at each position. Widget art sits
+  just under its own layer's stored cells and above the layer beneath, so
+  hand paint always wins over a widget.
+- Typical pattern: the `Frames` layer draws full borders and the `Text` layer
+  overwrites spans of them with text (e.g. a title sitting on the top border).
+  `testdata/demo.oframe` is a legacy two-layer fixture with
+  `wireframe`/`labels` in those roles: its widgets are v3 objects on the
+  `wireframe` layer, and the `Settings` title cells live in `labels`.
 
 ## 2. How to render to text
 
@@ -102,6 +103,10 @@ are 2 cells wide. A wide glyph is stored once at its anchor; the next column
 is its continuation and emits nothing. Never split a wide char across
 columns. The demo files use width-1 glyphs only.
 
+Widget art is derived, not stored. When composing layer `i`, that layer's own
+cells win over its widgets' art, and its widgets' art wins over layer `i-1`.
+The export frame also expands to include widget art.
+
 The CLI equivalent is the `omaframe-export` binary:
 
 ```bash
@@ -110,27 +115,34 @@ cargo run --bin omaframe-export -- \
 ```
 
 Flags: `--export {txt|md|ansi}`, `--to OUT` (default stdout),
-`--selection x,y,w,h`, `--copy`, `--theme {default|live|PATH}`, `--no-theme`.
+`--selection x,y,w,h`, `--copy`, `--theme {default|live|PATH}`, `--no-theme`,
+`--flatten` (write a `.oframe` with every widget baked into paint instead of
+a text export), `--convert` (rewrite the canonically formatted `.oframe`;
+upgrades v1/v2 to v3).
 
 ## 3. How to modify
 
-Edit the JSON (or the file via the app), keeping `widgets[]` and baked cells
-in sync: if a widget moves or relabels, update its `widgets[]` entry **and**
-its baked cells.
+Edit the JSON (or the file via the app). Widgets are objects: move/resize
+their `{x, y, w, h}` or change `props`; do not add their art to `layers`.
 
 - **Move** = recompute coordinates. Shift every affected cell by `(dx, dy)`
-  and update the matching `widgets[]` `{x, y}`. Touch all layers that
-  contain parts of the moved object (e.g. brackets in `Frames`, letters in
-  `Text`). A move is a rigid shift: never wrap, clamp or delete cells, even
-  when they end up outside `grid` — the canvas is infinite and the loader
-  preserves out-of-grid cells.
+  and, for a widget, update the object's `{x, y}` (children follow a moved
+  parent at render time, so their own rects stay absolute unless you move them
+  too). Touch all layers that contain parts of the moved hand-drawn object
+  (e.g. brackets in `Frames`, letters in `Text`). A move is a rigid shift:
+  never wrap, clamp or delete cells, even when they end up outside `grid` —
+  the canvas is infinite and the loader preserves out-of-grid cells.
+- **Widget label** = set `props.label`. **Widget state** = `props.checked`,
+  `props.focused`, `props.on`, `props.ascii`, `props.value` (progress %).
+  **Widget colour** = `props.fg` / `props.bg` (theme names; omit `bg` for
+  transparent).
 - **Recolor** = change `fg` (or `bg`) in place. Coordinates and `ch`
   stay identical. Example: selected-state highlight = `"foreground"` ->
   `"cyan"`. Use theme variable names only; never slots or hex.
-- **Label** = append cells to the topmost text layer (`Text`): one cell per
-  character, starting at the label's `(x, y)`, skipping spaces (transparent —
-  do not store them). Overwriting border cells underneath is expected and
-  correct (top-wins).
+- **Label** (hand-drawn text) = append cells to the topmost text layer
+  (`Text`): one cell per character, starting at the label's `(x, y)`,
+  skipping spaces (transparent — do not store them). Overwriting border cells
+  underneath is expected and correct (top-wins).
 
 After any patch: re-render to text and diff against the previous rendering to
 confirm only the intended lines changed.
@@ -160,7 +172,10 @@ confirm only the intended lines changed.
     transparent. Colours re-tint with the active theme. Never write
     integer slots or hex — v1 integers are read-only legacy. `bg: null`
     unless you mean to paint a background swatch.
-7. **Round-trip check.** After patching, validate the JSON parses, re-export
+7. **Widgets are objects.** Move/resize/relabel a widget through its
+   `{x,y,w,h,props}`; never write its art into `layers`. The legacy
+   `{kind,x,y,w,h,label,style}` + baked-cell shape is read-only.
+8. **Round-trip check.** After patching, validate the JSON parses, re-export
    text, and confirm the diff is exactly what you intended.
 
 ## 5. Worked example
@@ -176,52 +191,65 @@ doc = json.load(open("testdata/demo.oframe"))
 print(doc["grid"], [l["name"] for l in doc["layers"]], len(doc["widgets"]))
 ```
 
-Patch (move the OK button at `(5, 2)` right by 1: brackets in the structure
-layer, letters in the text layer — `wireframe`/`labels` in this demo file
-(a legacy two-layer fixture; new files use the `Background`/`Frames`/`Text`
-trio, structure → `Frames`, words → `Text`) — plus the `widgets[]` entry):
+Patch (the demo's `OK` button is the second widget object; its art is derived,
+so only its rect moves):
 
 ```python
 import json
 p = "testdata/demo.oframe"
 doc = json.load(open(p))
-ok = {"x0": 5, "x1": 10, "y": 2}          # button span in baked cells
-for layer in doc["layers"]:               # shift baked cells in both layers
-    for c in layer["cells"]:
-        if c["y"] == ok["y"] and ok["x0"] <= c["x"] <= ok["x1"]:
-            c["x"] += 1                   # recompute: rigid shift, no wrap
-doc["widgets"][1]["x"] += 1               # keep the parametric entry in sync
+ok = next(w for w in doc["widgets"] if w["kind"] == "button" and w["props"]["label"] == "OK")
+ok["x"] += 1                              # recompute: rigid shift, no wrap
 json.dump(doc, open(p, "w"), indent=2, ensure_ascii=False)
 ```
 
-Export round-trip (frame expanded to content bounds per section 2, diff
-against the golden snapshot; the demo is width-1 only):
-
-```python
-import json
-doc = json.load(open("testdata/demo.oframe"))
-cells = [c for l in doc["layers"] if l["visible"] for c in l["cells"]]
-x0 = min([0] + [c["x"] for c in cells])
-y0 = min([0] + [c["y"] for c in cells])
-x1 = max([doc["grid"]["w"]] + [c["x"] + 1 for c in cells])
-y1 = max([doc["grid"]["h"]] + [c["y"] + 1 for c in cells])
-grid = [[" "] * (x1 - x0) for _ in range(y1 - y0)]
-for layer in doc["layers"]:
-    if layer["visible"]:
-        for c in layer["cells"]:
-            if c["ch"].strip():
-                grid[c["y"] - y0][c["x"] - x0] = c["ch"]
-lines = ["".join(row).rstrip() for row in grid]
-while lines and not lines[-1]:
-    lines.pop()
-open("/tmp/roundtrip.txt", "w").write("\n".join(lines) + "\n")
-```
+Export round-trip (frame expanded to content bounds per section 2, widget art
+included, diff against the golden snapshot; the demo is width-1 only):
 
 ```bash
+cargo run --quiet --bin omaframe-export -- \
+  --open testdata/demo.oframe --export txt --to /tmp/roundtrip.txt
 diff /tmp/roundtrip.txt testdata/demo.txt && echo EXPORT-OK
 ```
 
 For the unmodified demo the diff is empty (`EXPORT-OK`). After the patch
 above, the diff shows exactly one changed line (the buttons row) — that
 single-line diff is the signal the move was clean and nothing else shifted.
+
+## 6. Widget objects
+
+`widgets[]` holds live objects. Nothing about a widget's art is stored: the
+loader/save round-trip only carries the object, and every renderer composes
+its art from `kind`, `rect` and `props`.
+
+```jsonc
+{ "id": 2, "kind": "checkbox", "layer": "Frames",
+  "x": 3, "y": 5, "w": 12, "h": 1,
+  "props": { "label": "Dark mode", "style": "light", "fg": "yellow",
+             "checked": true },
+  "roles": {},
+  "parent": 1 }
+```
+
+- `id`: stable, unique in the document; selection and `parent` use it.
+- `layer`: a layer **name** (resolved on load). Put the object on the layer
+  whose paint should be able to win over it.
+- `props`:
+  - `label` (string), `style` (string; border/template style).
+  - `fg` (theme name, default `foreground`), `bg` (theme name, omit for
+    transparent).
+  - `checked` (checkbox), `focused` (button/dropdown/tabs), `on` and
+    `ascii` (radio/toggle), `value` (progress percent 0-100; when absent the
+    label's trailing `%` drives the bar).
+- `roles`: theme-name overrides per role; reserved, empty for now.
+- `parent`: id of a containing `panel` that precedes it. A child always comes
+  after its parent in the array (array order is z-order). Moving the parent
+  moves the family in the editor; deleting/flattening it takes the family.
+- Kinds: `button`, `input`, `dropdown`, `radio`, `checkbox`, `toggle`,
+  `close`, `scrollbar`, `progress`, `divider`, `panel`, `tabs`.
+- Legacy v1/v2 files still load: each old `{kind,x,y,w,h,label,style}` record
+  is baked with the historical renderer, the layer whose cells match that bake
+  best is chosen, only matching cells are deleted (hand edits stay as paint),
+  and the colours are read from the matched art. `omaframe-export --open
+  FILE --flatten` writes a version with every widget baked into paint.
 

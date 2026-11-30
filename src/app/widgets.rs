@@ -1,48 +1,27 @@
-//! Widget entities: arming, stamping, preview and rebake, resize commits and
-//! pruning entities whose baked cells have been erased.
+//! Widget objects: arming, stamping, resize previews, flattening and the
+//! create/delete helpers shared with selection gestures.
 
-use omaframe::model::{Cell, Widget};
+use omaframe::model::{PropValue, Rect, Sel, WidgetInstance};
+use omaframe::widgets;
 
 use super::*;
 
-/// Widget span cap: crafted `.oframe` files can carry absurd widget rects;
-/// scanning/erasing more than this many cells per axis is refused so a load
-/// can never allocate unbounded memory or loop for seconds.
-pub const MAX_WIDGET_SPAN: u32 = 4096;
-
 impl App {
-    /// Palette label → catalog kind + optional style. The Widgets panel
-    /// lists state variants (`button-focused`, `radio-on`) that the catalog
-    /// models as styles of one kind (`assets/widgets.toml`).
-    fn widget_variant(label: &str) -> Option<(&str, Option<&str>)> {
-        let mapped = match label {
-            "button-focused" => Some(("button", Some("focused"))),
-            "radio-on" => Some(("radio", Some("on"))),
-            "radio-off" => Some(("radio", Some("off"))),
-            "checkbox-on" => Some(("checkbox", Some("checked"))),
-            "checkbox-off" => Some(("checkbox", Some("unchecked"))),
-            _ => None,
-        };
-        mapped.or_else(|| omaframe::widgets::spec(label).map(|_| (label, None)))
-    }
-
-    /// Armed kind's catalog name (variants resolve to their base kind).
-    fn widget_base(label: &str) -> &str {
-        Self::widget_variant(label).map(|(k, _)| k).unwrap_or(label)
+    /// Active widget kinds in panel order.
+    fn widget_kind_list() -> Vec<String> {
+        widgets::kinds().iter().map(|k| k.key.to_string()).collect()
     }
 
     /// Stamp rect for an anchor→cursor drag: a click falls back to the
     /// catalog default size, and the result grows right/down to the kind's
-    /// minimum (a 2×1 panel would bake a broken widget).
-    pub(super) fn stamp_rect(anchor: (i32, i32), cursor: (i32, i32), label: &str) -> Rect {
-        let kind = Self::widget_base(label);
+    /// minimum.
+    pub(super) fn stamp_rect(anchor: (i32, i32), cursor: (i32, i32), kind: &str) -> Rect {
         let mut r = Rect::from_points(anchor.0, anchor.1, cursor.0, cursor.1);
         if r.w <= 1 && r.h <= 1 {
-            if let Some(spec) = omaframe::widgets::spec(kind) {
-                r = Rect::new(anchor.0, anchor.1, spec.default_w, spec.default_h);
-            }
+            let (w, h) = widgets::default_size(kind);
+            r = Rect::new(anchor.0, anchor.1, w, h);
         }
-        let (min_w, min_h) = omaframe::widgets::min_size(kind);
+        let (min_w, min_h) = widgets::min_size(kind);
         r.w = r.w.max(min_w);
         r.h = r.h.max(min_h);
         r
@@ -51,7 +30,7 @@ impl App {
     /// Arm a widget kind from the Widgets tab: the next canvas drag stamps
     /// it (click = default size). Shift keeps it armed for repeats.
     pub fn arm_widget(&mut self, kind: &str) {
-        if Self::widget_variant(kind).is_none() {
+        if widgets::kind_for(kind).is_none() {
             // Never leave a previous kind armed behind a failed lookup.
             self.pending_widget = None;
             self.set_status(format!("widget '{kind}' · unknown kind"));
@@ -85,8 +64,8 @@ impl App {
         self.update_stamp(x, y);
     }
 
-    /// Rebuild the stamp preview for `kind` over the anchor→cursor rect.
-    /// Clicks (1×1) fall back to the catalog default size.
+    /// Rebuild the stamp preview for the armed kind over the anchor→cursor
+    /// rect. Clicks (1×1) fall back to the catalog default size.
     pub(super) fn update_stamp(&mut self, x: i32, y: i32) {
         let Some(SelectDrag::Stamp { kind }) = self.select_drag.clone() else {
             return;
@@ -94,181 +73,89 @@ impl App {
         let Some(a) = self.anchor else { return };
         self.cursor = (x, y);
         let r = Self::stamp_rect(a, (x, y), &kind);
-        self.scratch = self.bake_widget_layer(&kind, &r);
+        self.scratch = self.preview_layer(&kind, &r);
     }
 
-    /// Bake a palette label into a scratch layer over `r` with the current
-    /// pots. Variants bake their base kind in the mapped style.
-    fn bake_widget_layer(&self, label: &str, r: &Rect) -> Layer {
-        let Some((kind, style)) = Self::widget_variant(label) else {
-            return Layer::new();
-        };
-        let spec = match omaframe::widgets::spec(kind) {
-            Some(s) => s,
-            None => return Layer::new(),
-        };
-        let style = style
-            .map(str::to_string)
-            .or_else(|| spec.styles.first().cloned())
-            .unwrap_or_default();
-        let baked = omaframe::widgets::bake(
-            kind,
-            r.w,
-            r.h,
-            &spec.label,
-            &style,
-            self.ink(),
-            self.bg.clone(),
-        )
-        .unwrap_or_default();
+    /// Stamp paints: default props with the current pots, laid into a scratch
+    /// layer for the live preview.
+    fn preview_layer(&self, kind: &str, r: &Rect) -> Layer {
         let mut layer = Layer::new();
-        for ((dx, dy), cell) in baked {
+        for ((dx, dy), cell) in
+            widgets::cells_for(kind, r.w, r.h, &self.stamp_props(kind))
+        {
             layer.set(r.x + dx, r.y + dy, cell);
         }
         layer
     }
 
-    /// Preview layer for resizing widget `idx` to `r` (own colors, never the
-    /// pots — resize must not recolor).
-    pub(super) fn bake_widget_preview(&self, idx: usize, r: &Rect) -> Layer {
-        let (kind, label, style, fg, bg) = match self.doc.widgets.get(idx) {
-            Some(w) => {
-                let (fg, bg) = self.widget_colors(idx);
-                (w.kind.clone(), w.label.clone(), w.style.clone(), fg, bg)
+    /// Props for a fresh instance: catalog label/style and state defaults,
+    /// with the current ink and background pots.
+    fn stamp_props(&self, kind: &str) -> std::collections::BTreeMap<String, PropValue> {
+        let mut props = widgets::default_props(kind);
+        props.insert(
+            "fg".to_string(),
+            PropValue::Text(self.ink().name().to_string()),
+        );
+        if let Some(bg) = &self.bg {
+            props.insert("bg".to_string(), PropValue::Text(bg.name().to_string()));
+        }
+        props
+    }
+
+    /// Innermost container on `layer` fully enclosing `rect`.
+    fn container_for(&self, rect: Rect, layer: usize) -> Option<u32> {
+        let mut best: Option<(usize, u32)> = None;
+        for w in self.doc.widgets.iter().rev() {
+            if w.layer != layer || !widgets::is_container(&w.kind) {
+                continue;
             }
-            None => return Layer::new(),
-        };
-        let baked = omaframe::widgets::bake(&kind, r.w, r.h, &label, &style, fg, bg)
-            .unwrap_or_default();
-        let mut layer = Layer::new();
-        for ((dx, dy), cell) in baked {
-            layer.set(r.x + dx, r.y + dy, cell);
+            if w.rect.x > rect.x
+                || w.rect.y > rect.y
+                || w.rect.right() < rect.right()
+                || w.rect.bottom() < rect.bottom()
+            {
+                continue;
+            }
+            let depth = self.doc.widget_depth(w.id);
+            if best.is_none_or(|(d, _)| depth > d) {
+                best = Some((depth, w.id));
+            }
         }
-        layer
+        best.map(|(_, id)| id)
     }
 
-    /// Commit a finished stamp: one undo entry for cells + widget entity.
-    /// An empty bake pushes nothing (no cell-less entity, no undo entry).
-    pub(super) fn commit_stamp(&mut self, palette: String, r: Rect) {
-        let Some((kind, style)) = Self::widget_variant(&palette) else {
-            self.set_status(format!("widget '{palette}' · unknown kind"));
-            return;
-        };
-        let Some(spec) = omaframe::widgets::spec(kind) else {
-            self.set_status(format!("widget '{palette}' · unknown kind"));
-            return;
-        };
-        let patch = self.bake_widget_layer(&palette, &r);
-        if patch.is_empty() {
-            self.set_status(format!("widget '{palette}' · nothing to stamp"));
+    /// Commit a finished stamp: one undo entry for the new object. An empty
+    /// bake pushes nothing (no invisible entity, no undo entry).
+    pub(super) fn commit_stamp(&mut self, kind: String, r: Rect) {
+        if widgets::kind_for(&kind).is_none() {
+            self.set_status(format!("widget '{kind}' · unknown kind"));
             return;
         }
-        let style = style
-            .map(str::to_string)
-            .or_else(|| spec.styles.first().cloned())
-            .unwrap_or_default();
-        let widgets_before = Some(self.doc.widgets.clone());
+        if widgets::cells_for(&kind, r.w, r.h, &self.stamp_props(&kind)).is_empty() {
+            self.set_status(format!("widget '{kind}' · nothing to stamp"));
+            return;
+        }
         let rect = Rect::new(r.x, r.y, r.w.max(1), r.h.max(1));
-        self.doc.widgets.push(Widget {
-            kind: kind.to_string(),
-            rect,
-            label: spec.label.clone(),
-            style,
-        });
-        let idx = self.doc.widgets.len() - 1;
-        let layer_idx = self.doc.active();
-        if self.history.commit_full(
-            &mut self.doc,
-            layer_idx,
-            &patch,
-            self.gesture_sel.clone(),
-            widgets_before,
-        ) {
+        let layer = self.doc.active();
+        let parent = self.container_for(rect, layer);
+        let id = self.doc.next_widget_id();
+        let props = self.stamp_props(&kind);
+        let mut widget = WidgetInstance::new(id, kind.clone(), layer, rect, props);
+        widget.parent = parent;
+        let widgets_before = Some(self.doc.widgets.clone());
+        self.doc.widgets.push(widget);
+        if self
+            .history
+            .commit_multi(&mut self.doc, &[], self.gesture_sel.clone(), widgets_before)
+        {
             self.dirty = true;
         }
-        self.set_sel(Sel::Set(vec![Ent::Widget { idx, rect }]));
+        self.set_sel(Sel::Set(vec![Ent::Widget { id, rect }]));
         self.set_status(format!("stamped {kind} {}x{}", rect.w, rect.h));
     }
 
-    /// Non-transparent active-layer cells of the widget's current bake, used
-    /// to erase exactly the widget on move/resize.
-    pub(super) fn widget_baked_cells(&self, idx: usize) -> Vec<((i32, i32), Cell)> {
-        let Some(w) = self.doc.widgets.get(idx) else {
-            return Vec::new();
-        };
-        // Guard crafted/huge widget rects: never scan an unbounded area.
-        if w.rect.w > MAX_WIDGET_SPAN || w.rect.h > MAX_WIDGET_SPAN {
-            return Vec::new();
-        }
-        let layer = self.doc.active_layer();
-        let mut out = Vec::new();
-        let x1 = w.rect.right();
-        let y1 = w.rect.bottom();
-        let mut y = w.rect.y;
-        while y <= y1 {
-            let mut x = w.rect.x;
-            while x <= x1 {
-                if let Some(c) = layer.get(x, y) {
-                    out.push(((x, y), c));
-                }
-                if x == i32::MAX {
-                    break;
-                }
-                x += 1;
-            }
-            if y == i32::MAX {
-                break;
-            }
-            y += 1;
-        }
-        out
-    }
-
-    /// Drop widget entities whose painted cells `patch` erases entirely.
-    /// Returns the pre-prune list for the undo entry (`None` when nothing
-    /// was removed). Cell-less entities and crafted huge rects are kept.
-    pub(super) fn prune_erased_widgets(&mut self, patch: &Layer) -> Option<Vec<Widget>> {
-        if self.doc.widgets.is_empty() {
-            return None;
-        }
-        let mut kept: Vec<Widget> = Vec::with_capacity(self.doc.widgets.len());
-        let mut removed = false;
-        for idx in 0..self.doc.widgets.len() {
-            let cells = self.widget_baked_cells(idx);
-            let gone = !cells.is_empty()
-                && cells.iter().all(|((x, y), _)| {
-                    patch
-                        .get_raw(*x, *y)
-                        .is_some_and(|p| p.is_transparent())
-                });
-            if gone {
-                removed = true;
-            } else {
-                kept.push(self.doc.widgets[idx].clone());
-            }
-        }
-        if !removed {
-            return None;
-        }
-        // Entity indices shifted: selections backed by widgets are stale.
-        self.sel.drop_widgets();
-        self.history.selection_mut().drop_widgets();
-        Some(std::mem::replace(&mut self.doc.widgets, kept))
-    }
-
-    /// Colors for re-baking widget `idx`: first baked cell's pots, else the
-    /// current pots.
-    fn widget_colors(&self, idx: usize) -> (PaintColor, Option<PaintColor>) {
-        if let Some((_, c)) = self.widget_baked_cells(idx).into_iter().next() {
-            (c.fg, c.bg)
-        } else {
-            (self.ink(), self.bg.clone())
-        }
-    }
-
     /// Resize rect for a widget handle drag. `shift` square-constrains
-    /// corners; single-row kinds lock the vertical span. Minimums come from
-    /// the widget catalog so a shrink cannot flatten the widget.
+    /// corners; single-row kinds lock the vertical span.
     pub(super) fn widget_resize_rect(
         start: &Rect,
         kind: &str,
@@ -276,8 +163,7 @@ impl App {
         cursor: (i32, i32),
         square: bool,
     ) -> Rect {
-        let (min_w, min_h) = omaframe::widgets::min_size(kind);
-        let single_row = omaframe::widgets::spec(kind).is_some_and(|s| s.default_h <= 1);
+        let (min_w, min_h) = widgets::min_size(kind);
         Self::resize_rect_fixed(
             start,
             corner,
@@ -285,84 +171,97 @@ impl App {
             square,
             min_w,
             min_h,
-            single_row,
+            !widgets::resizes_vertically(kind),
         )
     }
 
-    /// Erase exactly the cells `bake` painted at `rect`, never neighbours.
-    fn erase_baked(
-        &self,
-        patch: &mut Layer,
-        bake: &[((i32, i32), Cell)],
-        rect: &Rect,
-    ) {
-        let layer = self.doc.active_layer();
-        for ((dx, dy), cell) in bake {
-            let (x, y) = (rect.x + dx, rect.y + dy);
-            if layer.get(x, y).is_some_and(|c| c == *cell) {
-                patch.set(x, y, Cell::erased());
-            }
-        }
-    }
-
-    /// Commit a widget corner resize: erase the old bake exactly, bake the
-    /// new rect with the widget's own colors.
-    pub(super) fn commit_widget_resize(&mut self, idx: usize, r: Rect) {
-        let (kind, label, style, old_rect) = match self.doc.widgets.get(idx) {
-            Some(w) => (
-                w.kind.clone(),
-                w.label.clone(),
-                w.style.clone(),
-                w.rect,
-            ),
-            None => return,
+    /// Commit a widget resize: the object's rect changes, nothing else. A
+    /// no-op resize must not touch history.
+    pub(super) fn commit_widget_resize(&mut self, id: u32, r: Rect) {
+        let Some(old_rect) = self.doc.widget(id).map(|w| w.rect) else {
+            return;
         };
-        // A no-op resize must not touch history: a pure handle click cannot
-        // wipe the redo stack.
         if r == old_rect {
             return;
         }
-        let (fg, bg) = self.widget_colors(idx);
         let widgets_before = Some(self.doc.widgets.clone());
-        let old_bake = omaframe::widgets::bake(
-            &kind,
-            old_rect.w,
-            old_rect.h,
-            &label,
-            &style,
-            fg.clone(),
-            bg.clone(),
-        )
-        .unwrap_or_default();
-        let mut patch = Layer::new();
-        self.erase_baked(&mut patch, &old_bake, &old_rect);
-        let new_bake = omaframe::widgets::bake(
-            &kind, r.w, r.h, &label, &style, fg, bg,
-        )
-        .unwrap_or_default();
-        for ((dx, dy), cell) in new_bake {
-            patch.set(r.x + dx, r.y + dy, cell);
-        }
-        if let Some(w) = self.doc.widgets.get_mut(idx) {
+        if let Some(w) = self.doc.widget_mut(id) {
             w.rect = Rect::new(r.x, r.y, r.w.max(1), r.h.max(1));
         }
-        let layer_idx = self.doc.active();
-        if self.history.commit_full(
-            &mut self.doc,
-            layer_idx,
-            &patch,
-            self.gesture_sel.clone(),
-            widgets_before,
-        ) {
+        if self
+            .history
+            .commit_multi(&mut self.doc, &[], self.gesture_sel.clone(), widgets_before)
+        {
             self.dirty = true;
         }
-        // The widget may have been undone mid-drag: use `get` so a stale
-        // drag id cleanly no-ops.
-        let Some(rect) = self.doc.widgets.get(idx).map(|w| w.rect) else {
+        let Some(rect) = self.doc.widget(id).map(|w| w.rect) else {
             return;
         };
-        self.set_sel(Sel::Set(vec![Ent::Widget { idx, rect }]));
+        self.set_sel(Sel::Set(vec![Ent::Widget { id, rect }]));
         self.set_status(format!("resized {}x{}", rect.w, rect.h));
+    }
+
+    /// Bake every selected widget (and its descendants) into its layer and
+    /// drop the instances. One undo entry when something changed.
+    pub fn flatten_selected_widgets(&mut self) {
+        let mut ids: Vec<u32> = self
+            .sel
+            .ents()
+            .iter()
+            .filter_map(|e| match e {
+                Ent::Widget { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        if ids.is_empty() {
+            if let Some(w) = self.widget_at_cursor() {
+                ids.push(w);
+            }
+        }
+        if ids.is_empty() {
+            self.set_status("flatten · no widget selected");
+            return;
+        }
+        let patches = widgets::flatten_patches(&self.doc, &ids);
+        let mut remove = std::collections::HashSet::new();
+        for id in &ids {
+            for member in self.doc.widget_family(*id) {
+                remove.insert(member);
+            }
+        }
+        let removed = remove.len();
+        let widgets_before = Some(self.doc.widgets.clone());
+        self.doc.widgets.retain(|w| !remove.contains(&w.id));
+        let selection = self.sel.clone();
+        if self
+            .history
+            .commit_multi(&mut self.doc, &patches, selection, widgets_before)
+        {
+            self.dirty = true;
+        }
+        self.set_sel(Sel::None);
+        self.set_status(format!("flattened {removed} widget(s) into paint"));
+    }
+
+    /// Widget id under the cursor, using the select tool's pick order.
+    fn widget_at_cursor(&self) -> Option<u32> {
+        match super::gesture::pick(
+            &self.doc,
+            SelState::default(),
+            self.cursor,
+            PickMods::default(),
+        ) {
+            Pick::Widget { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Status hint while erasing over widget art: the eraser only touches the
+    /// layer's own cells, so the widget survives by design.
+    pub(super) fn erase_widget_hint(&mut self, x: i32, y: i32) {
+        if widgets::widget_art_at(&self.doc, x, y, Some(self.doc.active())).is_some() {
+            self.set_status("widget · select and Delete, or flatten");
+        }
     }
 
     pub fn scroll_widgets(&mut self, dir: i32, total_rows: usize, visible: usize) {
@@ -371,10 +270,7 @@ impl App {
 
     /// Arm the next/previous widget kind (Space then stamps at the cursor).
     pub fn cycle_widget_kind(&mut self, dir: i32) {
-        let kinds: Vec<String> = widget_kinds()
-            .into_iter()
-            .filter(|k| Self::widget_variant(k).is_some())
-            .collect();
+        let kinds = Self::widget_kind_list();
         if kinds.is_empty() {
             return;
         }
@@ -401,7 +297,7 @@ impl App {
     /// Stamp the armed widget at the cursor (default size).
     pub fn stamp_armed_widget_at_cursor(&mut self) {
         if self.pending_widget.is_none() {
-            self.set_status("no widget armed · use options > widget or the Widgets panel");
+            self.set_status("no widget armed · pick one in the Widgets panel");
             return;
         }
         let (x, y) = self.cursor;
@@ -416,7 +312,7 @@ mod tests {
     use crate::app::test_support::*;
 
     #[test]
-    fn stamp_places_widget_in_one_undo_entry() {
+    fn stamp_creates_live_widget_in_one_undo_entry() {
         let mut app = App::new(test_doc(), None);
         app.set_tool(Tool::Select);
         app.arm_widget("button");
@@ -431,10 +327,17 @@ mod tests {
         let w = &app.doc.widgets[0];
         assert_eq!(w.kind, "button");
         assert_eq!((w.rect.x, w.rect.y, w.rect.w), (0, 0, 12));
-        assert!(app.doc.cell(0, 0).is_some());
-        assert_eq!(app.doc.cell(0, 0).unwrap().ch, "[");
+        assert_eq!(w.layer, app.doc.active());
+        assert_eq!(w.props.get("label").and_then(PropValue::as_str), Some("OK"));
+        // Art is derived, never stored: the layer stays empty.
+        assert_eq!(app.doc.cell(0, 0), None);
+        let overlays = omaframe::widgets::render(&app.doc);
+        assert_eq!(
+            overlays[app.doc.active()].get(0, 0).map(|c| c.ch),
+            Some("[".to_string())
+        );
         assert_eq!(app.history.selection().bbox(), Some(w.rect));
-        assert!(matches!(app.sel.single(), Some(Ent::Widget { idx: 0, .. })));
+        assert!(matches!(app.sel.single(), Some(Ent::Widget { .. })));
         // A click (no drag) falls back to the catalog default size, and
         // Shift keeps the kind armed.
         let mut app2 = App::new(test_doc(), None);
@@ -450,24 +353,21 @@ mod tests {
         app3.start_stamp(0, 0, true);
         app3.end_stroke();
         assert_eq!(app3.pending_widget, Some("close".to_string()));
-        // Undo removes cells AND the entity together.
+        // Undo removes the object; redo restores it.
         app.undo();
         assert!(app.doc.widgets.is_empty());
-        assert_eq!(app.doc.cell(0, 0), None);
         app.redo();
         assert_eq!(app.doc.widgets.len(), 1);
-        assert!(app.doc.cell(0, 0).is_some());
     }
 
     #[test]
-    fn widget_resize_rebakes_and_moves_track_rect() {
+    fn widget_resize_moves_rect_without_touching_cells() {
         let mut app = App::new(test_doc(), None);
         app.set_tool(Tool::Select);
         app.arm_widget("button");
         app.start_stamp(0, 0, false);
         app.update_stroke(7, 0, false);
         app.end_stroke();
-        assert!(matches!(app.sel.single(), Some(Ent::Widget { idx: 0, .. })));
         let r = app.doc.widgets[0].rect;
         app.start_stroke(r.x + r.w as i32, r.y + r.h as i32, false);
         app.update_stroke(11, 0, false);
@@ -475,16 +375,12 @@ mod tests {
         app.end_stroke();
         assert_eq!(app.history.undo_len(), undo_before + 1, "single entry");
         assert_eq!(app.doc.widgets[0].rect.w, 11);
+        assert_eq!(app.doc.layers[app.doc.active()].layer.len(), 0);
         let r = app.doc.widgets[0].rect;
         app.start_stroke(r.x + 2, r.y, false);
         app.update_stroke(r.x + 4, r.y + 2, false);
         app.end_stroke();
-        assert_eq!(app.doc.widgets[0].rect.x, r.x + 2);
-        assert_eq!(app.doc.widgets[0].rect.y, r.y + 2);
-        assert_eq!(
-            app.history.selection().bbox(),
-            Some(app.doc.widgets[0].rect)
-        );
+        assert_eq!((app.doc.widgets[0].rect.x, app.doc.widgets[0].rect.y), (r.x + 2, r.y + 2));
         app.undo();
         assert_eq!(app.doc.widgets[0].rect, r, "undo restores rect");
     }

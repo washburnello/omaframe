@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "omaframe wireframe",
-  "description": "Schema for .oframe wireframe files (plan.md sections 3.2 and 4.4, Appendix C). A fixed cell grid with stacked sparse layers, plus optional parametric widgets and a dark/light preview hint.",
+  "description": "Schema for .oframe wireframe files (plan.md sections 3.2 and 4.4, Appendix C). A fixed cell grid with stacked sparse layers, optional live widget objects and a dark/light preview hint.",
   "type": "object",
   "required": ["version", "name", "grid", "layers"],
   "additionalProperties": false,
   "properties": {
     "version": {
-      "enum": [1, 2],
-      "description": "File format version. 2 is current and always written. Version 1 is legacy and still loads: its integer colour slots (0-15) are converted to the matching theme variable name, and `bg: -1` to null."
+      "enum": [1, 2, 3],
+      "description": "File format version. 3 is current and always written. Versions 1 and 2 still load: v1 integer colour slots (0-15) convert to theme names (`bg: -1` to null), and v1/v2 widget records are migrated to live v3 objects (their baked cells are removed from layers, cells that still match; hand edits stay as paint)."
     },
     "name": {
       "type": "string",
@@ -77,24 +77,43 @@
     },
     "widgets": {
       "type": "array",
-      "description": "Optional parametric widget entities (plan.md section 4.4). Resize/relabel source of truth; layers hold the baked cells used for text export.",
+      "description": "Live widget objects in z-order (a child always follows its parent). Their art is rendered at compose time and is never stored in `layers`; hand paint on the object's layer wins over its art. v1/v2 files hold the legacy shape {kind,x,y,w,h,label?,style?} plus baked cells; those load by migration.",
       "items": {
         "type": "object",
-        "required": ["kind", "x", "y", "w", "h"],
+        "required": ["id", "kind", "layer", "x", "y", "w", "h"],
         "additionalProperties": false,
         "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Stable id, unique within the document. Selections and `parent` reference this."
+          },
           "kind": {
             "type": "string",
-            "description": "Widget kind, e.g. button, input, checkbox, progress, panel, tabs."
+            "description": "Widget kind: button, input, dropdown, radio, checkbox, toggle, close, scrollbar, progress, divider, panel or tabs."
+          },
+          "layer": {
+            "type": "string",
+            "description": "Name of the layer the object belongs to (resolved to an index on load; saved by name so renaming a layer keeps its widgets)."
           },
           "x": {"type": "integer"},
           "y": {"type": "integer"},
           "w": {"type": "integer", "minimum": 1},
           "h": {"type": "integer", "minimum": 1},
-          "label": {"type": "string"},
-          "style": {
-            "type": "string",
-            "description": "Style variant, e.g. default, rounded, checked, focused."
+          "props": {
+            "type": "object",
+            "description": "Kind state and paint. Common keys: label (string), style (string), fg (theme name), bg (theme name or absent). State: checked (checkbox), focused (button/dropdown/tabs), on (radio/toggle), ascii (radio/toggle), value (progress percent 0-100).",
+            "additionalProperties": {"type": ["string", "boolean", "integer"]}
+          },
+          "roles": {
+            "type": "object",
+            "description": "Reserved theme-name overrides per role. Empty for now.",
+            "additionalProperties": {"type": "string"}
+          },
+          "parent": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "id of the containing widget (a panel). The parent must precede this entry. Moving a parent moves descendants; deleting it deletes them."
           }
         }
       }

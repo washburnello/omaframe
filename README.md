@@ -30,9 +30,10 @@ canvas, no fake zoom, no proportional fonts on the canvas.
 
 The native TUI ships today: pencil, erase, box, line/arrow, color, fill,
 dropper, text and select tools plus pan; a palette with Basic, Blocks,
-Symbols and Glyphs tabs; live Omarchy theme colours; layers; parametric
-widget stamps; explicit `.oframe` open/save with unsaved-work guards; and
-text, Markdown and ANSI export with clipboard support.
+Symbols and Glyphs tabs; live Omarchy theme colours; layers; live widget
+objects rendered from their props; explicit `.oframe` open/save with
+unsaved-work guards; and text, Markdown and ANSI export with clipboard
+support.
 
 ```bash
 cargo build                         # debug build

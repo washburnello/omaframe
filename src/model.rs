@@ -12,7 +12,7 @@
 //! (unknown keys ignored, out-of-grid coordinates preserved) but fails
 //! loudly on bad versions, colors, cell shapes, layers and grids.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::{self, Write as _};
 use std::path::Path;
 
@@ -26,7 +26,7 @@ pub const MAX_UNDO: usize = 50;
 pub const FILE_EXTENSION: &str = "oframe";
 
 /// Current `.oframe` format version. Older versions still load.
-pub const FILE_VERSION: u32 = 2;
+pub const FILE_VERSION: u32 = 3;
 
 /// Oldest readable format version: v1 stored integer ANSI slots and `-1` for
 /// a transparent background; the loader converts both.
@@ -468,14 +468,14 @@ impl Rect {
 /// One selected entity. Entities are geometry references, not cell bags:
 /// resolving them against the document yields exactly the cells they own.
 /// A `Box`/`Word` covers every cell of its rect (border + interior text);
-/// a `Line` is the whole detected polyline; a `Widget` rides on its index
-/// and rect; `Cells` is loose raw art that belongs to no entity.
+/// a `Line` is the whole detected polyline; a `Widget` rides on its stable
+/// id and rect; `Cells` is loose raw art that belongs to no entity.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Ent {
     Box { layer: usize, rect: Rect },
     Word { layer: usize, rect: Rect },
     Line { layer: usize, cells: Vec<(i32, i32)> },
-    Widget { idx: usize, rect: Rect },
+    Widget { id: u32, rect: Rect },
     Cells { layer: usize, cells: Vec<(i32, i32)> },
 }
 
@@ -545,16 +545,6 @@ impl Sel {
             Ent::Line { cells, .. } | Ent::Cells { cells, .. } => cells.contains(&cell),
         })
     }
-
-    /// Drop widget entities whose index may have shifted (widget pruning).
-    pub fn drop_widgets(&mut self) {
-        if let Sel::Set(ents) = self {
-            ents.retain(|e| !matches!(e, Ent::Widget { .. }));
-            if ents.is_empty() {
-                *self = Sel::None;
-            }
-        }
-    }
 }
 
 impl Ent {
@@ -616,8 +606,8 @@ impl Ent {
                 layer: *layer,
                 cells: move_cells(cells),
             },
-            Ent::Widget { idx, rect } => Ent::Widget {
-                idx: *idx,
+            Ent::Widget { id, rect } => Ent::Widget {
+                id: *id,
                 rect: move_rect(rect),
             },
             Ent::Cells { layer, cells } => Ent::Cells {
@@ -648,23 +638,99 @@ fn union_rect(a: &Rect, b: &Rect) -> Rect {
     Rect::from_points(x0, y0, x1, y1)
 }
 
-/// Parametric widget stamp. `kind`, `label` and `style` are opaque strings:
-/// schema `style` values include state words like `"checked"`, which a
-/// border-style enum would lose. Widgets round-trip through load/save but
-/// are not rendered by the model — export reads the baked cells in
-/// `layers`.
+/// One widget property value. Kind state (checked, focused, value) is data,
+/// not a style string; colours and labels stay strings.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub struct Widget {
-    /// e.g. `"button"`, `"panel"`, `"progress"`.
+#[serde(untagged)]
+pub enum PropValue {
+    Bool(bool),
+    Int(i64),
+    Text(String),
+}
+
+impl PropValue {
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Text(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    pub fn as_int(&self) -> Option<i64> {
+        match self {
+            Self::Int(n) => Some(*n),
+            _ => None,
+        }
+    }
+}
+
+/// A live widget object. The model never stores its art in layers: renderers
+/// draw it from `kind`, `rect` and `props` at compose time.
+///
+/// `layer` is a runtime index into [`Document::layers`], persisted by layer
+/// name. `parent` groups a child under a container; a child always follows
+/// its parent in [`Document::widgets`] (which is the z-order).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct WidgetInstance {
+    pub id: u32,
     pub kind: String,
-    /// Cell bounding box.
-    #[serde(flatten)]
+    pub layer: usize,
     pub rect: Rect,
-    /// Display label (default `""`).
-    #[serde(default)]
+    pub props: BTreeMap<String, PropValue>,
+    pub roles: BTreeMap<String, String>,
+    pub parent: Option<u32>,
+}
+
+impl WidgetInstance {
+    pub fn new(
+        id: u32,
+        kind: impl Into<String>,
+        layer: usize,
+        rect: Rect,
+        props: BTreeMap<String, PropValue>,
+    ) -> Self {
+        Self {
+            id,
+            kind: kind.into(),
+            layer,
+            rect,
+            props,
+            roles: BTreeMap::new(),
+            parent: None,
+        }
+    }
+
+    pub fn prop(&self, key: &str) -> Option<&PropValue> {
+        self.props.get(key)
+    }
+
+    pub fn text(&self, key: &str) -> Option<&str> {
+        self.prop(key).and_then(PropValue::as_str)
+    }
+
+    pub fn flag(&self, key: &str) -> Option<bool> {
+        self.prop(key).and_then(PropValue::as_bool)
+    }
+
+    pub fn int(&self, key: &str) -> Option<i64> {
+        self.prop(key).and_then(PropValue::as_int)
+    }
+}
+
+/// A v1/v2 widget record as it appeared on disk: art lived in layer cells, so
+/// migration needs the old kind/rect/label/style to find and delete its bake.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct LegacyWidget {
+    pub kind: String,
+    pub rect: Rect,
     pub label: String,
-    /// Style variant, e.g. `"rounded"`, `"checked"` (default `""`).
-    #[serde(default)]
     pub style: String,
 }
 
@@ -695,8 +761,8 @@ pub struct Document {
     /// Index of the layer tools paint into (read with [`Document::active`]).
     /// Persisted as the schema's `activeLayer`, clamped on load.
     active: usize,
-    /// Parametric widget stamps (stored, not rendered by the model).
-    pub widgets: Vec<Widget>,
+    /// Live widget objects in z-order (a child always follows its parent).
+    pub widgets: Vec<WidgetInstance>,
     /// Dark/light canvas-background hint (chrome only, never cells).
     pub preview_dark: bool,
     /// Last-active palette tab hint (default `"outlines"`).
@@ -789,6 +855,24 @@ impl Document {
         None
     }
 
+    /// Topmost visible cell including a derived widget overlay per layer.
+    /// The overlay sits UNDER that layer's stored cells and ABOVE the layer
+    /// beneath, so hand paint always wins over a widget.
+    pub fn committed_with(&self, overlays: &[Layer], x: i32, y: i32) -> Option<Cell> {
+        for (idx, nl) in self.layers.iter().enumerate().rev() {
+            if !nl.visible {
+                continue;
+            }
+            if let Some(c) = nl.layer.get(x, y) {
+                return Some(c);
+            }
+            if let Some(c) = overlays.get(idx).and_then(|l| l.get(x, y)) {
+                return Some(c);
+            }
+        }
+        None
+    }
+
     /// Topmost visible non-transparent cell at `(x, y)`, with `scratch`
     /// rendering above the top layer.
     pub fn compose(&self, scratch: &Layer, x: i32, y: i32) -> Option<Cell> {
@@ -798,10 +882,29 @@ impl Document {
         self.committed(x, y)
     }
 
+    /// [`Document::compose`] with the derived widget overlays included.
+    pub fn compose_with(
+        &self,
+        overlays: &[Layer],
+        scratch: &Layer,
+        x: i32,
+        y: i32,
+    ) -> Option<Cell> {
+        if let Some(c) = scratch.get(x, y) {
+            return Some(c);
+        }
+        self.committed_with(overlays, x, y)
+    }
+
     /// Committed cell without scratch: what exporters and the eyedropper
     /// read when no gesture is in flight.
     pub fn cell(&self, x: i32, y: i32) -> Option<Cell> {
         self.committed(x, y)
+    }
+
+    /// [`Document::cell`] with the derived widget overlays included.
+    pub fn cell_with(&self, overlays: &[Layer], x: i32, y: i32) -> Option<Cell> {
+        self.committed_with(overlays, x, y)
     }
 
     /// True when `(x, y)` is the continuation guard of a wide char anchored
@@ -809,6 +912,86 @@ impl Document {
     pub fn is_continuation(&self, x: i32, y: i32) -> bool {
         x.checked_sub(1)
             .is_some_and(|px| matches!(self.committed(px, y), Some(c) if c.width() >= 2))
+    }
+
+    /// Overlay-aware form of [`Document::is_continuation`].
+    pub fn is_continuation_with(&self, overlays: &[Layer], x: i32, y: i32) -> bool {
+        x.checked_sub(1).is_some_and(|px| {
+            matches!(self.committed_with(overlays, px, y), Some(c) if c.width() >= 2)
+        })
+    }
+
+    /// Widget with stable id `id`.
+    pub fn widget(&self, id: u32) -> Option<&WidgetInstance> {
+        self.widgets.iter().find(|w| w.id == id)
+    }
+
+    pub fn widget_mut(&mut self, id: u32) -> Option<&mut WidgetInstance> {
+        self.widgets.iter_mut().find(|w| w.id == id)
+    }
+
+    /// Next unused widget id (first free positive integer).
+    pub fn next_widget_id(&self) -> u32 {
+        let mut id = 1u32;
+        while self.widgets.iter().any(|w| w.id == id) {
+            match id.checked_add(1) {
+                Some(next) => id = next,
+                None => break,
+            }
+        }
+        id
+    }
+
+    /// Parent chain length (0 for a root widget).
+    pub fn widget_depth(&self, id: u32) -> usize {
+        let mut depth = 0;
+        let mut cur = self.widget(id).and_then(|w| w.parent);
+        while let Some(pid) = cur {
+            depth += 1;
+            if depth > self.widgets.len() {
+                break;
+            }
+            cur = self.widget(pid).and_then(|w| w.parent);
+        }
+        depth
+    }
+
+    /// True when `ancestor` is `id` or one of its ancestors.
+    fn is_ancestor_of(&self, ancestor: u32, id: u32) -> bool {
+        if ancestor == id {
+            return true;
+        }
+        let mut cur = self.widget(id).and_then(|w| w.parent);
+        let mut guard = 0;
+        while let Some(pid) = cur {
+            if pid == ancestor {
+                return true;
+            }
+            guard += 1;
+            if guard > self.widgets.len() {
+                break;
+            }
+            cur = self.widget(pid).and_then(|w| w.parent);
+        }
+        false
+    }
+
+    /// Every descendant of `id` (children, grandchildren, …) in z-order.
+    pub fn widget_descendants(&self, id: u32) -> Vec<u32> {
+        self.widgets
+            .iter()
+            .filter(|w| self.is_ancestor_of(id, w.id) && w.id != id)
+            .map(|w| w.id)
+            .collect()
+    }
+
+    /// `id` plus every descendant, in z-order.
+    pub fn widget_family(&self, id: u32) -> Vec<u32> {
+        self.widgets
+            .iter()
+            .filter(|w| self.is_ancestor_of(id, w.id))
+            .map(|w| w.id)
+            .collect()
     }
 
     /// Move the cursor `|dir|` cells, jumping over continuation guards in
@@ -848,7 +1031,7 @@ pub struct HistoryEntry {
     /// Selection captured before the gesture (restored on undo).
     pub selection: Sel,
     /// Widget list before the gesture (`None` = untouched by it).
-    pub widgets_before: Option<Vec<Widget>>,
+    pub widgets_before: Option<Vec<WidgetInstance>>,
     /// Layer stack and active index before the gesture (`None` = untouched).
     /// Structural ops swap the whole vec, so each is one entry.
     pub layers_before: Option<(Vec<NamedLayer>, usize)>,
@@ -902,7 +1085,7 @@ impl History {
         layer_idx: usize,
         patch: &Layer,
         selection: Sel,
-        widgets_before: Option<Vec<Widget>>,
+        widgets_before: Option<Vec<WidgetInstance>>,
     ) -> bool {
         self.commit_multi(
             doc,
@@ -920,7 +1103,7 @@ impl History {
         doc: &mut Document,
         patches: &[(usize, Layer)],
         selection: Sel,
-        widgets_before: Option<Vec<Widget>>,
+        widgets_before: Option<Vec<WidgetInstance>>,
     ) -> bool {
         self.redo.clear();
         let mut diffs = Vec::new();
@@ -955,6 +1138,19 @@ impl History {
         active_before: usize,
         selection: Sel,
     ) -> bool {
+        self.commit_structure_full(doc, layers_before, active_before, selection, None)
+    }
+
+    /// [`History::commit_structure`] that also snapshots the widget list,
+    /// for stack edits that remap or drop widget layers.
+    pub fn commit_structure_full(
+        &mut self,
+        doc: &mut Document,
+        layers_before: Vec<NamedLayer>,
+        active_before: usize,
+        selection: Sel,
+        widgets_before: Option<Vec<WidgetInstance>>,
+    ) -> bool {
         if doc.layers.is_empty() {
             return false;
         }
@@ -966,7 +1162,7 @@ impl History {
             // The stack swap does the work; the cell diff stays empty.
             diffs: Vec::new(),
             selection,
-            widgets_before: None,
+            widgets_before,
             layers_before: Some((layers_before, active_before)),
         });
         self.redo.clear();
@@ -1147,6 +1343,25 @@ struct FileLayer {
 
 #[derive(Debug, Serialize, Deserialize)]
 struct FileWidget {
+    id: u32,
+    kind: String,
+    layer: String,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    #[serde(default)]
+    props: BTreeMap<String, PropValue>,
+    #[serde(default)]
+    roles: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<u32>,
+}
+
+/// v1/v2 widget record: art lived in layer cells; `label`/`style` were the
+/// parametric source. Read-only legacy shape.
+#[derive(Debug, Serialize, Deserialize)]
+struct LegacyFileWidget {
     kind: String,
     x: i32,
     y: i32,
@@ -1156,6 +1371,13 @@ struct FileWidget {
     label: String,
     #[serde(default)]
     style: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum FileWidgetWire {
+    V3(FileWidget),
+    Legacy(LegacyFileWidget),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1195,7 +1417,7 @@ struct FileDoc {
     grid: FileGrid,
     layers: Vec<FileLayer>,
     #[serde(default)]
-    widgets: Vec<FileWidget>,
+    widgets: Vec<FileWidgetWire>,
     #[serde(default)]
     preview: FilePreview,
     #[serde(default = "default_palette_tab", rename = "paletteTab")]
@@ -1391,25 +1613,35 @@ fn file_doc_to_document(fd: FileDoc) -> Result<Document, ModelError> {
             layer,
         });
     }
-    let mut widgets = Vec::with_capacity(fd.widgets.len());
-    for fw in &fd.widgets {
-        if fw.w == 0 || fw.h == 0 {
-            return Err(ModelError::BadGeometry(format!(
-                "widget {:?} is {}x{} (want >= 1x1)",
-                fw.kind, fw.w, fw.h
-            )));
-        }
-        widgets.push(Widget {
-            kind: fw.kind.clone(),
-            rect: Rect::new(fw.x, fw.y, fw.w, fw.h),
-            label: fw.label.clone(),
-            style: fw.style.clone(),
-        });
-    }
     // Paint-target layer: stored when present, else the top layer (older
     // files predate the field). Out-of-range values clamp to the top.
     let top = layers.len().saturating_sub(1);
     let active = fd.active_layer.map(|a| a.min(top)).unwrap_or(top);
+    let mut widgets: Vec<WidgetInstance> = Vec::new();
+    let mut legacy: Vec<LegacyWidget> = Vec::new();
+    for fw in &fd.widgets {
+        match fw {
+            FileWidgetWire::V3(w) => {
+                let w = file_widget_to_instance(w, &layers, &widgets)?;
+                widgets.push(w);
+            }
+            FileWidgetWire::Legacy(w) => {
+                validate_widget_rect(&w.kind, w.w, w.h)?;
+                legacy.push(LegacyWidget {
+                    kind: w.kind.clone(),
+                    rect: Rect::new(w.x, w.y, w.w, w.h),
+                    label: w.label.clone(),
+                    style: w.style.clone(),
+                });
+            }
+        }
+    }
+    if !legacy.is_empty() {
+        let first = widgets.iter().map(|w| w.id).max().unwrap_or(0).saturating_add(1);
+        widgets.extend(crate::widgets::migrate_legacy(
+            &mut layers, active, &legacy, first,
+        ));
+    }
     Ok(Document {
         name: sanitize_doc_name(&fd.name),
         grid: (fd.grid.w, fd.grid.h),
@@ -1418,6 +1650,67 @@ fn file_doc_to_document(fd: FileDoc) -> Result<Document, ModelError> {
         widgets,
         preview_dark: fd.preview.dark,
         palette_tab: fd.palette_tab,
+    })
+}
+
+fn validate_widget_rect(kind: &str, w: u32, h: u32) -> Result<(), ModelError> {
+    if w == 0 || h == 0 {
+        return Err(ModelError::BadGeometry(format!(
+            "widget {kind:?} is {w}x{h} (want >= 1x1)"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate one v3 widget against the layer stack and the widgets already
+/// read (parents must come first, ids must be unique).
+fn file_widget_to_instance(
+    fw: &FileWidget,
+    layers: &[NamedLayer],
+    seen: &[WidgetInstance],
+) -> Result<WidgetInstance, ModelError> {
+    validate_widget_rect(&fw.kind, fw.w, fw.h)?;
+    let layer = layers
+        .iter()
+        .position(|l| l.name == fw.layer)
+        .ok_or_else(|| {
+            ModelError::BadGrid(format!(
+                "widget {:?} refers to missing layer {:?}",
+                fw.kind, fw.layer
+            ))
+        })?;
+    if seen.iter().any(|w| w.id == fw.id) {
+        return Err(ModelError::BadGeometry(format!(
+            "duplicate widget id {}",
+            fw.id
+        )));
+    }
+    if let Some(parent) = fw.parent {
+        if !seen.iter().any(|w| w.id == parent) {
+            return Err(ModelError::BadGeometry(format!(
+                "widget {} has parent {parent}, which does not precede it",
+                fw.id
+            )));
+        }
+    }
+    for key in ["fg", "bg"] {
+        if let Some(name) = fw.props.get(key).and_then(PropValue::as_str) {
+            if !is_theme_name(name) {
+                return Err(ModelError::BadColor(format!(
+                    "widget {} {key} {name:?} is not a theme name",
+                    fw.id
+                )));
+            }
+        }
+    }
+    Ok(WidgetInstance {
+        id: fw.id,
+        kind: fw.kind.clone(),
+        layer,
+        rect: Rect::new(fw.x, fw.y, fw.w, fw.h),
+        props: fw.props.clone(),
+        roles: fw.roles.clone(),
+        parent: fw.parent,
     })
 }
 
@@ -1460,19 +1753,42 @@ fn document_to_file_doc(doc: &Document) -> Result<FileDoc, ModelError> {
             cells: out,
         });
     }
-    let widgets = doc
-        .widgets
-        .iter()
-        .map(|w| FileWidget {
+    let mut widgets = Vec::with_capacity(doc.widgets.len());
+    for w in &doc.widgets {
+        validate_widget_rect(&w.kind, w.rect.w, w.rect.h)?;
+        let layer = doc
+            .layers
+            .get(w.layer)
+            .map(|l| l.name.clone())
+            .ok_or_else(|| {
+                ModelError::BadGeometry(format!(
+                    "widget {} is on layer index {}, which has no layer",
+                    w.id, w.layer
+                ))
+            })?;
+        for key in ["fg", "bg"] {
+            if let Some(name) = w.text(key) {
+                if !is_theme_name(name) {
+                    return Err(ModelError::BadColor(format!(
+                        "widget {} {key} {name:?} is not a theme name",
+                        w.id
+                    )));
+                }
+            }
+        }
+        widgets.push(FileWidgetWire::V3(FileWidget {
+            id: w.id,
             kind: w.kind.clone(),
+            layer,
             x: w.rect.x,
             y: w.rect.y,
             w: w.rect.w,
             h: w.rect.h,
-            label: w.label.clone(),
-            style: w.style.clone(),
-        })
-        .collect();
+            props: w.props.clone(),
+            roles: w.roles.clone(),
+            parent: w.parent,
+        }));
+    }
     Ok(FileDoc {
         version: FILE_VERSION,
         name: sanitize_doc_name(&doc.name),
@@ -1573,6 +1889,7 @@ pub fn ensure_export_area(rect: &Rect) -> Result<(), ModelError> {
 fn export_rows(doc: &Document, x0: i32, y0: i32, w: u32, h: u32) -> Vec<String> {
     // The canvas is infinite: cells outside content are spaces, and
     // `export_extent` bounds the walk and keeps extreme coords panic-free.
+    let overlays = crate::widgets::render(doc);
     let (x_end, y_end) = export_extent(x0, y0, w, h);
     let mut lines = Vec::new();
     for y in y0..y_end {
@@ -1580,10 +1897,10 @@ fn export_rows(doc: &Document, x0: i32, y0: i32, w: u32, h: u32) -> Vec<String> 
         for x in x0..x_end {
             // Continuation guards emit nothing: the wide anchor already
             // occupies both terminal columns.
-            if doc.is_continuation(x, y) {
+            if doc.is_continuation_with(&overlays, x, y) {
                 continue;
             }
-            match doc.cell(x, y) {
+            match doc.cell_with(&overlays, x, y) {
                 Some(c) => line.push_str(&c.ch),
                 None => line.push(' '),
             }
@@ -1615,28 +1932,38 @@ fn trim_empty_rows(lines: &mut Vec<String>) {
     }
 }
 
-/// Bounding box of non-transparent cells in visible layers, if any.
+/// Bounding box of non-transparent cells in visible layers, widget art
+/// included, if any.
 ///
 /// The canvas is infinite: [`Document::grid`] is only the new-file hint and
 /// the minimum export frame, never a boundary. Export expands the frame to
 /// fit content but never shrinks it below the grid.
 pub fn content_bounds(doc: &Document) -> Option<Rect> {
+    let overlays = crate::widgets::render(doc);
     let mut min_x = i32::MAX;
     let mut min_y = i32::MAX;
     let mut max_x = i32::MIN;
     let mut max_y = i32::MIN;
-    for nl in &doc.layers {
+    let mut scan = |((x, y), c): ((i32, i32), Cell)| {
+        if c.is_transparent() || c.width() == 0 {
+            return;
+        }
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    };
+    for (idx, nl) in doc.layers.iter().enumerate() {
         if !nl.visible {
             continue;
         }
-        for ((x, y), c) in nl.layer.entries() {
-            if c.is_transparent() || c.width() == 0 {
-                continue;
+        for e in nl.layer.entries() {
+            scan(e);
+        }
+        if let Some(overlay) = overlays.get(idx) {
+            for e in overlay.entries() {
+                scan(e);
             }
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
         }
     }
     if min_x == i32::MAX {
@@ -1753,6 +2080,7 @@ pub fn export_ansi_in_rect(
         return String::new();
     }
     let (x_end, y_end) = export_extent(rect.x, rect.y, rect.w, rect.h);
+    let overlays = crate::widgets::render(doc);
     let mut lines = Vec::new();
     // One reused row buffer: no `String` per cell and no SGR `String` per
     // color run — escapes go straight into the line buffer.
@@ -1762,10 +2090,10 @@ pub fn export_ansi_in_rect(
         for x in rect.x..x_end {
             // Continuation guards emit nothing: the wide anchor already
             // occupies both terminal columns.
-            if doc.is_continuation(x, y) {
+            if doc.is_continuation_with(&overlays, x, y) {
                 continue;
             }
-            row.push(doc.cell(x, y));
+            row.push(doc.cell_with(&overlays, x, y));
         }
         // Trim trailing absent and erased cells before any escape is
         // emitted, so no row ends in a color reset.
@@ -1917,12 +2245,13 @@ mod tests {
         let mut wpatch = Layer::new();
         wpatch.set(2, 1, cell("w", 1, -1));
         let widgets_before = doc.widgets.clone();
-        doc.widgets.push(Widget {
-            kind: "button".to_string(),
-            rect: Rect::new(2, 1, 4, 1),
-            label: String::new(),
-            style: String::new(),
-        });
+        doc.widgets.push(WidgetInstance::new(
+            1,
+            "button",
+            1,
+            Rect::new(2, 1, 4, 1),
+            crate::widgets::default_props("button"),
+        ));
         assert!(hist.commit_full(&mut doc, 1, &wpatch, Sel::None, Some(widgets_before)));
         assert!(hist.undo(&mut doc));
         assert!(doc.widgets.is_empty());
@@ -1981,12 +2310,16 @@ mod tests {
                 true,
             ),
         );
-        doc.widgets.push(Widget {
-            kind: "button".to_string(),
-            rect: Rect::new(5, 2, 6, 1),
-            label: "OK".to_string(),
-            style: "default".to_string(),
-        });
+        let mut props = crate::widgets::default_props("button");
+        props.insert("label".to_string(), PropValue::Text("OK".to_string()));
+        props.insert("style".to_string(), PropValue::Text("light".to_string()));
+        doc.widgets.push(WidgetInstance::new(
+            7,
+            "button",
+            1,
+            Rect::new(5, 2, 6, 1),
+            props,
+        ));
         doc.preview_dark = false;
         doc.palette_tab = "blocks".to_string();
         assert!(doc.set_active(2));
@@ -1996,8 +2329,10 @@ mod tests {
         assert!(saved.contains("\"bold\": true"), "bold saved:\n{saved}");
         assert!(!saved.contains("\"bold\": false"), "off omitted:\n{saved}");
         assert!(saved.contains("\"activeLayer\""), "file:\n{saved}");
-        // Version 2 writes theme names, never slots or frozen hex.
-        assert!(saved.contains("\"version\": 2"), "version:\n{saved}");
+        // Version 3 writes theme names and live widget objects, never slots,
+        // frozen hex or baked cells.
+        assert!(saved.contains("\"version\": 3"), "version:\n{saved}");
+        assert!(saved.contains("\"layer\": \"Frames\""), "layer name:\n{saved}");
         assert!(saved.contains("\"fg\": \"blue\""), "theme name:\n{saved}");
         assert!(saved.contains("\"bg\": \"green\""), "theme name:\n{saved}");
         assert!(saved.contains("\"bg\": null"), "transparent bg:\n{saved}");
@@ -2014,9 +2349,9 @@ mod tests {
     #[test]
     fn json_rejects_bad_values_loudly() {
         let load = |s: &str| load_json(s);
-        let err = load(r#"{"version":3,"name":"x","grid":{"w":5,"h":5},"layers":[]}"#)
-            .expect_err("version 3 must fail");
-        assert!(matches!(err, ModelError::BadVersion(3)), "got {err:?}");
+        let err = load(r#"{"version":4,"name":"x","grid":{"w":5,"h":5},"layers":[]}"#)
+            .expect_err("version 4 must fail");
+        assert!(matches!(err, ModelError::BadVersion(4)), "got {err:?}");
         for (json, what) in [
             (
                 r#"{"version":1,"name":"x","grid":{"w":5,"h":5},"layers":[{"name":"l","visible":true,"cells":[{"x":0,"y":0,"ch":"a","fg":16,"bg":-1}]}]}"#,

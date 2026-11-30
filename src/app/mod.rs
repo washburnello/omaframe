@@ -19,7 +19,6 @@ use omaframe::draw;
 use omaframe::model::{Document, Ent, History, Layer, PaintColor, Rect, Sel};
 
 use crate::keys::{CommandPalette, Options};
-
 // Re-exported so every item keeps its `crate::app::…` path for sibling modules.
 #[allow(unused_imports)]
 pub use clipboard::{Clipboard, StyledChar, COPY_FLASH_MS, MAX_COPY_CELLS};
@@ -39,8 +38,6 @@ pub use palette::{
 };
 #[allow(unused_imports)]
 pub use tools::{box_style_label, box_style_next, LayerHit, PickerRow, Tool, Toggle};
-#[allow(unused_imports)]
-pub use widgets::MAX_WIDGET_SPAN;
 
 /// How long an informational status message lives before it clears itself.
 pub const STATUS_MS: u64 = 4000;
@@ -72,6 +69,39 @@ pub struct ScrollDrag {
     pub grab: usize,
     pub from: usize,
     pub tr0: usize,
+}
+
+/// Cache key: history generation plus the live widget previews.
+type OverlayKey = (u64, Vec<(u32, Rect)>);
+
+/// Derived widget overlays, cached on the history generation and the live
+/// widget previews. Rendering only: never saved, never a source of truth.
+#[derive(Default)]
+pub struct OverlayCache {
+    key: std::cell::RefCell<Option<OverlayKey>>,
+    layers: std::cell::RefCell<Vec<Layer>>,
+}
+
+impl OverlayCache {
+    fn get(
+        &self,
+        generation: u64,
+        preview: &[(u32, Rect)],
+        doc: &Document,
+    ) -> std::cell::Ref<'_, Vec<Layer>> {
+        let key = Some((generation, preview.to_vec()));
+        if *self.key.borrow() != key {
+            *self.layers.borrow_mut() =
+                omaframe::widgets::render_with_preview(doc, preview);
+            *self.key.borrow_mut() = key;
+        }
+        self.layers.borrow()
+    }
+
+    /// Drop the cached overlays (a new document resets the generation).
+    pub fn invalidate(&self) {
+        *self.key.borrow_mut() = None;
+    }
 }
 
 /// Interactive state: `doc` + `history` are the source of truth; `scratch`
@@ -179,6 +209,11 @@ pub struct App {
     /// Armed widget kind from the Widgets panel (next canvas drag stamps it;
     /// Shift keeps it armed for repeats).
     pub pending_widget: Option<String>,
+    /// Live widget previews: `(id, rect)` drawn instead of the object's
+    /// current rect until the gesture ends (resize or a move family).
+    pub widget_preview: Vec<(u32, Rect)>,
+    /// Cached widget art per layer (see [`OverlayCache`]).
+    overlay_cache: OverlayCache,
     /// The live selection (entities and loose cells). One source of truth;
     /// history snapshots it for undo.
     pub sel: Sel,
@@ -274,6 +309,8 @@ impl App {
             text_start: None,
             pan_anchor: None,
             pending_widget: None,
+            widget_preview: Vec::new(),
+            overlay_cache: OverlayCache::default(),
             sel: Sel::None,
             select_drag: None,
             marquee: None,
@@ -329,6 +366,15 @@ impl App {
             return None;
         }
         Some((self.status_msg.as_str(), self.status_kind == StatusKind::Error))
+    }
+
+    /// Derived widget art per layer, cached on the history generation.
+    pub fn widget_overlays(&self) -> std::cell::Ref<'_, Vec<Layer>> {
+        self.overlay_cache.get(
+            self.history.generation(),
+            &self.widget_preview,
+            &self.doc,
+        )
     }
 
     /// Hover hint for the status line, only while nothing else is showing

@@ -39,7 +39,7 @@ pub struct Document {
     pub grid: (u32, u32),        // (w, h); new files default 80x24
     pub layers: Vec<NamedLayer>, // >= 1
     active: usize,               // private; read with active()
-    pub widgets: Vec<Widget>,    // parametric stamps (§6)
+    pub widgets: Vec<WidgetInstance>, // live objects in z-order (§6)
     pub preview_dark: bool,      // background-surface hint, never cells
     pub palette_tab: String,     // last-active tab id, informative
 }
@@ -108,7 +108,9 @@ or NUL. Consequences:
 ```rust
 impl Document {
     pub fn compose(&self, scratch: &Layer, x: i32, y: i32) -> Option<Cell>;
+    pub fn compose_with(&self, overlays: &[Layer], scratch: &Layer, x, y) -> Option<Cell>;
     pub fn cell(&self, x: i32, y: i32) -> Option<Cell>; // committed only
+    pub fn cell_with(&self, overlays: &[Layer], x: i32, y: i32) -> Option<Cell>;
 }
 ```
 
@@ -116,13 +118,19 @@ Order: `layers[0]` bottom → top layer → `scratch` topmost. Invisible layers
 are skipped. The first non-transparent cell from the top wins. There are no
 blend modes.
 
+Widget art is a derived overlay: `widgets::render(doc)` builds one `Layer`
+per document layer, and `*_with` inserts it under that layer's own cells and
+above the layer beneath (hand paint wins over a widget). The TUI caches the
+overlay on the history generation plus a live resize preview; exporters build
+it per call. Widget art is never stored in `layers`.
+
 ## 5. Undo
 
 ```rust
 pub struct HistoryEntry {
     pub diffs: Vec<(usize, Layer)>,   // inverse patches, one per touched layer
     pub selection: Sel,               // pre-gesture selection (same value)
-    pub widgets_before: Option<Vec<Widget>>,
+    pub widgets_before: Option<Vec<WidgetInstance>>,
     pub layers_before: Option<(Vec<NamedLayer>, usize)>,
 }
 
@@ -142,7 +150,9 @@ pub struct History {
 - `commit_full(..., widgets_before)` is the one-layer form and also snapshots
   the widget list.
 - `commit_structure(doc, layers_before, active_before, selection)` records a
-  whole-stack change (layer add/delete/rename/reorder) with an empty diff.
+  whole-stack change (layer add/delete/rename/reorder) with an empty diff;
+  `commit_structure_full` also snapshots the widget list (layer delete/reorder
+  remap or drop widgets, so their indices must revert with the stack).
 - `generation()` is the cheap invalidation key for derived state that scans
   the document (the select-tool hover pick); `touch()` bumps it for structural
   toggles that change what is drawn without an undo entry (layer visibility).
@@ -160,7 +170,7 @@ pub enum Ent {
     Box { layer: usize, rect: Rect },
     Word { layer: usize, rect: Rect },
     Line { layer: usize, cells: Vec<(i32, i32)> },
-    Widget { idx: usize, rect: Rect },
+    Widget { id: u32, rect: Rect },
     Cells { layer: usize, cells: Vec<(i32, i32)> },
 }
 ```
@@ -168,23 +178,42 @@ pub enum Ent {
 ## 6. Widgets
 
 ```rust
-#[derive(Clone, Debug)]
-pub struct Widget {
-    pub kind: String,   // e.g. "button", "panel" (opaque strings: a style
-    pub rect: Rect,     //   may be a state word like "checked")
-    pub label: String,
-    pub style: String,
+pub struct WidgetInstance {
+    pub id: u32,                          // stable, unique in the doc
+    pub kind: String,                     // registry key ("button", "panel", …)
+    pub layer: usize,                     // runtime index; persisted by name
+    pub rect: Rect,
+    pub props: BTreeMap<String, PropValue>,  // label/style/state/fg/bg
+    pub roles: BTreeMap<String, String>,     // reserved theme overrides
+    pub parent: Option<u32>,                 // container id; must precede it
 }
 ```
 
-Widgets are parametric entities stored in `widgets[]`, but the model does not
-render them: a stamp bakes its cells into the **active document layer**, and
-export reads those cells. Moving a widget translates its baked cells and its
-`widgets[]` rect in one undo entry. Resizing re-bakes it into the same layer:
-the old bake is erased cell-by-cell (only cells still matching the old bake,
-so unrelated hand edits survive) and the new bake painted in the widget's own
-colours, again with the rect update in the same entry. Zero-size widgets are
-a loud load error.
+Widgets are live objects in `widgets[]`, in z-order (a child always follows
+its parent). Their art is rendered at compose time from
+`src/widgets.rs`'s kind registry
+(`{key, container, min_w, min_h, default_w, default_h, resize_y, render}`)
+and is never written into layers. Props carry paint (`fg`, `bg` theme names)
+and kind state (`checked`, `focused`, `on`, `ascii`, `value`); `label` and
+`style` are strings.
+
+- A stamp creates one instance on the active layer and, when a `panel` on
+  that layer fully contains its rect, sets `parent` to the innermost such
+  panel. One undo entry.
+- Moving a selected widget translates its rect and every descendant's rect in
+  the same entry. Resizing changes only the object's rect (a parent's frame
+  re-renders; children keep absolute rects).
+- Deleting or flattening a parent takes its whole family with it.
+- `widgets::flatten_patches` bakes art into layer cells; the editor commits
+  those patches and the widget-list snapshot as one entry, so undo restores
+  both. The CLI exposes the same operation as `--flatten`.
+- The eraser only deletes layer cells; widget art survives and the status line
+  suggests selecting and deleting or flattening.
+- `Ent::Widget { id, rect }` references the stable id, so undo/redo and
+  pruning can never point at a shifted Vec index. A pick resolves the
+  innermost widget (deepest child, newest on a tie) on a visible layer.
+- Zero-size widgets and duplicate ids are loud load errors; a `parent` that
+  does not precede its child is one too.
 
 ## 7. Unicode width
 
@@ -203,7 +232,7 @@ a loud load error.
 
 ```jsonc
 {
-  "version": 2,
+  "version": 3,
   "name": "settings-screen",
   "grid": { "w": 80, "h": 24 },
   "layers": [
@@ -213,8 +242,15 @@ a loud load error.
     { "name": "Text", "visible": true, "cells": [] }
   ],
   "widgets": [
-    { "kind": "button", "x": 4, "y": 5, "w": 8, "h": 1,
-      "label": "OK", "style": "default" }
+    { "id": 1, "kind": "panel", "layer": "Frames", "x": 2, "y": 1,
+      "w": 40, "h": 12,
+      "props": { "label": "Settings", "style": "rounded", "fg": "blue" },
+      "roles": {} },
+    { "id": 2, "kind": "button", "layer": "Frames", "x": 4, "y": 3,
+      "w": 8, "h": 1,
+      "props": { "label": "OK", "style": "light", "fg": "foreground",
+                 "focused": false },
+      "roles": {}, "parent": 1 }
   ],
   "preview": { "dark": true },
   "paletteTab": "basic",
@@ -224,9 +260,13 @@ a loud load error.
 
 Field rules:
 
-- `version` is `2` when written; `1` and `2` load. A v1 file's integer colour
-  slots convert to exact theme names on load, and the next save writes v2.
-  Any other version is a loud error.
+- `version` is `3` when written; `1`, `2` and `3` load. A v1 file's integer
+  colour slots convert to exact theme names on load. v1/v2 widgets migrate to
+  live objects: the historic bake is compared cell-by-cell against every
+  layer, the best-matching layer is chosen (lowest index on a tie), only cells
+  that still equal the bake are removed (hand edits stay as paint) and the
+  matched art's colours become `props.fg`/`bg`. Any other version is a loud
+  error.
 - `grid.w`/`grid.h` must be at least 1. `500×200` is an advisory soft cap
   only: larger grids load and clip at render.
 - `fg` is a theme variable name; `bg` is a theme variable name or `null` for
@@ -237,9 +277,12 @@ Field rules:
 - `cells` order is insignificant except that duplicate `(x, y)` and
   overlapping wide anchors resolve last-wins in file order. Transparent and
   zero-width entries are dropped on load (they compose as absent).
-- `widgets` is optional (default `[]`). `preview` and `paletteTab` are
-  optional hints. `activeLayer` is optional (absent means the top layer;
-  out-of-range clamps to the top; saves always write it).
+- `widgets` is optional (default `[]`). Each entry is `{id, kind, layer, x, y,
+  w, h, props?, roles?, parent?}`; `layer` is a layer name, ids must be unique,
+  `parent` must refer to an earlier entry, and `fg`/`bg` props must be theme
+  names. `preview` and `paletteTab` are optional hints. `activeLayer` is
+  optional (absent means the top layer; out-of-range clamps to the top; saves
+  always write it).
 - Unknown top-level keys are ignored for forward compatibility.
 - Out-of-grid and negative coordinates are preserved on load; the viewport
   clips at render. Nothing is clamped into the grid.
@@ -251,7 +294,7 @@ no autosave. The `.oframe` extension is enforced before reading.
 ## 9. Export
 
 The canvas is infinite: the export frame is `Document.grid` expanded to the
-content bounds, never shrunk below it.
+content bounds (stored cells plus rendered widget art), never shrunk below it.
 
 - `.txt` (`export_txt`): for each row in the frame, compose each column
   (`None` → space), emit nothing for a wide char's continuation guard, trim

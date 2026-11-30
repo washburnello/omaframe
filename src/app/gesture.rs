@@ -171,7 +171,7 @@ pub enum SelectDrag {
     /// drag time), so the commit uses exactly what the user saw (mouse-up
     /// carries no modifiers).
     ResizeWidget {
-        idx: usize,
+        id: u32,
         corner: Handle,
         start: Rect,
         grab: (i32, i32),
@@ -241,8 +241,8 @@ pub struct HoverKey {
 pub enum Pick {
     /// A resize handle of the live selection.
     Handle(Handle),
-    /// A widget entity, with the visible layer its cells sit on.
-    Widget { idx: usize, layer: usize },
+    /// A widget object, newest/deepest first, with its own layer.
+    Widget { id: u32, layer: usize },
     /// A line/arrow tip, already traced for the reshape drag.
     LineTip {
         layer: usize,
@@ -268,10 +268,7 @@ impl Pick {
     /// True when the hover outline covers `(x, y)`.
     pub fn covers(&self, doc: &Document, x: i32, y: i32) -> bool {
         match self {
-            Pick::Widget { idx, .. } => doc
-                .widgets
-                .get(*idx)
-                .is_some_and(|w| w.rect.contains(x, y)),
+            Pick::Widget { id, .. } => doc.widget(*id).is_some_and(|w| w.rect.contains(x, y)),
             Pick::LineTip { cells, .. } => cells.contains(&(x, y)),
             // Boxes outline their perimeter: a label inside stays legible.
             Pick::Box { rect, .. } => {
@@ -296,47 +293,23 @@ fn visible_layers(
         .filter(|(_, nl)| nl.visible)
 }
 
-/// Topmost widget containing `cell` whose cells live on a visible layer, and
-/// that layer.
-fn widget_pick(doc: &Document, x: i32, y: i32) -> Option<(usize, usize)> {
-    let idx = doc.widgets.iter().rposition(|w| w.rect.contains(x, y))?;
-    let rect = doc.widgets[idx].rect;
-    widget_layer(doc, &rect).map(|layer| (idx, layer))
-}
-
-/// Topmost visible layer holding any cell of `rect`. Crafted oversized rects
-/// fall back to the active layer instead of scanning unbounded area.
-fn widget_layer(doc: &Document, rect: &Rect) -> Option<usize> {
-    if rect.w == 0 || rect.h == 0 {
-        return None;
-    }
-    let scan = rect.w <= MAX_WIDGET_SPAN
-        && rect.h <= MAX_WIDGET_SPAN
-        && rect.w as u64 * rect.h as u64 <= 65_536;
-    if !scan {
-        return Some(doc.active());
-    }
-    let (x1, y1) = (rect.right(), rect.bottom());
-    for (idx, nl) in visible_layers(doc) {
-        let mut y = rect.y;
-        while y <= y1 {
-            let mut x = rect.x;
-            while x <= x1 {
-                if nl.layer.get(x, y).is_some() {
-                    return Some(idx);
-                }
-                if x == i32::MAX {
-                    break;
-                }
-                x += 1;
-            }
-            if y == i32::MAX {
-                break;
-            }
-            y += 1;
+/// Innermost widget under `cell` on a visible layer: the deepest child in the
+/// parent chain, newest (topmost) on a tie.
+fn widget_pick(doc: &Document, x: i32, y: i32) -> Option<(u32, usize)> {
+    let mut best: Option<(usize, u32, usize)> = None;
+    for w in &doc.widgets {
+        if !w.rect.contains(x, y) {
+            continue;
+        }
+        if !doc.layers.get(w.layer).is_some_and(|nl| nl.visible) {
+            continue;
+        }
+        let depth = doc.widget_depth(w.id);
+        if best.is_none_or(|(d, _, _)| depth >= d) {
+            best = Some((depth, w.id, w.layer));
         }
     }
-    None
+    best.map(|(_, id, layer)| (id, layer))
 }
 
 /// The pure pick: what a press at `cell` would act on, without touching any
@@ -353,8 +326,8 @@ pub fn pick(doc: &Document, sel: SelState, cell: (i32, i32), mods: PickMods) -> 
             return Pick::Handle(h);
         }
     }
-    if let Some((idx, layer)) = widget_pick(doc, x, y) {
-        return Pick::Widget { idx, layer };
+    if let Some((id, layer)) = widget_pick(doc, x, y) {
+        return Pick::Widget { id, layer };
     }
     for (layer, nl) in visible_layers(doc) {
         if let Some(hit) = entity::detect_line_tip(&nl.layer, x, y) {
@@ -454,8 +427,8 @@ impl App {
         let (_, p) = self.hover.as_ref()?;
         Some(match p {
             Pick::Handle(_) => "Handle · drag to resize".to_string(),
-            Pick::Widget { idx, .. } => {
-                let w = self.doc.widgets.get(*idx)?;
+            Pick::Widget { id, .. } => {
+                let w = self.doc.widget(*id)?;
                 format!("Widget {} {}×{} · drag", w.kind, w.rect.w, w.rect.h)
             }
             Pick::LineTip { .. } => "Line tip · drag to reshape".to_string(),
@@ -647,28 +620,26 @@ impl App {
         self.marquee = None;
     }
 
-    /// The single selected widget, if the selection is exactly one.
-    fn selected_widget(&self) -> Option<usize> {
+    /// The single selected widget id, if the selection is exactly one.
+    fn selected_widget(&self) -> Option<u32> {
         match self.sel.single()? {
-            Ent::Widget { idx, .. } => Some(*idx),
+            Ent::Widget { id, .. } => Some(*id),
             _ => None,
         }
     }
 
     /// Drag-handle set: a single drawn box or widget only. Widget kinds that
-    /// bake one row offer the horizontal axis only.
+    /// render one row offer the horizontal axis only.
     pub fn selection_handles(&self) -> Option<HandleSet> {
         let (rect, axes) = match self.sel.single()? {
             Ent::Box { rect, .. } => (*rect, ResizeAxes::default()),
-            Ent::Widget { idx, rect } => {
-                let kind = &self.doc.widgets.get(*idx)?.kind;
-                let single_row =
-                    omaframe::widgets::spec(kind).is_some_and(|s| s.default_h <= 1);
+            Ent::Widget { id, rect } => {
+                let kind = &self.doc.widget(*id)?.kind;
                 (
                     *rect,
                     ResizeAxes {
                         x: true,
-                        y: !single_row,
+                        y: omaframe::widgets::resizes_vertically(kind),
                     },
                 )
             }
@@ -704,26 +675,37 @@ impl App {
             }
             Ent::Line { layer, cells } => layer_cells(*layer, None, Some(cells)),
             Ent::Cells { layer, cells } => layer_cells(*layer, None, Some(cells)),
-            Ent::Widget { rect, .. } => {
-                let mut out = Vec::new();
-                for (layer, nl) in visible_layers(&self.doc) {
-                    out.extend(
-                        nl.layer
-                            .entries()
-                            .filter(|((x, y), c)| !c.is_transparent() && rect.contains(*x, *y))
-                            .map(|((x, y), c)| (layer, (x, y), c)),
-                    );
-                }
-                out
+            Ent::Widget { id, .. } => {
+                let Some(w) = self.doc.widget(*id) else {
+                    return Vec::new();
+                };
+                omaframe::widgets::widget_cells(w)
+                    .into_iter()
+                    .map(|(pos, c)| (w.layer, pos, c))
+                    .collect()
             }
         }
     }
 
     /// Exactly the selected entities' cells, layer-qualified. This is what
-    /// copy, cut, delete, moves and the highlight read — never a bbox bag.
+    /// copy and the highlight read — never a bbox bag.
     pub(super) fn selection_cells(&self) -> Vec<(usize, (i32, i32), Cell)> {
         let mut cells: Vec<(usize, (i32, i32), Cell)> = Vec::new();
         for ent in self.sel.ents() {
+            cells.extend(self.ent_cells(ent));
+        }
+        cells.sort_by_key(|(layer, (x, y), _)| (*y, *x, std::cmp::Reverse(*layer)));
+        cells
+    }
+
+    /// Selected paint cells for a move: widget objects translate as objects,
+    /// so their art is excluded here (it is not layer content).
+    fn selection_move_cells(&self) -> Vec<(usize, (i32, i32), Cell)> {
+        let mut cells: Vec<(usize, (i32, i32), Cell)> = Vec::new();
+        for ent in self.sel.ents() {
+            if matches!(ent, Ent::Widget { .. }) {
+                continue;
+            }
             cells.extend(self.ent_cells(ent));
         }
         cells.sort_by_key(|(layer, (x, y), _)| (*y, *x, std::cmp::Reverse(*layer)));
@@ -743,9 +725,9 @@ impl App {
     /// whole polyline.
     fn ent_for_pick(&self, hit: &Pick) -> Option<Ent> {
         match hit {
-            Pick::Widget { idx, .. } => {
-                let rect = self.doc.widgets.get(*idx)?.rect;
-                Some(Ent::Widget { idx: *idx, rect })
+            Pick::Widget { id, .. } => {
+                let rect = self.doc.widget(*id)?.rect;
+                Some(Ent::Widget { id: *id, rect })
             }
             Pick::Box { layer, rect } => Some(Ent::Box {
                 layer: *layer,
@@ -789,29 +771,22 @@ impl App {
     /// loose cells that belong to no entity. Cells of an entity that only
     /// overlaps the band are owned by that entity and are not selected.
     fn entities_in_rect(&self, band: &Rect) -> Sel {
-        let mut owned: std::collections::HashSet<(usize, (i32, i32))> =
-            std::collections::HashSet::new();
         let mut ents: Vec<Ent> = Vec::new();
-        // Widgets claim their whole footprint before text/boxes are detected.
-        for (idx, w) in self.doc.widgets.iter().enumerate() {
-            if widget_layer(&self.doc, &w.rect).is_none()
-                || !(w.rect.x <= band.right()
-                    && w.rect.right() >= band.x
-                    && w.rect.y <= band.bottom()
-                    && w.rect.bottom() >= band.y)
+        // Widgets are objects, not cells: a band takes one fully inside.
+        for w in &self.doc.widgets {
+            if !self.doc.layers.get(w.layer).is_some_and(|nl| nl.visible) {
+                continue;
+            }
+            if !(w.rect.x <= band.right()
+                && w.rect.right() >= band.x
+                && w.rect.y <= band.bottom()
+                && w.rect.bottom() >= band.y)
             {
                 continue;
             }
-            for (layer, nl) in visible_layers(&self.doc) {
-                for ((x, y), _) in nl.layer.entries() {
-                    if w.rect.contains(x, y) {
-                        owned.insert((layer, (x, y)));
-                    }
-                }
-            }
             if Self::rect_inside(band, &w.rect) {
                 ents.push(Ent::Widget {
-                    idx,
+                    id: w.id,
                     rect: w.rect,
                 });
             }
@@ -825,9 +800,11 @@ impl App {
                 .collect();
             cells.sort_unstable_by_key(|(x, y)| (*y, *x));
             let mut boxes: Vec<Rect> = Vec::new();
+            let mut owned: std::collections::HashSet<(i32, i32)> =
+                std::collections::HashSet::new();
             for (x, y) in &cells {
                 let pos = (*x, *y);
-                if owned.contains(&(layer, pos)) {
+                if owned.contains(&pos) {
                     continue;
                 }
                 let Some(cell) = nl.layer.get(*x, *y) else {
@@ -836,7 +813,7 @@ impl App {
                 if entity::is_text_ch(&cell.ch) {
                     if let Some(cells) = entity::detect_word(&nl.layer, *x, *y) {
                         for p in &cells {
-                            owned.insert((layer, *p));
+                            owned.insert(*p);
                         }
                         if let Some(r) = entity::word_rect(&nl.layer, &cells) {
                             if Self::rect_inside(band, &r) {
@@ -851,7 +828,7 @@ impl App {
                         if hit.rect.w >= 2 && hit.rect.h >= 2 {
                             if !boxes.contains(&hit.rect) {
                                 for p in entity::cells_in_box(&nl.layer, &hit.rect) {
-                                    owned.insert((layer, p));
+                                    owned.insert(p);
                                 }
                                 if Self::rect_inside(band, &hit.rect) {
                                     ents.push(Ent::Box {
@@ -866,7 +843,7 @@ impl App {
                     }
                     if let Some(cells) = entity::trace_line_entity(&nl.layer, *x, *y) {
                         for p in &cells {
-                            owned.insert((layer, *p));
+                            owned.insert(*p);
                         }
                         if cells.iter().all(|p| band.contains(p.0, p.1)) {
                             ents.push(Ent::Line { layer, cells });
@@ -878,7 +855,7 @@ impl App {
             // Loose cells: inside the band but owned by no entity.
             let loose: Vec<(i32, i32)> = cells
                 .into_iter()
-                .filter(|p| !owned.contains(&(layer, *p)))
+                .filter(|p| !owned.contains(p))
                 .collect();
             if !loose.is_empty() {
                 ents.push(Ent::Cells { layer, cells: loose });
@@ -915,6 +892,7 @@ impl App {
     pub(super) fn cancel_active_gesture(&mut self) {
         self.scratch.clear();
         self.select_drag = None;
+        self.widget_preview.clear();
         self.marquee = None;
         self.gesture_sel = Sel::None;
         self.anchor = None;
@@ -1176,13 +1154,13 @@ impl App {
 
         match hit {
             Pick::Handle(_) => {}
-            Pick::Widget { idx, layer } => {
+            Pick::Widget { id, layer } => {
                 self.switch_pick_layer(layer);
-                let Some(rect) = self.doc.widgets.get(idx).map(|w| w.rect) else {
+                let Some(rect) = self.doc.widget(id).map(|w| w.rect) else {
                     return;
                 };
-                let kind = self.doc.widgets[idx].kind.clone();
-                self.set_sel(Sel::Set(vec![Ent::Widget { idx, rect }]));
+                let kind = self.doc.widget(id).map(|w| w.kind.clone()).unwrap_or_default();
+                self.set_sel(Sel::Set(vec![Ent::Widget { id, rect }]));
                 self.gesture_sel = self.sel.clone();
                 self.begin_canvas_drag(x, y);
                 self.select_drag = Some(SelectDrag::MoveSet {
@@ -1267,16 +1245,17 @@ impl App {
     /// widget offers handles; both resize from any offered handle (edge
     /// handles move one axis).
     fn begin_handle_drag(&mut self, h: Handle, x: i32, y: i32) {
-        if let Some(idx) = self.selected_widget() {
-            let Some(start) = self.doc.widgets.get(idx).map(|w| w.rect) else {
+        if let Some(id) = self.selected_widget() {
+            let Some(start) = self.doc.widget(id).map(|w| w.rect) else {
                 return;
             };
-            if let Some(layer) = widget_layer(&self.doc, &start) {
+            if let Some(layer) = self.doc.widget(id).map(|w| w.layer) {
                 self.switch_pick_layer(layer);
             }
             self.begin_canvas_drag(x, y);
+            self.widget_preview = vec![(id, start)];
             self.select_drag = Some(SelectDrag::ResizeWidget {
-                idx,
+                id,
                 corner: h,
                 start,
                 grab: (x, y),
@@ -1361,6 +1340,7 @@ impl App {
                 let mut dab = Layer::new();
                 dab.set(x, y, Cell::erased());
                 self.scratch.set_from(&dab);
+                self.erase_widget_hint(x, y);
             }
             Tool::Color => {
                 // Recolor dab: paints the pots onto the cell under the
@@ -1472,7 +1452,10 @@ impl App {
             );
             return Some(dab);
         }
-        if let Some(composed) = self.doc.compose(&self.scratch, x, y) {
+        if let Some(composed) = self
+            .doc
+            .compose_with(&omaframe::widgets::render(&self.doc), &self.scratch, x, y)
+        {
             dab.set(
                 x,
                 y,
@@ -1511,7 +1494,8 @@ impl App {
             self.set_status("fill: outside the viewport");
             return;
         }
-        let seed = self.doc.compose(&self.scratch, x, y);
+        let overlays = omaframe::widgets::render(&self.doc);
+        let seed = self.doc.compose_with(&overlays, &self.scratch, x, y);
         let same_fg = seed.as_ref().map(|c| c.fg.clone());
         let same_ch = seed.as_ref().map(|c| c.ch.clone());
         let seed_border = seed
@@ -1535,7 +1519,7 @@ impl App {
             if patch.len() >= Self::MAX_FILL_CELLS {
                 break;
             }
-            let cur = self.doc.compose(&self.scratch, cx, cy);
+            let cur = self.doc.compose_with(&overlays, &self.scratch, cx, cy);
             let hit = match (&cur, &same_fg) {
                 (None, None) => true,
                 (Some(c), Some(fg)) => {
@@ -1583,7 +1567,8 @@ impl App {
     /// false over empty space (pots untouched).
     pub fn pick_at(&mut self, x: i32, y: i32) -> bool {
         let (x, y) = self.resolve_guard(x, y);
-        match self.doc.cell(x, y) {
+        let overlays = omaframe::widgets::render(&self.doc);
+        match self.doc.cell_with(&overlays, x, y) {
             Some(c) => {
                 self.fg = c.fg;
                 self.fg_empty = false;
@@ -1607,7 +1592,8 @@ impl App {
     /// untouched.
     pub fn pick_char_at(&mut self, x: i32, y: i32) -> bool {
         let (x, y) = self.resolve_guard(x, y);
-        match self.doc.cell(x, y) {
+        let overlays = omaframe::widgets::render(&self.doc);
+        match self.doc.cell_with(&overlays, x, y) {
             Some(c) => {
                 self.ch = c.ch.clone();
                 self.set_status(format!("picked '{}' char", self.ch_name(&c.ch)));
@@ -1624,7 +1610,8 @@ impl App {
     /// and pencil char untouched).
     pub fn pick_fg_at(&mut self, x: i32, y: i32) -> bool {
         let (x, y) = self.resolve_guard(x, y);
-        match self.doc.cell(x, y) {
+        let overlays = omaframe::widgets::render(&self.doc);
+        match self.doc.cell_with(&overlays, x, y) {
             Some(c) => {
                 self.fg = c.fg;
                 self.fg_empty = false;
@@ -1646,7 +1633,8 @@ impl App {
     /// (transparent stays transparent; fg pot and pencil untouched).
     pub fn pick_bg_at(&mut self, x: i32, y: i32) -> bool {
         let (x, y) = self.resolve_guard(x, y);
-        match self.doc.cell(x, y) {
+        let overlays = omaframe::widgets::render(&self.doc);
+        match self.doc.cell_with(&overlays, x, y) {
             Some(c) => {
                 self.bg = c.bg;
                 let bg = self.bg_label();
@@ -1712,9 +1700,11 @@ impl App {
                 self.select_drag = Some(SelectDrag::MoveSet { grab, moved });
                 if !moved {
                     self.scratch.clear();
+                    self.widget_preview.clear();
                     return;
                 }
                 self.scratch = self.move_preview(dx, dy);
+                self.widget_preview = self.widget_move_preview(dx, dy);
                 self.set_status(format!("move {dx:+},{dy:+} · release to drop"));
             }
             SelectDrag::Marquee { add } => {
@@ -1736,7 +1726,7 @@ impl App {
                 ));
             }
             SelectDrag::ResizeWidget {
-                idx,
+                id,
                 corner,
                 start,
                 grab,
@@ -1744,20 +1734,19 @@ impl App {
             } => {
                 let kind = self
                     .doc
-                    .widgets
-                    .get(idx)
+                    .widget(id)
                     .map(|w| w.kind.clone())
                     .unwrap_or_default();
                 let target = Self::drag_cursor(&start, corner, grab, (x, y));
                 let r = Self::widget_resize_rect(&start, &kind, corner, target, shift);
                 self.select_drag = Some(SelectDrag::ResizeWidget {
-                    idx,
+                    id,
                     corner,
                     start,
                     grab,
                     current: r,
                 });
-                self.scratch = self.bake_widget_preview(idx, &r);
+                self.widget_preview = vec![(id, r)];
                 self.set_status(format!("resize {}x{}", r.w, r.h));
             }
             SelectDrag::Tip {
@@ -1810,6 +1799,7 @@ impl App {
             None => return,
         };
         self.scratch.clear();
+        self.widget_preview.clear();
         match drag {
             SelectDrag::MoveSet { grab, moved } => {
                 if !moved {
@@ -1834,12 +1824,12 @@ impl App {
                 self.marquee = None;
                 self.set_status(format!("{} selected", self.sel.len()));
             }
-            SelectDrag::ResizeWidget { idx, current, start, .. } => {
+            SelectDrag::ResizeWidget { id, current, start, .. } => {
                 if current == start {
                     self.set_status("resize · unchanged");
                     return;
                 }
-                self.commit_widget_resize(idx, current);
+                self.commit_widget_resize(id, current);
             }
             SelectDrag::Tip {
                 tip,
@@ -2307,7 +2297,7 @@ impl App {
 
         type RunKey = (usize, (i32, i32), (i32, i32));
 
-        let selected = self.selection_cells();
+        let selected = self.selection_move_cells();
         let selected_pos: HashSet<(usize, (i32, i32))> = selected
             .iter()
             .map(|(layer, pos, _)| (*layer, *pos))
@@ -2545,26 +2535,67 @@ impl App {
         preview
     }
 
+    /// Widget rects at their landing positions for a live set move (selected
+    /// widgets plus every descendant).
+    fn widget_move_preview(&self, dx: i32, dy: i32) -> Vec<(u32, Rect)> {
+        let mut ids: Vec<u32> = Vec::new();
+        for ent in self.sel.ents() {
+            if let Ent::Widget { id, .. } = ent {
+                for member in self.doc.widget_family(*id) {
+                    if !ids.contains(&member) {
+                        ids.push(member);
+                    }
+                }
+            }
+        }
+        ids.into_iter()
+            .filter_map(|id| {
+                self.doc.widget(id).map(|w| {
+                    (
+                        id,
+                        Rect::new(
+                            w.rect.x.saturating_add(dx),
+                            w.rect.y.saturating_add(dy),
+                            w.rect.w,
+                            w.rect.h,
+                        ),
+                    )
+                })
+            })
+            .collect()
+    }
+
     /// Commit a selection move as one undo entry covering every touched
-    /// layer; the translated entities stay selected.
+    /// layer; the translated entities stay selected. A selected widget moves
+    /// with all of its descendants.
     fn commit_move_set(&mut self, dx: i32, dy: i32) {
         let patches = self.move_patches(dx, dy);
-        let widgets_before = self
+        let selected_widgets: Vec<u32> = self
             .sel
             .ents()
             .iter()
-            .any(|e| matches!(e, Ent::Widget { .. }))
-            .then(|| self.doc.widgets.clone());
+            .filter_map(|e| match e {
+                Ent::Widget { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let mut moving: Vec<u32> = Vec::new();
+        for id in &selected_widgets {
+            for member in self.doc.widget_family(*id) {
+                if !moving.contains(&member) {
+                    moving.push(member);
+                }
+            }
+        }
+        let widgets_before = (!moving.is_empty()).then(|| self.doc.widgets.clone());
         if patches.is_empty() && widgets_before.is_none() {
             self.set_status("move · nothing to move");
             return;
         }
-        for ent in self.sel.ents() {
-            if let Ent::Widget { idx, .. } = ent {
-                if let Some(w) = self.doc.widgets.get_mut(*idx) {
-                    w.rect.x = w.rect.x.saturating_add(dx);
-                    w.rect.y = w.rect.y.saturating_add(dy);
-                }
+        for id in &moving {
+            if let Some(w) = self.doc.widget_mut(*id) {
+                w.rect.x = w.rect.x.saturating_add(dx);
+                w.rect.y = w.rect.y.saturating_add(dy);
             }
         }
         let before = self.gesture_sel.clone();
@@ -2615,13 +2646,6 @@ impl App {
                     // Erasing a line stem must unsnap the junction it left.
                     self.snap_active(&mut patch);
                 }
-                // Erasing a widget's last cells drops its entity with the
-                // cells; invisible entities would stay clickable and saved.
-                let widgets_before = if self.tool == Tool::Erase {
-                    self.prune_erased_widgets(&patch)
-                } else {
-                    None
-                };
                 let layer_idx = self.doc.active();
                 self.history.set_pending_selection(Sel::None);
                 if self.history.commit_full(
@@ -2629,7 +2653,7 @@ impl App {
                     layer_idx,
                     &patch,
                     self.gesture_sel.clone(),
-                    widgets_before,
+                    None,
                 ) {
                     self.dirty = true;
                 }
@@ -2671,6 +2695,7 @@ impl App {
                 self.set_sel(base_sel);
             }
             self.scratch.clear();
+            self.widget_preview.clear();
             self.anchor = None;
             self.drawing = false;
             self.marquee = None;
@@ -2699,8 +2724,9 @@ impl App {
         self.pick_at(x, y)
     }
 
-    /// Delete clears exactly the live selection's cells (one entry across
-    /// layers), else one cell at the cursor.
+    /// Delete clears exactly the live selection: widget objects are removed
+    /// (with descendants), other entities lose their cells. No selection →
+    /// one cell at the cursor.
     pub fn delete_at_cursor(&mut self) {
         if self.tool == Tool::Text && self.text_start.is_some() {
             self.text_delete();
@@ -2709,30 +2735,39 @@ impl App {
         if !self.sel.is_empty() {
             let before = self.sel.clone();
             let mut patches: Vec<(usize, Layer)> = Vec::new();
-            for (layer, (x, y), _) in self.selection_cells() {
-                let idx = match patches.iter().position(|(l, _)| *l == layer) {
-                    Some(i) => i,
-                    None => {
-                        patches.push((layer, Layer::new()));
-                        patches.len() - 1
-                    }
-                };
-                patches[idx].1.set(x, y, Cell::erased());
-            }
-            if patches.is_empty() {
-                self.set_status("nothing to delete");
-                self.clear_selection_state();
-                return;
+            for ent in self.sel.ents() {
+                if matches!(ent, Ent::Widget { .. }) {
+                    continue;
+                }
+                for (layer, (x, y), _) in self.ent_cells(ent) {
+                    let idx = match patches.iter().position(|(l, _)| *l == layer) {
+                        Some(i) => i,
+                        None => {
+                            patches.push((layer, Layer::new()));
+                            patches.len() - 1
+                        }
+                    };
+                    patches[idx].1.set(x, y, Cell::erased());
+                }
             }
             for (layer, patch) in &mut patches {
                 draw::snap_patch(&self.doc, *layer, patch);
             }
-            let prune = patches
-                .iter()
-                .find(|(l, _)| *l == self.doc.active())
-                .map(|(_, p)| p.clone())
-                .unwrap_or_default();
-            let widgets_before = self.prune_erased_widgets(&prune);
+            let mut remove = std::collections::HashSet::new();
+            for ent in self.sel.ents() {
+                if let Ent::Widget { id, .. } = ent {
+                    for member in self.doc.widget_family(*id) {
+                        remove.insert(member);
+                    }
+                }
+            }
+            let widgets_before = (!remove.is_empty()).then(|| self.doc.widgets.clone());
+            if patches.is_empty() && widgets_before.is_none() {
+                self.set_status("nothing to delete");
+                self.clear_selection_state();
+                return;
+            }
+            self.doc.widgets.retain(|w| !remove.contains(&w.id));
             if self
                 .history
                 .commit_multi(&mut self.doc, &patches, before, widgets_before)
@@ -2749,12 +2784,10 @@ impl App {
         // disconnects.
         let idx = self.doc.active();
         self.snap_active(&mut patch);
-        // Deleting a widget's last cell drops its entity with it.
-        let widgets_before = self.prune_erased_widgets(&patch);
         self.history.set_pending_selection(Sel::None);
         if self
             .history
-            .commit_full(&mut self.doc, idx, &patch, Sel::None, widgets_before)
+            .commit_full(&mut self.doc, idx, &patch, Sel::None, None)
         {
             self.dirty = true;
             self.set_status("cleared 1 cell");

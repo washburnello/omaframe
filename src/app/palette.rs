@@ -134,28 +134,13 @@ pub fn all_glyphs() -> &'static Vec<Glyph> {
     })
 }
 
-/// Widget kinds listed in the Widgets panel, in display order.
+/// Widget kinds listed in the Widgets panel, in display order. Kind state
+/// (checked/focused/on) belongs to the stamped instance, not the list.
 pub fn widget_kinds() -> Vec<String> {
-    [
-        "button",
-        "button-focused",
-        "input",
-        "dropdown",
-        "radio-on",
-        "radio-off",
-        "checkbox-on",
-        "checkbox-off",
-        "toggle",
-        "close",
-        "scrollbar",
-        "progress",
-        "divider",
-        "panel",
-        "tabs",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect()
+    omaframe::widgets::kinds()
+        .iter()
+        .map(|k| k.key.to_string())
+        .collect()
 }
 
 /// Palette contents per tab. Tab 3 is the Nerd icon column; UI code must use

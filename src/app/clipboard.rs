@@ -94,12 +94,15 @@ impl App {
         let h = (bbox.h as usize).min(MAX_COPY_CELLS / w.max(1));
         let x_end = bbox.x.saturating_add(w as i32);
         let y_end = bbox.y.saturating_add(h as i32);
+        let overlays = omaframe::widgets::render(&self.doc);
         let mut lines = Vec::new();
         for y in bbox.y..y_end {
             let mut line = Vec::new();
             for x in bbox.x..x_end {
                 let picked = lookup.get(&(x, y)).cloned().or_else(|| {
-                    (!from_selection).then(|| self.doc.cell(x, y)).flatten()
+                    (!from_selection)
+                        .then(|| self.doc.cell_with(&overlays, x, y))
+                        .flatten()
                 });
                 line.push(picked.map(|c| StyledChar {
                     ch: c.ch.clone(),

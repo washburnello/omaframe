@@ -98,13 +98,26 @@ impl App {
             return false;
         };
         let before = (self.doc.layers.clone(), self.doc.active());
+        let widgets_before = self.doc.widgets.clone();
         self.doc.layers.swap(idx, target);
         self.doc.set_active(target);
+        for w in &mut self.doc.widgets {
+            if w.layer == idx {
+                w.layer = target;
+            } else if w.layer == target {
+                w.layer = idx;
+            }
+        }
         if self.pending_delete_layer == Some(idx) {
             self.pending_delete_layer = Some(target);
         }
-        self.history
-            .commit_structure(&mut self.doc, before.0, before.1, Sel::None);
+        self.history.commit_structure_full(
+            &mut self.doc,
+            before.0,
+            before.1,
+            Sel::None,
+            Some(widgets_before),
+        );
         self.dirty = true;
         self.set_status(format!(
             "layer moved {}",
@@ -133,12 +146,34 @@ impl App {
             self.pending_delete_layer = None;
             self.pending_delete_at = None;
             let before = (self.doc.layers.clone(), self.doc.active());
+            let widgets_before = self.doc.widgets.clone();
             self.doc.layers.remove(idx);
             if self.doc.layers.is_empty() {
                 // Unreachable (index 0 is protected, so len >= 1 always has
                 // a survivor) — restore rather than break the invariant.
                 self.doc.layers = before.0;
                 return false;
+            }
+            // Widgets live on their layer: drop that layer's objects (and
+            // their descendants), then shift the indices above it.
+            let dropped: Vec<u32> = self
+                .doc
+                .widgets
+                .iter()
+                .filter(|w| w.layer == idx)
+                .map(|w| w.id)
+                .collect();
+            let mut remove = std::collections::HashSet::new();
+            for id in dropped {
+                for member in self.doc.widget_family(id) {
+                    remove.insert(member);
+                }
+            }
+            self.doc.widgets.retain(|w| !remove.contains(&w.id));
+            for w in &mut self.doc.widgets {
+                if w.layer > idx {
+                    w.layer -= 1;
+                }
             }
             let top = self.doc.layers.len() - 1;
             let mut next = before.1;
@@ -147,7 +182,13 @@ impl App {
             }
             self.doc.set_active(next.min(top));
             self.clear_selection_state();
-            self.history.commit_structure(&mut self.doc, before.0, before.1, Sel::None);
+            self.history.commit_structure_full(
+                &mut self.doc,
+                before.0,
+                before.1,
+                Sel::None,
+                Some(widgets_before),
+            );
             self.dirty = true;
             self.set_status("layer deleted");
             return true;

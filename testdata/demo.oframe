@@ -1,229 +1,879 @@
 {
-  "version": 2,
+  "version": 3,
   "name": "settings-panel",
-  "grid": {"w": 40, "h": 12},
+  "grid": {
+    "w": 40,
+    "h": 12
+  },
   "layers": [
     {
       "name": "wireframe",
       "visible": true,
       "cells": [
-        {"x": 2, "y": 0, "ch": "╭", "fg": "blue", "bg": null},
-        {"x": 3, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 4, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 5, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 6, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 7, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 8, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 9, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 10, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 11, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 12, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 13, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 14, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 15, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 16, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 17, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 18, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 19, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 20, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 21, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 22, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 23, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 24, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 25, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 26, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 27, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 28, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 29, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 30, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 31, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 33, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 35, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 36, "y": 0, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 37, "y": 0, "ch": "╮", "fg": "blue", "bg": null},
-        {"x": 32, "y": 0, "ch": "[", "fg": "blue", "bg": null},
-        {"x": 34, "y": 0, "ch": "]", "fg": "blue", "bg": null},
-        {"x": 2, "y": 1, "ch": "│", "fg": "blue", "bg": null},
-        {"x": 37, "y": 1, "ch": "│", "fg": "blue", "bg": null},
-        {"x": 2, "y": 2, "ch": "│", "fg": "blue", "bg": null},
-        {"x": 5, "y": 2, "ch": "[", "fg": "cyan", "bg": null},
-        {"x": 10, "y": 2, "ch": "]", "fg": "cyan", "bg": null},
-        {"x": 14, "y": 2, "ch": "[", "fg": "cyan", "bg": null},
-        {"x": 23, "y": 2, "ch": "]", "fg": "cyan", "bg": null},
-        {"x": 37, "y": 2, "ch": "│", "fg": "blue", "bg": null},
-        {"x": 2, "y": 3, "ch": "│", "fg": "blue", "bg": null},
-        {"x": 37, "y": 3, "ch": "│", "fg": "blue", "bg": null},
-        {"x": 2, "y": 4, "ch": "│", "fg": "blue", "bg": null},
-        {"x": 5, "y": 4, "ch": "[", "fg": "yellow", "bg": null},
-        {"x": 6, "y": 4, "ch": "x", "fg": "yellow", "bg": null},
-        {"x": 7, "y": 4, "ch": "]", "fg": "yellow", "bg": null},
-        {"x": 20, "y": 4, "ch": "[", "fg": "yellow", "bg": null},
-        {"x": 22, "y": 4, "ch": "]", "fg": "yellow", "bg": null},
-        {"x": 37, "y": 4, "ch": "│", "fg": "blue", "bg": null},
-        {"x": 2, "y": 5, "ch": "│", "fg": "blue", "bg": null},
-        {"x": 37, "y": 5, "ch": "│", "fg": "blue", "bg": null},
-        {"x": 2, "y": 6, "ch": "│", "fg": "blue", "bg": null},
-        {"x": 5, "y": 6, "ch": "[", "fg": "green", "bg": null},
-        {"x": 6, "y": 6, "ch": "█", "fg": "green", "bg": null},
-        {"x": 7, "y": 6, "ch": "█", "fg": "green", "bg": null},
-        {"x": 8, "y": 6, "ch": "█", "fg": "green", "bg": null},
-        {"x": 9, "y": 6, "ch": "█", "fg": "green", "bg": null},
-        {"x": 10, "y": 6, "ch": "░", "fg": "green", "bg": null},
-        {"x": 11, "y": 6, "ch": "░", "fg": "green", "bg": null},
-        {"x": 12, "y": 6, "ch": "░", "fg": "green", "bg": null},
-        {"x": 13, "y": 6, "ch": "░", "fg": "green", "bg": null},
-        {"x": 14, "y": 6, "ch": "]", "fg": "green", "bg": null},
-        {"x": 37, "y": 6, "ch": "│", "fg": "blue", "bg": null},
-        {"x": 2, "y": 7, "ch": "│", "fg": "blue", "bg": null},
-        {"x": 37, "y": 7, "ch": "│", "fg": "blue", "bg": null},
-        {"x": 2, "y": 8, "ch": "├", "fg": "blue", "bg": null},
-        {"x": 3, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 4, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 5, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 6, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 7, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 8, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 9, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 10, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 11, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 12, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 13, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 14, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 15, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 16, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 17, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 18, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 19, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 20, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 21, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 22, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 23, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 24, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 25, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 26, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 27, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 28, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 29, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 30, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 31, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 32, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 33, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 34, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 35, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 36, "y": 8, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 37, "y": 8, "ch": "┤", "fg": "blue", "bg": null},
-        {"x": 2, "y": 9, "ch": "│", "fg": "blue", "bg": null},
-        {"x": 37, "y": 9, "ch": "│", "fg": "blue", "bg": null},
-        {"x": 2, "y": 10, "ch": "│", "fg": "blue", "bg": null},
-        {"x": 37, "y": 10, "ch": "│", "fg": "blue", "bg": null},
-        {"x": 2, "y": 11, "ch": "╰", "fg": "blue", "bg": null},
-        {"x": 3, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 4, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 5, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 6, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 7, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 8, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 9, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 10, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 11, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 12, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 13, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 14, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 15, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 16, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 17, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 18, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 19, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 20, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 21, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 22, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 23, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 24, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 25, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 26, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 27, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 28, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 29, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 30, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 31, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 32, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 33, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 34, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 35, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 36, "y": 11, "ch": "─", "fg": "blue", "bg": null},
-        {"x": 37, "y": 11, "ch": "╯", "fg": "blue", "bg": null}
+        {
+          "x": 4,
+          "y": 0,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 5,
+          "y": 0,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 6,
+          "y": 0,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 7,
+          "y": 0,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 8,
+          "y": 0,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 9,
+          "y": 0,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 10,
+          "y": 0,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 11,
+          "y": 0,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 12,
+          "y": 0,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 13,
+          "y": 0,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 32,
+          "y": 0,
+          "ch": "[",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 33,
+          "y": 0,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 34,
+          "y": 0,
+          "ch": "]",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 35,
+          "y": 0,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 14,
+          "y": 2,
+          "ch": "[",
+          "fg": "cyan",
+          "bg": null
+        },
+        {
+          "x": 23,
+          "y": 2,
+          "ch": "]",
+          "fg": "cyan",
+          "bg": null
+        },
+        {
+          "x": 8,
+          "y": 6,
+          "ch": "█",
+          "fg": "green",
+          "bg": null
+        },
+        {
+          "x": 9,
+          "y": 6,
+          "ch": "█",
+          "fg": "green",
+          "bg": null
+        },
+        {
+          "x": 10,
+          "y": 6,
+          "ch": "░",
+          "fg": "green",
+          "bg": null
+        },
+        {
+          "x": 11,
+          "y": 6,
+          "ch": "░",
+          "fg": "green",
+          "bg": null
+        },
+        {
+          "x": 12,
+          "y": 6,
+          "ch": "░",
+          "fg": "green",
+          "bg": null
+        },
+        {
+          "x": 13,
+          "y": 6,
+          "ch": "░",
+          "fg": "green",
+          "bg": null
+        },
+        {
+          "x": 14,
+          "y": 6,
+          "ch": "]",
+          "fg": "green",
+          "bg": null
+        },
+        {
+          "x": 2,
+          "y": 8,
+          "ch": "├",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 3,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 4,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 5,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 6,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 7,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 8,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 9,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 10,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 11,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 12,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 13,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 14,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 15,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 16,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 17,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 18,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 19,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 20,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 21,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 22,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 23,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 24,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 25,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 26,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 27,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 28,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 29,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 30,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 31,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 32,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 33,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 34,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 35,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 36,
+          "y": 8,
+          "ch": "─",
+          "fg": "blue",
+          "bg": null
+        },
+        {
+          "x": 37,
+          "y": 8,
+          "ch": "┤",
+          "fg": "blue",
+          "bg": null
+        }
       ]
     },
     {
       "name": "labels",
       "visible": true,
       "cells": [
-        {"x": 6, "y": 0, "ch": "S", "fg": "foreground", "bg": null},
-        {"x": 7, "y": 0, "ch": "e", "fg": "foreground", "bg": null},
-        {"x": 8, "y": 0, "ch": "t", "fg": "foreground", "bg": null},
-        {"x": 9, "y": 0, "ch": "t", "fg": "foreground", "bg": null},
-        {"x": 10, "y": 0, "ch": "i", "fg": "foreground", "bg": null},
-        {"x": 11, "y": 0, "ch": "n", "fg": "foreground", "bg": null},
-        {"x": 12, "y": 0, "ch": "g", "fg": "foreground", "bg": null},
-        {"x": 13, "y": 0, "ch": "s", "fg": "foreground", "bg": null},
-        {"x": 33, "y": 0, "ch": "X", "fg": "foreground", "bg": null},
-        {"x": 7, "y": 2, "ch": "O", "fg": "foreground", "bg": null},
-        {"x": 8, "y": 2, "ch": "K", "fg": "foreground", "bg": null},
-        {"x": 16, "y": 2, "ch": "C", "fg": "foreground", "bg": null},
-        {"x": 17, "y": 2, "ch": "a", "fg": "foreground", "bg": null},
-        {"x": 18, "y": 2, "ch": "n", "fg": "foreground", "bg": null},
-        {"x": 19, "y": 2, "ch": "c", "fg": "foreground", "bg": null},
-        {"x": 20, "y": 2, "ch": "e", "fg": "foreground", "bg": null},
-        {"x": 21, "y": 2, "ch": "l", "fg": "foreground", "bg": null},
-        {"x": 9, "y": 4, "ch": "D", "fg": "foreground", "bg": null},
-        {"x": 10, "y": 4, "ch": "a", "fg": "foreground", "bg": null},
-        {"x": 11, "y": 4, "ch": "r", "fg": "foreground", "bg": null},
-        {"x": 12, "y": 4, "ch": "k", "fg": "foreground", "bg": null},
-        {"x": 14, "y": 4, "ch": "m", "fg": "foreground", "bg": null},
-        {"x": 15, "y": 4, "ch": "o", "fg": "foreground", "bg": null},
-        {"x": 16, "y": 4, "ch": "d", "fg": "foreground", "bg": null},
-        {"x": 17, "y": 4, "ch": "e", "fg": "foreground", "bg": null},
-        {"x": 24, "y": 4, "ch": "S", "fg": "foreground", "bg": null},
-        {"x": 25, "y": 4, "ch": "o", "fg": "foreground", "bg": null},
-        {"x": 26, "y": 4, "ch": "u", "fg": "foreground", "bg": null},
-        {"x": 27, "y": 4, "ch": "n", "fg": "foreground", "bg": null},
-        {"x": 28, "y": 4, "ch": "d", "fg": "foreground", "bg": null},
-        {"x": 29, "y": 4, "ch": "s", "fg": "foreground", "bg": null},
-        {"x": 16, "y": 6, "ch": "6", "fg": "foreground", "bg": null},
-        {"x": 17, "y": 6, "ch": "0", "fg": "foreground", "bg": null},
-        {"x": 18, "y": 6, "ch": "%", "fg": "foreground", "bg": null},
-        {"x": 5, "y": 9, "ch": "T", "fg": "foreground", "bg": null},
-        {"x": 6, "y": 9, "ch": "a", "fg": "foreground", "bg": null},
-        {"x": 7, "y": 9, "ch": "b", "fg": "foreground", "bg": null},
-        {"x": 8, "y": 9, "ch": ":", "fg": "foreground", "bg": null},
-        {"x": 10, "y": 9, "ch": "s", "fg": "foreground", "bg": null},
-        {"x": 11, "y": 9, "ch": "w", "fg": "foreground", "bg": null},
-        {"x": 12, "y": 9, "ch": "i", "fg": "foreground", "bg": null},
-        {"x": 13, "y": 9, "ch": "t", "fg": "foreground", "bg": null},
-        {"x": 14, "y": 9, "ch": "c", "fg": "foreground", "bg": null},
-        {"x": 15, "y": 9, "ch": "h", "fg": "foreground", "bg": null},
-        {"x": 17, "y": 9, "ch": "|", "fg": "foreground", "bg": null},
-        {"x": 19, "y": 9, "ch": "E", "fg": "foreground", "bg": null},
-        {"x": 20, "y": 9, "ch": "n", "fg": "foreground", "bg": null},
-        {"x": 21, "y": 9, "ch": "t", "fg": "foreground", "bg": null},
-        {"x": 22, "y": 9, "ch": "e", "fg": "foreground", "bg": null},
-        {"x": 23, "y": 9, "ch": "r", "fg": "foreground", "bg": null},
-        {"x": 24, "y": 9, "ch": ":", "fg": "foreground", "bg": null},
-        {"x": 26, "y": 9, "ch": "s", "fg": "foreground", "bg": null},
-        {"x": 27, "y": 9, "ch": "a", "fg": "foreground", "bg": null},
-        {"x": 28, "y": 9, "ch": "v", "fg": "foreground", "bg": null},
-        {"x": 29, "y": 9, "ch": "e", "fg": "foreground", "bg": null}
+        {
+          "x": 6,
+          "y": 0,
+          "ch": "S",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 7,
+          "y": 0,
+          "ch": "e",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 8,
+          "y": 0,
+          "ch": "t",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 9,
+          "y": 0,
+          "ch": "t",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 10,
+          "y": 0,
+          "ch": "i",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 11,
+          "y": 0,
+          "ch": "n",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 12,
+          "y": 0,
+          "ch": "g",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 13,
+          "y": 0,
+          "ch": "s",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 33,
+          "y": 0,
+          "ch": "X",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 7,
+          "y": 2,
+          "ch": "O",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 8,
+          "y": 2,
+          "ch": "K",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 9,
+          "y": 4,
+          "ch": "D",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 10,
+          "y": 4,
+          "ch": "a",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 11,
+          "y": 4,
+          "ch": "r",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 12,
+          "y": 4,
+          "ch": "k",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 14,
+          "y": 4,
+          "ch": "m",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 15,
+          "y": 4,
+          "ch": "o",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 16,
+          "y": 4,
+          "ch": "d",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 17,
+          "y": 4,
+          "ch": "e",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 24,
+          "y": 4,
+          "ch": "S",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 25,
+          "y": 4,
+          "ch": "o",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 26,
+          "y": 4,
+          "ch": "u",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 27,
+          "y": 4,
+          "ch": "n",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 28,
+          "y": 4,
+          "ch": "d",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 29,
+          "y": 4,
+          "ch": "s",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 16,
+          "y": 6,
+          "ch": "6",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 17,
+          "y": 6,
+          "ch": "0",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 18,
+          "y": 6,
+          "ch": "%",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 5,
+          "y": 9,
+          "ch": "T",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 6,
+          "y": 9,
+          "ch": "a",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 7,
+          "y": 9,
+          "ch": "b",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 8,
+          "y": 9,
+          "ch": ":",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 10,
+          "y": 9,
+          "ch": "s",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 11,
+          "y": 9,
+          "ch": "w",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 12,
+          "y": 9,
+          "ch": "i",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 13,
+          "y": 9,
+          "ch": "t",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 14,
+          "y": 9,
+          "ch": "c",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 15,
+          "y": 9,
+          "ch": "h",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 17,
+          "y": 9,
+          "ch": "|",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 19,
+          "y": 9,
+          "ch": "E",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 20,
+          "y": 9,
+          "ch": "n",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 21,
+          "y": 9,
+          "ch": "t",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 22,
+          "y": 9,
+          "ch": "e",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 23,
+          "y": 9,
+          "ch": "r",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 24,
+          "y": 9,
+          "ch": ":",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 26,
+          "y": 9,
+          "ch": "s",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 27,
+          "y": 9,
+          "ch": "a",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 28,
+          "y": 9,
+          "ch": "v",
+          "fg": "foreground",
+          "bg": null
+        },
+        {
+          "x": 29,
+          "y": 9,
+          "ch": "e",
+          "fg": "foreground",
+          "bg": null
+        }
       ]
     }
   ],
   "widgets": [
-    {"kind": "panel", "x": 2, "y": 0, "w": 36, "h": 12, "label": "Settings", "style": "rounded"},
-    {"kind": "button", "x": 5, "y": 2, "w": 6, "h": 1, "label": "OK", "style": "default"},
-    {"kind": "button", "x": 14, "y": 2, "w": 10, "h": 1, "label": "Cancel", "style": "default"},
-    {"kind": "checkbox", "x": 5, "y": 4, "w": 3, "h": 1, "label": "Dark mode", "style": "checked"},
-    {"kind": "checkbox", "x": 20, "y": 4, "w": 3, "h": 1, "label": "Sounds", "style": "unchecked"},
-    {"kind": "progress", "x": 5, "y": 6, "w": 10, "h": 1, "label": "60%", "style": "default"}
+    {
+      "id": 1,
+      "kind": "panel",
+      "layer": "wireframe",
+      "x": 2,
+      "y": 0,
+      "w": 36,
+      "h": 12,
+      "props": {
+        "fg": "blue",
+        "label": "Settings",
+        "style": "rounded"
+      },
+      "roles": {}
+    },
+    {
+      "id": 2,
+      "kind": "button",
+      "layer": "wireframe",
+      "x": 5,
+      "y": 2,
+      "w": 6,
+      "h": 1,
+      "props": {
+        "fg": "cyan",
+        "focused": false,
+        "label": "OK",
+        "style": "default"
+      },
+      "roles": {}
+    },
+    {
+      "id": 3,
+      "kind": "button",
+      "layer": "labels",
+      "x": 14,
+      "y": 2,
+      "w": 10,
+      "h": 1,
+      "props": {
+        "fg": "foreground",
+        "focused": false,
+        "label": "Cancel",
+        "style": "default"
+      },
+      "roles": {}
+    },
+    {
+      "id": 4,
+      "kind": "checkbox",
+      "layer": "wireframe",
+      "x": 5,
+      "y": 4,
+      "w": 3,
+      "h": 1,
+      "props": {
+        "checked": true,
+        "fg": "yellow",
+        "label": "Dark mode",
+        "style": "checked"
+      },
+      "roles": {}
+    },
+    {
+      "id": 5,
+      "kind": "checkbox",
+      "layer": "wireframe",
+      "x": 20,
+      "y": 4,
+      "w": 3,
+      "h": 1,
+      "props": {
+        "checked": false,
+        "fg": "yellow",
+        "label": "Sounds",
+        "style": "unchecked"
+      },
+      "roles": {}
+    },
+    {
+      "id": 6,
+      "kind": "progress",
+      "layer": "wireframe",
+      "x": 5,
+      "y": 6,
+      "w": 10,
+      "h": 1,
+      "props": {
+        "fg": "green",
+        "label": "60%",
+        "style": "default"
+      },
+      "roles": {}
+    }
   ],
-  "preview": {"dark": true},
-  "paletteTab": "outlines"
+  "preview": {
+    "dark": true
+  },
+  "paletteTab": "outlines",
+  "activeLayer": 1
 }
