@@ -1,5 +1,7 @@
-# omaframe widget stamp catalog — v1 seed.
-# See plan.md §4.4 ("Widget stamps") and Appendix A.
+# omaframe legacy widget catalog (v1/v2 migration only).
+# Live widget art comes from src/widgets/kinds/*; this file is the frozen
+# historical shape that `widgets::migrate` bakes to find and convert old
+# records. Do not add new kinds here.
 #
 # Each widget is a parametric entity ({kind, w, h, label, style}), not baked
 # chars, so resize/relabel works. Serialized in .oframe as widgets[]

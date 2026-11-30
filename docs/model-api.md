@@ -180,29 +180,58 @@ pub enum Ent {
 ```rust
 pub struct WidgetInstance {
     pub id: u32,                          // stable, unique in the doc
-    pub kind: String,                     // registry key ("button", "panel", …)
+    pub kind: String,                     // registry key ("button", "window", …)
     pub layer: usize,                     // runtime index; persisted by name
     pub rect: Rect,
-    pub props: BTreeMap<String, PropValue>,  // label/style/state/fg/bg
-    pub roles: BTreeMap<String, String>,     // reserved theme overrides
+    pub props: BTreeMap<String, PropValue>,  // kind fields + fg/bg
+    pub roles: BTreeMap<String, String>,     // role -> theme-name overrides
     pub parent: Option<u32>,                 // container id; must precede it
+}
+
+pub enum PropValue {
+    Bool(bool),
+    Int(i64),
+    Text(String),
+    List(Vec<PropValue>),                    // strings or records
+    Record(BTreeMap<String, PropValue>),
 }
 ```
 
 Widgets are live objects in `widgets[]`, in z-order (a child always follows
-its parent). Their art is rendered at compose time from
-`src/widgets.rs`'s kind registry
-(`{key, container, min_w, min_h, default_w, default_h, resize_y, render}`)
-and is never written into layers. Props carry paint (`fg`, `bg` theme names)
-and kind state (`checked`, `focused`, `on`, `ascii`, `value`); `label` and
-`style` are strings.
+its parent). Their art is rendered at compose time from the kind registry in
+`src/widgets/` and is never written into layers.
 
-- A stamp creates one instance on the active layer and, when a `panel` on
-  that layer fully contains its rect, sets `parent` to the innermost such
-  panel. One undo entry.
+- **Kinds.** The 24-kind kit: `window`, `dialog`, `tabs`, `group` (containers);
+  `list`, `table`, `tree`, `menu`, `menubar`, `statusbar`, `keyhints`,
+  `breadcrumb` (data); `input`, `button`, `checkbox`, `radio`, `toggle`,
+  `dropdown`, `slider`, `progress`, `sparkline`, `spinner`, `scrollbar`,
+  `divider` (controls). `panel` loads as `window` (its `style` becomes
+  `border`); `close` loads as `button` with `{label:"X", style:"compact"}`.
+- **Schema.** Each kind declares `fields: &[Field { key, label, ty, default }]`
+  in `widgets/schema.rs`, with `ty` one of `Text`, `Int{min,max}`,
+  `Enum(&[..])`, `Bool`, or `List(Text | Int | Record(cols) | TextOrRecord)`.
+  `normalize_props` fills missing fields with defaults, replaces wrong types
+  with the default, clamps integers, truncates lists at 4096 and keeps unknown
+  keys (ignored). It runs on load and on stamp, so renderers never see a
+  missing or mistyped field. Legacy aliases (`on` for radio, `ascii` for a
+  style, `style` for a window border) are translated first.
+- **Skins and roles.** `widgets/skin.rs` holds `Skin { glyphs, roles }` and
+  `Style { name, skins: kind -> Skin, roles }`. The built-in `omarchy` style
+  keeps the historic glyphs and colours them like a real TUI: muted borders,
+  accent titles, accent selection bars. Renderers read every glyph from the
+  skin and every colour from a role. Resolution is instance `roles` → kind
+  skin → style roles → kind default roles → `foreground`; `props.fg` paints
+  body text and `props.bg` paints the whole background. `cells_for_style`,
+  `widget_cells_styled`, `render_styled` and `render_styled_with_preview` take
+  an explicit `Style`; W-C loads more styles from
+  `~/.config/omaframe/styles/`.
+- A stamp creates one instance on the active layer and, when a container
+  (`window`, `dialog`, `tabs`, `group`) on that layer fully contains its rect,
+  sets `parent` to the innermost such container. One undo entry.
 - Moving a selected widget translates its rect and every descendant's rect in
   the same entry. Resizing changes only the object's rect (a parent's frame
-  re-renders; children keep absolute rects).
+  re-renders; children keep absolute rects). Single-row kinds resize
+  horizontally only.
 - Deleting or flattening a parent takes its whole family with it.
 - `widgets::flatten_patches` bakes art into layer cells; the editor commits
   those patches and the widget-list snapshot as one entry, so undo restores
@@ -214,6 +243,9 @@ and kind state (`checked`, `focused`, `on`, `ascii`, `value`); `label` and
   innermost widget (deepest child, newest on a tie) on a visible layer.
 - Zero-size widgets and duplicate ids are loud load errors; a `parent` that
   does not precede its child is one too.
+- Rendering clamps `w`/`h` at `MAX_BAKE_DIM` (256) and caps list walks, so a
+  hostile rect or list cannot allocate or loop without bound; 1×1 and huge
+  rects render without panicking.
 
 ## 7. Unicode width
 
@@ -242,15 +274,19 @@ and kind state (`checked`, `focused`, `on`, `ascii`, `value`); `label` and
     { "name": "Text", "visible": true, "cells": [] }
   ],
   "widgets": [
-    { "id": 1, "kind": "panel", "layer": "Frames", "x": 2, "y": 1,
+    { "id": 1, "kind": "window", "layer": "Frames", "x": 2, "y": 1,
       "w": 40, "h": 12,
-      "props": { "label": "Settings", "style": "rounded", "fg": "blue" },
+      "props": { "label": "Settings", "border": "rounded", "fg": "blue" },
       "roles": {} },
     { "id": 2, "kind": "button", "layer": "Frames", "x": 4, "y": 3,
       "w": 8, "h": 1,
-      "props": { "label": "OK", "style": "light", "fg": "foreground",
+      "props": { "label": "OK", "style": "bracket", "fg": "foreground",
                  "focused": false },
-      "roles": {}, "parent": 1 }
+      "roles": {}, "parent": 1 },
+    { "id": 3, "kind": "list", "layer": "Frames", "x": 4, "y": 5,
+      "w": 20, "h": 5,
+      "props": { "items": ["Alpha", "Beta", "Gamma"], "selected": 1 },
+      "roles": { "selected_bg": "green" }, "parent": 1 }
   ],
   "preview": { "dark": true },
   "paletteTab": "basic",
@@ -280,9 +316,12 @@ Field rules:
 - `widgets` is optional (default `[]`). Each entry is `{id, kind, layer, x, y,
   w, h, props?, roles?, parent?}`; `layer` is a layer name, ids must be unique,
   `parent` must refer to an earlier entry, and `fg`/`bg` props must be theme
-  names. `preview` and `paletteTab` are optional hints. `activeLayer` is
-  optional (absent means the top layer; out-of-range clamps to the top; saves
-  always write it).
+  names. `props` are validated and defaulted against the kind's field schema
+  on load (missing → default, wrong type → default, ints clamp); list fields
+  are JSON arrays of strings/ints or of records (objects). `roles` maps role
+  names to theme names. `preview` and `paletteTab` are optional hints.
+  `activeLayer` is optional (absent means the top layer; out-of-range clamps
+  to the top; saves always write it).
 - Unknown top-level keys are ignored for forward compatibility.
 - Out-of-grid and negative coordinates are preserved on load; the viewport
   clips at render. Nothing is clamped into the grid.

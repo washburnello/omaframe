@@ -349,10 +349,10 @@ mod tests {
             (9, 1)
         );
         let mut app3 = App::new(test_doc(), None);
-        app3.arm_widget("close");
+        app3.arm_widget("toggle");
         app3.start_stamp(0, 0, true);
         app3.end_stroke();
-        assert_eq!(app3.pending_widget, Some("close".to_string()));
+        assert_eq!(app3.pending_widget, Some("toggle".to_string()));
         // Undo removes the object; redo restores it.
         app.undo();
         assert!(app.doc.widgets.is_empty());

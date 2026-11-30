@@ -156,7 +156,7 @@ mod tests {
         let areas = compute_layout(Rect::new(0, 0, 80, 24), 3, app.palette_tab);
         let screen = screen_text(&buf);
         assert!(screen.contains("╭─┐Widgets┌"), "frame:\n{screen}");
-        assert!(screen.contains("button"), "kinds render:\n{screen}");
+        assert!(screen.contains("window"), "kinds render:\n{screen}");
         let n = kinds.len();
         let cw = widgets_content_w(&areas, n, 0);
         let y0 = areas.widget_rows.y;
@@ -170,7 +170,7 @@ mod tests {
             "trailing spacer still hits its row"
         );
         // Armed row renders an accent block.
-        app.arm_widget("button");
+        app.arm_widget("window");
         let buf = render_to_buf(&mut app, &t);
         assert_eq!(buf[(areas.widget_rows.x, y0)].bg, t.accent);
         // Wheel math clamps like the layers list.

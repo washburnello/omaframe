@@ -90,7 +90,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "Widget kind: button, input, dropdown, radio, checkbox, toggle, close, scrollbar, progress, divider, panel or tabs."
+            "description": "Widget kind. The 24 kit kinds: window, dialog, tabs, group (containers); list, table, tree, menu, menubar, statusbar, keyhints, breadcrumb (data); input, button, checkbox, radio, toggle, dropdown, slider, progress, sparkline, spinner, scrollbar, divider (controls). Deprecated aliases load and are mapped: panel -> window, close -> button (compact [X])."
           },
           "layer": {
             "type": "string",
@@ -102,18 +102,20 @@
           "h": {"type": "integer", "minimum": 1},
           "props": {
             "type": "object",
-            "description": "Kind state and paint. Common keys: label (string), style (string), fg (theme name), bg (theme name or absent). State: checked (checkbox), focused (button/dropdown/tabs), on (radio/toggle), ascii (radio/toggle), value (progress percent 0-100).",
-            "additionalProperties": {"type": ["string", "boolean", "integer"]}
+            "description": "Kind fields and paint, validated against the kind's declarative schema on load and stamp: missing fields get defaults, wrong types fall back to the default, integers clamp to range, and unknown keys are kept but ignored. Common keys: label (string; an enum on progress), style (kind-specific enum), fg (theme name, default foreground), bg (theme name or absent). Lists are arrays of strings or arrays of records (objects with named Text/Int/Bool columns): tabs items, dialog buttons [{label,focused}], table columns [{title,w,align}] and rows (strings split by col_sep, or records keyed by column title), tree items [{depth,label,expanded}], menu items [{label,hotkey,sep}], statusbar segments [{text,role}], keyhints hints [{key,label}], sparkline values (ints).",
+            "additionalProperties": {
+              "type": ["string", "boolean", "integer", "array", "object"]
+            }
           },
           "roles": {
             "type": "object",
-            "description": "Reserved theme-name overrides per role. Empty for now.",
+            "description": "Per-instance role overrides: role name -> theme variable name. Roles include border, title, text, dim, accent, selected_fg, selected_bg, ok, warn, err, separator, fill, empty, thumb, track, cursor, placeholder, hotkey, mode_fg, mode_bg, bar_bg, header, close. Resolution: instance roles > kind skin > style roles > kind defaults.",
             "additionalProperties": {"type": "string"}
           },
           "parent": {
             "type": "integer",
             "minimum": 1,
-            "description": "id of the containing widget (a panel). The parent must precede this entry. Moving a parent moves descendants; deleting it deletes them."
+            "description": "id of the containing widget (window, dialog, tabs or group). The parent must precede this entry. Moving a parent moves descendants; deleting it deletes them."
           }
         }
       }

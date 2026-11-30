@@ -3177,7 +3177,7 @@ mod tests {
         // shift-constrained rect the preview showed.
         let mut app = App::new(test_doc(), None);
         app.set_tool(Tool::Select);
-        app.arm_widget("panel");
+        app.arm_widget("window");
         app.start_stamp(2, 2, false);
         app.update_stroke(8, 5, false);
         app.end_stroke();

@@ -56,7 +56,8 @@ src/                   # Rust TUI (primary code)
                        # command palette
   entity.rs            # entity detection for select/move (words, boxes, lines)
   draw.rs              # rasterization: boxes, lines, ellipses, snap/junction
-  widgets.rs           # widget object registry: live render + legacy migration
+  widgets/             # widget kit: registry/API, field schema, skins,
+                       # kind renderers (containers/data/controls), migration
   chars.rs             # palette character sets
   theme.rs             # Omarchy colors.toml theme provider
   clipboard.rs         # wl-copy + OSC52 clipboard

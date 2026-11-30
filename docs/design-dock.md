@@ -95,9 +95,9 @@ Notes:
   then the grid; on the Glyphs tab a `◀ {category} ▶` stepper row +
   divider insert above search (search + grid shift down two, box
   minimum 8 → 10); widgets panel (own box, capped like layers) sits
-  between palette and layers and lists the 12 base kinds — kind state
-  (`checked`, `focused`, `on`) is a property of the stamped instance, not a
-  separate palette row.
+  between palette and layers and lists the 24 base kinds — kind state
+  (`checked`, `selected`, `on`, `focused`, `value`, …) is a property of the
+  stamped instance, not a separate palette row.
 - Layers box caps at 7 outer rows; overflow scrolls (topmost-first
   windowing), never squeezes the palette below its 8-row minimum chrome.
 - Minimum terminal 60×17 (`MIN_W`/`MIN_H`): the last row is the status

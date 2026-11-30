@@ -425,3 +425,86 @@ One gesture pushes at most one entry, at release (or on commit keys).
 | Layer add / delete / rename / reorder | 1 |
 | Pan | 0 |
 | Esc cancel | 0 |
+
+## 11. Widgets
+
+A widget is a live object, not paint: `WidgetInstance { id, kind, layer,
+rect, props, roles, parent }`. Its art is rendered at compose time by the
+kind registry in `src/widgets/`; the model stores no widget cells. Paint on
+the object's layer wins over its art. Undo snapshots the whole widget list.
+
+### 11.1 Module layout
+
+```
+src/widgets/
+  mod.rs        registry + public API (cells_for, render, flatten, aliases)
+  schema.rs     Field/FieldType/ListItem, per-kind field tables, normalize_props
+  skin.rs       Skin (glyph slots + role map), Style, built-in "omarchy"
+  cellbuf.rs    CellBuf, display-width text/clip, fit_line, border glyphs
+  kinds/        containers.rs, data.rs, controls.rs (the render fns)
+  migrate.rs    legacy catalog + bake, v1/v2 record migration
+```
+
+Public paths (`omaframe::widgets::render`, `cells_for`, `default_props`,
+`min_size`, …) are re-exported from `mod.rs`, so callers did not move.
+
+### 11.2 The kit
+
+| group | kinds |
+|---|---|
+| containers | `window`, `dialog`, `tabs`, `group` |
+| data | `list`, `table`, `tree`, `menu`, `menubar`, `statusbar`, `keyhints`, `breadcrumb` |
+| controls | `input`, `button`, `checkbox`, `radio`, `toggle`, `dropdown`, `slider`, `progress`, `sparkline`, `spinner`, `scrollbar`, `divider` |
+
+`panel` and `close` are load-time aliases (`window`, compact `button`).
+Containers parent a widget stamped fully inside them on the same layer.
+Single-row kinds resize horizontally only; the rest take both axes.
+
+### 11.3 Field schema
+
+Each kind declares `fields: &[Field { key, label, ty, default }]`:
+
+```rust
+enum FieldType { Text, Int { min, max }, Enum(&'static [&'static str]), Bool,
+                 List(ListItem) }
+enum ListItem  { Text, Int, Record(&'static [RecordCol]),
+                 TextOrRecord(&'static [RecordCol]) }
+```
+
+`normalize_props` runs on stamp and load: missing fields get their default,
+wrong types fall back to the default, integers clamp, lists truncate at 4096
+and unknown keys are kept (ignored). Legacy aliases are translated first
+(`on` → radio `selected`, `ascii` → style, a panel `style` → window `border`,
+`label` → input `value`/dropdown `value`, a progress label's `%` → `value`).
+`PropValue` gained `List` (strings/ints/records) and `Record` (object); v3
+files that only use Bool/Int/Text load unchanged.
+
+### 11.4 Skins and roles
+
+A `Skin` is a kind's glyph slots (`border.<style>.*`, `close.*`,
+`check.*`, `radio.*`, `toggle.*`, `progress.*`, `list.*`, `table.*`,
+`tree.*`, `menu.*`, `scroll.*`, `slider.*`, `spinner.*`, `spark.*`, …) plus
+a role map. A `Style` is `{ name, skins: kind → Skin, roles }`;
+`cells_for_style`, `widget_cells_styled`, `render_styled` and
+`render_styled_with_preview` take one. The built-in `omarchy` style keeps the
+historic glyphs and colours them as a real TUI (muted borders, accent titles,
+accent selection bars).
+
+Role resolution, highest first: instance `roles` → kind skin → style roles →
+kind default roles → `foreground`. `props.fg` paints body text and `props.bg`
+paints the background. Roles: `border`, `title`, `text`, `dim`, `accent`,
+`selected_fg`, `selected_bg`, `ok`, `warn`, `err`, `separator`, `fill`,
+`empty`, `thumb`, `track`, `cursor`, `placeholder`, `hotkey`, `mode_fg`,
+`mode_bg`, `bar_bg`, `header`, `close`. Renderers take every glyph from the
+skin and every colour from a role; nothing is hardcoded, so W-C's
+`~/.config/omaframe/styles/` can retheme the whole kit.
+
+### 11.5 Clipping and caps
+
+Rendering clamps `w`/`h` at `MAX_BAKE_DIM` (256). Every line is measured and
+truncated by display width (`unicode-width`), never by char count; wide glyphs
+are skipped whole. `CellBuf` clips at the rect, and spaces are only stored when
+they carry a background, so paint underneath reads through. Lists, tables,
+trees and menus show as many rows as fit and put an ellipsis in the last
+column when they overflow. 1×1 and hostile huge rects render without
+panicking.

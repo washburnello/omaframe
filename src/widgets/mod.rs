@@ -1,0 +1,1048 @@
+//! Widget objects: registry-driven live rendering plus legacy migration.
+//!
+//! A widget is a [`WidgetInstance`] in [`Document::widgets`]; its art is built
+//! at compose time, never stored in layers. [`render`] derives one overlay
+//! layer per document layer (a child's art wins over its parent's because the
+//! widget list is z-ordered). Hand paint on a layer always wins over that
+//! layer's overlay.
+//!
+//! Kinds are declared in [`kinds`] with their field schema ([`schema`]),
+//! glyph/role skin ([`skin`]) and render function. Kind state lives in
+//! [`WidgetInstance::props`]; colour roles resolve instance `roles` → skin
+//! roles → style roles → kind defaults.
+//!
+//! v1/v2 files stored widget art as layer cells. [`migrate_legacy`] bakes the
+//! old shape again, finds the layer holding that art, deletes only cells that
+//! still match and turns each record into an instance.
+
+mod cellbuf;
+mod kinds;
+mod migrate;
+pub mod schema;
+pub mod skin;
+
+use std::collections::{BTreeMap, HashSet};
+
+use crate::model::{Cell, Document, Layer, PaintColor, PropValue, Rect, WidgetInstance};
+
+use cellbuf::{Border, CellBuf};
+use skin::Skin;
+
+pub(crate) use migrate::migrate_legacy;
+pub use schema::{
+    default_props as schema_default_props, fields, normalize_props, ColType, DefaultValue, Field,
+    FieldType, ListItem, RecordCol, Scalar,
+};
+pub use skin::{default_style, Style};
+
+/// Maximum bake dimension (cells). Rendering clamps `w`/`h` here so a hostile
+/// or runaway resize can never allocate a `256×256`-plus cell vec.
+pub const MAX_BAKE_DIM: u32 = 256;
+
+/// Cell output of one render function.
+pub type RenderFn = fn(&RenderCtx, &mut CellBuf);
+
+/// One renderable widget kind.
+pub struct WidgetKind {
+    pub key: &'static str,
+    pub container: bool,
+    pub min_w: u32,
+    pub min_h: u32,
+    pub default_w: u32,
+    pub default_h: u32,
+    /// Offer the vertical resize axis (single-row kinds lock it).
+    pub resize_y: bool,
+    /// Last-resort role map when a loaded style omits a role.
+    pub roles: &'static [(&'static str, &'static str)],
+    pub render: RenderFn,
+}
+
+/// Render context: geometry, normalized props, skin and role resolution.
+pub struct RenderCtx<'a> {
+    pub kind: &'static str,
+    pub w: usize,
+    pub h: usize,
+    props: &'a BTreeMap<String, PropValue>,
+    roles: &'a BTreeMap<String, String>,
+    skin: &'a Skin,
+    style_roles: &'a BTreeMap<String, String>,
+    kind_roles: &'static [(&'static str, &'static str)],
+}
+
+impl RenderCtx<'_> {
+    pub fn text(&self, key: &str) -> &str {
+        self.props
+            .get(key)
+            .and_then(PropValue::as_str)
+            .unwrap_or("")
+    }
+
+    pub fn int(&self, key: &str) -> i64 {
+        self.props.get(key).and_then(PropValue::as_int).unwrap_or(0)
+    }
+
+    pub fn flag(&self, key: &str) -> bool {
+        self.props
+            .get(key)
+            .and_then(PropValue::as_bool)
+            .unwrap_or(false)
+    }
+
+    pub fn list(&self, key: &str) -> &[PropValue] {
+        static EMPTY: &[PropValue] = &[];
+        self.props
+            .get(key)
+            .and_then(PropValue::as_list)
+            .unwrap_or(EMPTY)
+    }
+
+    pub fn glyph(&self, slot: &str) -> &str {
+        self.skin.glyph(slot)
+    }
+
+    pub fn border(&self, style: &str) -> Border<'_> {
+        cellbuf::border(self.skin, style)
+    }
+
+    /// Foreground paint for a role.
+    pub fn fg(&self, role: &str) -> PaintColor {
+        if let Some(name) = self.roles.get(role) {
+            return PaintColor::theme(name);
+        }
+        if role == "text" {
+            if let Some(name) = self.props.get("fg").and_then(PropValue::as_str) {
+                return PaintColor::theme(name);
+            }
+        }
+        if let Some(name) = self.skin.role(role) {
+            return PaintColor::theme(name);
+        }
+        if let Some(name) = self.style_roles.get(role) {
+            return PaintColor::theme(name);
+        }
+        if let Some((_, name)) = self.kind_roles.iter().find(|(r, _)| *r == role) {
+            return PaintColor::theme(*name);
+        }
+        PaintColor::theme("foreground")
+    }
+
+    /// Background paint for a role, when the role names a background.
+    pub fn bg(&self, role: &str) -> Option<PaintColor> {
+        if let Some(name) = self.roles.get(role) {
+            return Some(PaintColor::theme(name));
+        }
+        if let Some(name) = self.skin.role(role) {
+            return Some(PaintColor::theme(name));
+        }
+        if let Some(name) = self.style_roles.get(role) {
+            return Some(PaintColor::theme(name));
+        }
+        self.kind_roles
+            .iter()
+            .find(|(r, _)| *r == role)
+            .map(|(_, name)| PaintColor::theme(*name))
+    }
+
+    /// The instance's `bg` prop, painted under every cell.
+    pub fn base_bg(&self) -> Option<PaintColor> {
+        self.props
+            .get("bg")
+            .and_then(PropValue::as_str)
+            .map(PaintColor::theme)
+    }
+
+    pub fn paint(&self, role: &str) -> (PaintColor, Option<PaintColor>) {
+        (self.fg(role), self.base_bg())
+    }
+
+    pub fn paint_on(&self, fg_role: &str, bg_role: &str) -> (PaintColor, Option<PaintColor>) {
+        (
+            self.fg(fg_role),
+            self.bg(bg_role).or_else(|| self.base_bg()),
+        )
+    }
+
+    pub fn paint_bar(&self, role: &str) -> (PaintColor, Option<PaintColor>) {
+        (self.fg(role), self.bg("bar_bg").or_else(|| self.base_bg()))
+    }
+}
+
+pub(super) fn record_text<'a>(rec: &'a BTreeMap<String, PropValue>, key: &str) -> &'a str {
+    rec.get(key).and_then(PropValue::as_str).unwrap_or("")
+}
+
+pub(super) fn record_int(rec: &BTreeMap<String, PropValue>, key: &str) -> i64 {
+    rec.get(key).and_then(PropValue::as_int).unwrap_or(0)
+}
+
+pub(super) fn record_bool(rec: &BTreeMap<String, PropValue>, key: &str) -> bool {
+    rec.get(key).and_then(PropValue::as_bool).unwrap_or(false)
+}
+
+const CONTAINER_ROLES: &[(&str, &str)] = &[
+    ("border", "yellow"),
+    ("title", "light_foreground"),
+    ("text", "foreground"),
+    ("dim", "dark_foreground"),
+    ("err", "red"),
+];
+
+const DATA_ROLES: &[(&str, &str)] = &[
+    ("border", "yellow"),
+    ("title", "light_foreground"),
+    ("text", "foreground"),
+    ("dim", "dark_foreground"),
+    ("selected_fg", "background"),
+    ("selected_bg", "accent"),
+    ("hotkey", "red"),
+    ("header", "light_foreground"),
+];
+
+const BAR_ROLES: &[(&str, &str)] = &[
+    ("text", "foreground"),
+    ("dim", "dark_foreground"),
+    ("accent", "accent"),
+    ("selected_fg", "background"),
+    ("selected_bg", "accent"),
+    ("hotkey", "red"),
+    ("mode_fg", "background"),
+    ("mode_bg", "accent"),
+    ("bar_bg", "lighter_background"),
+];
+
+const CONTROL_ROLES: &[(&str, &str)] = &[
+    ("text", "foreground"),
+    ("border", "light_foreground"),
+    ("accent", "accent"),
+    ("dim", "dark_foreground"),
+    ("ok", "green"),
+    ("err", "red"),
+    ("fill", "green"),
+    ("empty", "dark_foreground"),
+];
+
+const PROGRESS_ROLES: &[(&str, &str)] = &[
+    ("text", "foreground"),
+    ("dim", "dark_foreground"),
+    ("fill", "green"),
+    ("empty", "dark_foreground"),
+];
+
+const DIVIDER_ROLES: &[(&str, &str)] = &[("border", "selection"), ("title", "light_foreground")];
+
+macro_rules! kind {
+    ($key:literal, $container:expr, $min:expr, $default:expr, $resize_y:expr, $roles:expr, $render:path) => {
+        WidgetKind {
+            key: $key,
+            container: $container,
+            min_w: $min.0,
+            min_h: $min.1,
+            default_w: $default.0,
+            default_h: $default.1,
+            resize_y: $resize_y,
+            roles: $roles,
+            render: $render,
+        }
+    };
+}
+
+/// Every renderable kind, in Widgets-panel order.
+pub fn kinds() -> &'static [WidgetKind] {
+    static KINDS: &[WidgetKind] = &[
+        kind!(
+            "window",
+            true,
+            (2, 2),
+            (24, 5),
+            true,
+            CONTAINER_ROLES,
+            kinds::containers::render_window
+        ),
+        kind!(
+            "dialog",
+            true,
+            (12, 5),
+            (30, 7),
+            true,
+            CONTAINER_ROLES,
+            kinds::containers::render_dialog
+        ),
+        kind!(
+            "tabs",
+            true,
+            (3, 1),
+            (16, 1),
+            false,
+            CONTAINER_ROLES,
+            kinds::containers::render_tabs
+        ),
+        kind!(
+            "group",
+            true,
+            (2, 1),
+            (20, 3),
+            true,
+            CONTAINER_ROLES,
+            kinds::containers::render_group
+        ),
+        kind!(
+            "list",
+            false,
+            (3, 1),
+            (20, 6),
+            true,
+            DATA_ROLES,
+            kinds::data::render_list
+        ),
+        kind!(
+            "table",
+            false,
+            (4, 2),
+            (30, 6),
+            true,
+            DATA_ROLES,
+            kinds::data::render_table
+        ),
+        kind!(
+            "tree",
+            false,
+            (4, 2),
+            (24, 6),
+            true,
+            DATA_ROLES,
+            kinds::data::render_tree
+        ),
+        kind!(
+            "menu",
+            false,
+            (6, 3),
+            (18, 7),
+            true,
+            DATA_ROLES,
+            kinds::data::render_menu
+        ),
+        kind!(
+            "menubar",
+            false,
+            (4, 1),
+            (30, 1),
+            false,
+            BAR_ROLES,
+            kinds::data::render_menubar
+        ),
+        kind!(
+            "statusbar",
+            false,
+            (3, 1),
+            (40, 1),
+            false,
+            BAR_ROLES,
+            kinds::data::render_statusbar
+        ),
+        kind!(
+            "keyhints",
+            false,
+            (3, 1),
+            (40, 1),
+            false,
+            BAR_ROLES,
+            kinds::data::render_keyhints
+        ),
+        kind!(
+            "breadcrumb",
+            false,
+            (3, 1),
+            (30, 1),
+            false,
+            BAR_ROLES,
+            kinds::data::render_breadcrumb
+        ),
+        kind!(
+            "input",
+            false,
+            (3, 1),
+            (12, 1),
+            false,
+            CONTROL_ROLES,
+            kinds::controls::render_input
+        ),
+        kind!(
+            "button",
+            false,
+            (4, 1),
+            (8, 1),
+            false,
+            CONTROL_ROLES,
+            kinds::controls::render_button
+        ),
+        kind!(
+            "checkbox",
+            false,
+            (3, 1),
+            (9, 1),
+            false,
+            CONTROL_ROLES,
+            kinds::controls::render_checkbox
+        ),
+        kind!(
+            "radio",
+            false,
+            (3, 1),
+            (8, 1),
+            false,
+            CONTROL_ROLES,
+            kinds::controls::render_radio
+        ),
+        kind!(
+            "toggle",
+            false,
+            (2, 1),
+            (6, 1),
+            false,
+            CONTROL_ROLES,
+            kinds::controls::render_toggle
+        ),
+        kind!(
+            "dropdown",
+            false,
+            (4, 1),
+            (14, 1),
+            false,
+            CONTROL_ROLES,
+            kinds::controls::render_dropdown
+        ),
+        kind!(
+            "slider",
+            false,
+            (3, 1),
+            (20, 1),
+            false,
+            CONTROL_ROLES,
+            kinds::controls::render_slider
+        ),
+        kind!(
+            "progress",
+            false,
+            (3, 1),
+            (14, 1),
+            false,
+            PROGRESS_ROLES,
+            kinds::controls::render_progress
+        ),
+        kind!(
+            "sparkline",
+            false,
+            (2, 1),
+            (20, 1),
+            false,
+            PROGRESS_ROLES,
+            kinds::controls::render_sparkline
+        ),
+        kind!(
+            "spinner",
+            false,
+            (1, 1),
+            (12, 1),
+            false,
+            CONTROL_ROLES,
+            kinds::controls::render_spinner
+        ),
+        kind!(
+            "scrollbar",
+            false,
+            (1, 1),
+            (1, 5),
+            true,
+            CONTROL_ROLES,
+            kinds::controls::render_scrollbar
+        ),
+        kind!(
+            "divider",
+            false,
+            (2, 1),
+            (16, 1),
+            true,
+            DIVIDER_ROLES,
+            kinds::controls::render_divider
+        ),
+    ];
+    KINDS
+}
+
+/// Registry lookup by kind key.
+pub fn kind_for(key: &str) -> Option<&'static WidgetKind> {
+    kinds().iter().find(|k| k.key == key)
+}
+
+/// Smallest sensible `(w, h)` for a widget kind (cells). Unknown kinds →
+/// `(1, 1)`.
+pub fn min_size(kind: &str) -> (u32, u32) {
+    kind_for(kind).map_or((1, 1), |k| (k.min_w, k.min_h))
+}
+
+/// Default stamp size for a widget kind (cells).
+pub fn default_size(kind: &str) -> (u32, u32) {
+    kind_for(kind).map_or((8, 1), |k| (k.default_w, k.default_h))
+}
+
+/// True when a kind can be resized vertically (multi-row bakes).
+pub fn resizes_vertically(kind: &str) -> bool {
+    kind_for(kind).is_some_and(|k| k.resize_y)
+}
+
+/// True for kinds a widget can be nested inside.
+pub fn is_container(kind: &str) -> bool {
+    kind_for(kind).is_some_and(|k| k.container)
+}
+
+/// Default props for a freshly armed kind: schema defaults plus the base ink.
+pub fn default_props(kind: &str) -> BTreeMap<String, PropValue> {
+    let mut props = schema::default_props(kind);
+    schema::normalize_props(kind, &mut props);
+    props
+}
+
+/// Map deprecated kinds to their current name and translate their props.
+/// `panel` → `window`, `close` → `button` (compact `[X]`).
+pub fn canonicalize(kind: &str, props: &mut BTreeMap<String, PropValue>) -> String {
+    match kind {
+        "panel" => {
+            if !props.contains_key("border") {
+                if let Some(style) = props.get("style").and_then(PropValue::as_str) {
+                    let style = style.to_string();
+                    props.insert("border".to_string(), PropValue::Text(style));
+                }
+            }
+            props.remove("style");
+            "window".to_string()
+        }
+        "close" => {
+            let has_label = props
+                .get("label")
+                .and_then(PropValue::as_str)
+                .is_some_and(|s| !s.is_empty());
+            if !has_label {
+                props.insert("label".to_string(), PropValue::Text("X".to_string()));
+            }
+            props.insert("style".to_string(), PropValue::Text("compact".to_string()));
+            "button".to_string()
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Relative cells for `kind` at `w × h`, painted from `props` in the default
+/// style.
+pub fn cells_for(
+    kind: &str,
+    w: u32,
+    h: u32,
+    props: &BTreeMap<String, PropValue>,
+) -> Vec<((i32, i32), Cell)> {
+    cells_for_style(kind, w, h, props, default_style())
+}
+
+/// [`cells_for`] with an explicit style.
+pub fn cells_for_style(
+    kind: &str,
+    w: u32,
+    h: u32,
+    props: &BTreeMap<String, PropValue>,
+    style: &Style,
+) -> Vec<((i32, i32), Cell)> {
+    let Some(entry) = kind_for(kind) else {
+        return Vec::new();
+    };
+    let mut props = props.clone();
+    schema::normalize_props(kind, &mut props);
+    let fallback = Skin::default();
+    let skin = style.skin(kind).unwrap_or(&fallback);
+    let ctx = RenderCtx {
+        kind: entry.key,
+        w: w.clamp(1, MAX_BAKE_DIM) as usize,
+        h: h.clamp(1, MAX_BAKE_DIM) as usize,
+        props: &props,
+        roles: &BTreeMap::new(),
+        skin,
+        style_roles: &style.roles,
+        kind_roles: entry.roles,
+    };
+    let mut buf = CellBuf::new(ctx.w, ctx.h);
+    (entry.render)(&ctx, &mut buf);
+    buf.into_cells()
+}
+
+/// One widget's absolute cells at its current rect (default style).
+pub fn widget_cells(widget: &WidgetInstance) -> Vec<((i32, i32), Cell)> {
+    widget_cells_styled(widget, default_style())
+}
+
+/// [`widget_cells`] with an explicit style and the instance's role overrides.
+pub fn widget_cells_styled(widget: &WidgetInstance, style: &Style) -> Vec<((i32, i32), Cell)> {
+    let Some(entry) = kind_for(&widget.kind) else {
+        return Vec::new();
+    };
+    let mut props = widget.props.clone();
+    schema::normalize_props(&widget.kind, &mut props);
+    let fallback = Skin::default();
+    let skin = style.skin(&widget.kind).unwrap_or(&fallback);
+    let ctx = RenderCtx {
+        kind: entry.key,
+        w: widget.rect.w.clamp(1, MAX_BAKE_DIM) as usize,
+        h: widget.rect.h.clamp(1, MAX_BAKE_DIM) as usize,
+        props: &props,
+        roles: &widget.roles,
+        skin,
+        style_roles: &style.roles,
+        kind_roles: entry.roles,
+    };
+    let mut buf = CellBuf::new(ctx.w, ctx.h);
+    (entry.render)(&ctx, &mut buf);
+    buf.into_cells()
+        .into_iter()
+        .map(|((dx, dy), c)| {
+            (
+                (
+                    widget.rect.x.saturating_add(dx),
+                    widget.rect.y.saturating_add(dy),
+                ),
+                c,
+            )
+        })
+        .collect()
+}
+
+/// Derived overlay per document layer: `overlays[i]` holds layer `i`'s
+/// widget art. Never persisted.
+pub fn render(doc: &Document) -> Vec<Layer> {
+    render_with_preview(doc, &[])
+}
+
+/// [`render`] with widgets drawn at preview rects instead (live drag).
+pub fn render_with_preview(doc: &Document, preview: &[(u32, Rect)]) -> Vec<Layer> {
+    render_styled_with_preview(doc, default_style(), preview)
+}
+
+/// [`render`] with an explicit style.
+pub fn render_styled(doc: &Document, style: &Style) -> Vec<Layer> {
+    render_styled_with_preview(doc, style, &[])
+}
+
+/// [`render_styled`] with live preview rects.
+pub fn render_styled_with_preview(
+    doc: &Document,
+    style: &Style,
+    preview: &[(u32, Rect)],
+) -> Vec<Layer> {
+    let mut layers = vec![Layer::new(); doc.layers.len()];
+    for widget in &doc.widgets {
+        let rect = preview
+            .iter()
+            .find(|(id, _)| *id == widget.id)
+            .map_or(widget.rect, |(_, r)| *r);
+        let Some(target) = layers.get_mut(widget.layer) else {
+            continue;
+        };
+        let preview_widget = WidgetInstance {
+            rect,
+            ..widget.clone()
+        };
+        for ((x, y), cell) in widget_cells_styled(&preview_widget, style) {
+            target.set(x, y, cell);
+        }
+    }
+    layers
+}
+
+/// Topmost widget whose rendered art covers `(x, y)`, optionally restricted
+/// to one layer.
+pub fn widget_art_at(
+    doc: &Document,
+    x: i32,
+    y: i32,
+    layer: Option<usize>,
+) -> Option<&WidgetInstance> {
+    doc.widgets.iter().rev().find(|w| {
+        layer.is_none_or(|l| l == w.layer)
+            && cells_for(&w.kind, w.rect.w, w.rect.h, &w.props)
+                .iter()
+                .any(|((dx, dy), _)| {
+                    w.rect.x.saturating_add(*dx) == x && w.rect.y.saturating_add(*dy) == y
+                })
+    })
+}
+
+/// One patch per touched layer that bakes `ids` (and every descendant) into
+/// plain paint. The instance list is untouched.
+pub fn flatten_patches(doc: &Document, ids: &[u32]) -> Vec<(usize, Layer)> {
+    let mut wanted: HashSet<u32> = HashSet::new();
+    for id in ids {
+        for family in doc.widget_family(*id) {
+            wanted.insert(family);
+        }
+    }
+    let mut patches: Vec<(usize, Layer)> = Vec::new();
+    for widget in doc.widgets.iter().filter(|w| wanted.contains(&w.id)) {
+        let slot = match patches.iter().position(|(l, _)| *l == widget.layer) {
+            Some(i) => i,
+            None => {
+                patches.push((widget.layer, Layer::new()));
+                patches.len() - 1
+            }
+        };
+        let own = doc.layers.get(widget.layer).map(|nl| &nl.layer);
+        for ((x, y), cell) in widget_cells(widget) {
+            // Paint wins over widget art on screen, so flattening keeps it.
+            if own.and_then(|l| l.get(x, y)).is_some() {
+                continue;
+            }
+            patches[slot].1.set(x, y, cell);
+        }
+    }
+    patches
+}
+
+/// Flatten every widget in `doc` into its layer and drop the instances.
+pub fn flatten_doc(doc: &mut Document) -> bool {
+    let ids: Vec<u32> = doc.widgets.iter().map(|w| w.id).collect();
+    if ids.is_empty() {
+        return false;
+    }
+    for (layer, patch) in flatten_patches(doc, &ids) {
+        if let Some(nl) = doc.layers.get_mut(layer) {
+            nl.layer.apply(&patch);
+        }
+    }
+    doc.widgets.clear();
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn props(kind: &str, label: &str, style: &str) -> BTreeMap<String, PropValue> {
+        let mut props = default_props(kind);
+        props.insert("label".to_string(), PropValue::Text(label.to_string()));
+        props.insert("style".to_string(), PropValue::Text(style.to_string()));
+        props
+    }
+
+    fn row_of(kind: &str, w: u32, h: u32, p: &BTreeMap<String, PropValue>) -> String {
+        let mut s = vec![' '; w as usize];
+        for ((x, _), c) in cells_for(kind, w, h, p) {
+            if let Some(ch) = c.ch.chars().next() {
+                s[x as usize] = ch;
+            }
+        }
+        s.into_iter().collect()
+    }
+
+    #[test]
+    fn catalog_parses_all_kinds() {
+        assert!(kinds().len() >= 24, "kinds: {}", kinds().len());
+        for kind in [
+            "window",
+            "dialog",
+            "tabs",
+            "group",
+            "list",
+            "table",
+            "tree",
+            "menu",
+            "menubar",
+            "statusbar",
+            "keyhints",
+            "breadcrumb",
+            "input",
+            "button",
+            "checkbox",
+            "radio",
+            "toggle",
+            "dropdown",
+            "slider",
+            "progress",
+            "sparkline",
+            "spinner",
+            "scrollbar",
+            "divider",
+        ] {
+            assert!(kind_for(kind).is_some(), "missing {kind}");
+        }
+        // The legacy catalog still exists for v1/v2 migration.
+        assert!(migrate::spec("panel").is_some());
+        assert!(migrate::spec("close").is_some());
+    }
+
+    #[test]
+    fn render_button_exact_and_scaled() {
+        assert_eq!(
+            row_of("button", 8, 1, &props("button", "OK", "light")),
+            "[ OK ]  "
+        );
+        // Wider keeps the label and grows.
+        let cells = cells_for("button", 12, 1, &props("button", "OK", "light"));
+        assert!(cells.iter().all(|((x, _), _)| *x < 12));
+        assert!(cells.iter().any(|(_, c)| c.ch == "O"));
+        // Unknown kind → no art.
+        assert!(cells_for("nope", 8, 1, &BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn render_progress_fill_math() {
+        let mut p = props("progress", "", "light");
+        p.insert("value".to_string(), PropValue::Int(60));
+        let row = row_of("progress", 14, 1, &p);
+        assert_eq!(&row[..1], "[");
+        let fill = row.chars().filter(|c| *c == '█').count();
+        let track = row.chars().filter(|c| *c == '░').count();
+        assert_eq!(fill + track, 8);
+        assert!((fill as i32 - 5).abs() <= 1, "fill={fill} row={row}");
+        assert!(row.ends_with("60%"));
+    }
+
+    #[test]
+    fn render_window_reflow() {
+        let p = props("window", "Title", "rounded");
+        let cells = cells_for("window", 24, 5, &p);
+        let at = |x: usize, y: usize| -> Option<char> {
+            cells
+                .iter()
+                .find(|((cx, cy), _)| *cx as usize == x && *cy as usize == y)
+                .and_then(|(_, c)| c.ch.chars().next())
+        };
+        assert_eq!(at(0, 0), Some('╭'));
+        assert_eq!(at(23, 0), Some('╮'));
+        assert_eq!(at(0, 4), Some('╰'));
+        assert_eq!(at(23, 4), Some('╯'));
+        assert_eq!(at(0, 2), Some('│'));
+        assert_eq!(at(23, 2), Some('│'));
+        // Narrow window still has four corners.
+        let mut ascii = props("window", "T", "");
+        ascii.insert("border".to_string(), PropValue::Text("ascii".to_string()));
+        let cells = cells_for("window", 10, 3, &ascii);
+        let corners = cells.iter().filter(|(_, c)| c.ch == "+").count();
+        assert_eq!(corners, 4);
+    }
+
+    #[test]
+    fn render_scrollbar_and_divider_scale() {
+        let cells = cells_for("scrollbar", 1, 8, &props("scrollbar", "", "vertical"));
+        assert_eq!(cells.len(), 8);
+        assert_eq!(cells[0].1.ch, "▲");
+        assert_eq!(cells[7].1.ch, "▼");
+        let cells = cells_for("divider", 20, 1, &props("divider", "", "light"));
+        assert_eq!(cells.len(), 20);
+        assert!(cells.iter().all(|(_, c)| c.ch == "─"));
+    }
+
+    #[test]
+    fn fit_line_uses_display_width() {
+        assert_eq!(cellbuf::fit_line("漢", 4), "漢  ");
+        assert_eq!(crate::model::width_of(&cellbuf::fit_line("漢", 4)), 4);
+        assert_eq!(cellbuf::fit_line("漢漢漢", 4), "漢漢");
+        assert_eq!(cellbuf::fit_line("a漢b", 3), "a漢");
+        assert_eq!(cellbuf::fit_line("[ OK ]", 8), "[ OK ]  ");
+        assert_eq!(cellbuf::fit_line("─", 3), "───");
+    }
+
+    #[test]
+    fn render_scrollbar_vertical_honors_w() {
+        let narrow = cells_for("scrollbar", 1, 8, &props("scrollbar", "", "vertical"));
+        assert_eq!(narrow.len(), 8);
+        assert!(narrow.iter().all(|((x, _), _)| *x == 0));
+        assert_eq!(narrow[0].1.ch, "▲");
+        assert_eq!(narrow[7].1.ch, "▼");
+        let wide = cells_for("scrollbar", 3, 8, &props("scrollbar", "", "vertical"));
+        assert_eq!(wide.len(), 8);
+        assert!(
+            wide.iter().all(|((x, _), _)| *x == 1),
+            "centered: {:?}",
+            wide.iter().map(|((x, _), _)| x).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn render_scrollbar_horizontal_tiny() {
+        let row = |w: u32, style: &str| -> String {
+            row_of("scrollbar", w, 1, &props("scrollbar", "", style))
+        };
+        assert_eq!(row(1, "horizontal"), "◄");
+        assert_eq!(row(2, "horizontal"), "◄►");
+        assert_eq!(row(3, "horizontal"), "◄█►");
+        assert_eq!(row(5, "horizontal"), "◄█░░►");
+        assert_eq!(row(2, "ascii_horizontal"), "<>");
+        assert_eq!(row(4, "ascii_horizontal"), "<#->");
+    }
+
+    #[test]
+    fn render_scrollbar_vertical_tiny() {
+        let col = |h: u32, style: &str| -> String {
+            let mut s = vec![' '; h as usize];
+            for ((_, y), c) in cells_for("scrollbar", 1, h, &props("scrollbar", "", style)) {
+                s[y as usize] = c.ch.chars().next().unwrap();
+            }
+            s.into_iter().collect()
+        };
+        assert_eq!(col(1, "vertical"), "▲");
+        assert_eq!(col(2, "vertical"), "▲▼");
+        assert_eq!(col(3, "vertical"), "▲█▼");
+        assert_eq!(col(3, "ascii_vertical"), "^#v");
+    }
+
+    #[test]
+    fn min_size_covers_every_kind() {
+        let expected: &[(&str, u32, u32)] = &[
+            ("window", 2, 2),
+            ("dialog", 12, 5),
+            ("tabs", 3, 1),
+            ("group", 2, 1),
+            ("list", 3, 1),
+            ("table", 4, 2),
+            ("tree", 4, 2),
+            ("menu", 6, 3),
+            ("menubar", 4, 1),
+            ("statusbar", 3, 1),
+            ("keyhints", 3, 1),
+            ("breadcrumb", 3, 1),
+            ("input", 3, 1),
+            ("button", 4, 1),
+            ("checkbox", 3, 1),
+            ("radio", 3, 1),
+            ("toggle", 2, 1),
+            ("dropdown", 4, 1),
+            ("slider", 3, 1),
+            ("progress", 3, 1),
+            ("sparkline", 2, 1),
+            ("spinner", 1, 1),
+            ("scrollbar", 1, 1),
+            ("divider", 2, 1),
+        ];
+        for (kind, w, h) in expected {
+            assert_eq!(min_size(kind), (*w, *h), "min for {kind}");
+            let cells = cells_for(kind, *w, *h, &default_props(kind));
+            assert!(!cells.is_empty(), "{kind} empty at min");
+            for ((x, y), _) in &cells {
+                assert!(
+                    (0..(*w as i32)).contains(x) && (0..(*h as i32)).contains(y),
+                    "{kind} cell ({x},{y}) outside {w}x{h}"
+                );
+            }
+        }
+        assert_eq!(min_size("nope"), (1, 1));
+        assert_eq!(min_size(""), (1, 1));
+    }
+
+    #[test]
+    fn min_size_bakes_keep_structure() {
+        let glyphs = |kind: &str| -> Vec<char> {
+            let (w, h) = min_size(kind);
+            cells_for(kind, w, h, &default_props(kind))
+                .into_iter()
+                .map(|(_, c)| c.ch.chars().next().unwrap())
+                .collect()
+        };
+        let window: Vec<char> = cells_for("window", 2, 2, &props("window", "", "rounded"))
+            .into_iter()
+            .map(|(_, c)| c.ch.chars().next().unwrap())
+            .collect();
+        for corner in ['╭', '╮', '╰', '╯'] {
+            assert!(
+                window.contains(&corner),
+                "window lacks {corner}: {window:?}"
+            );
+        }
+        for kind in ["button", "input", "dropdown", "tabs", "progress"] {
+            let g = glyphs(kind);
+            assert!(g.contains(&'['), "{kind} lost [");
+            assert!(g.contains(&']'), "{kind} lost ]");
+        }
+        assert!(glyphs("progress").contains(&'█'));
+        let radio = glyphs("radio");
+        assert!(radio.contains(&'(') && radio.contains(&')'));
+        let check = glyphs("checkbox");
+        assert!(check.contains(&'[') && check.contains(&']'));
+        assert!(glyphs("divider").iter().all(|c| *c == '─'));
+    }
+
+    #[test]
+    fn render_clamps_huge_dims() {
+        let cells = cells_for("divider", u32::MAX, u32::MAX, &default_props("divider"));
+        assert_eq!(cells.len(), 256 * 256);
+        let cells = cells_for("window", 10000, 10000, &default_props("window"));
+        assert!(cells.len() <= 256 * 256);
+        assert!(cells
+            .iter()
+            .all(|((x, y), _)| (0..256).contains(x) && (0..256).contains(y)));
+        let cells = cells_for("button", 0, 0, &default_props("button"));
+        assert!(!cells.is_empty(), "zero dims clamp to 1, not empty");
+    }
+
+    #[test]
+    fn window_title_row_property() {
+        for style in ["rounded", "light", "heavy", "double", "ascii"] {
+            for w in 2..40u32 {
+                let mut p = default_props("window");
+                p.insert("border".to_string(), PropValue::Text(style.to_string()));
+                p.insert("label".to_string(), PropValue::Text("Title".to_string()));
+                let cells = cells_for("window", w, 3, &p);
+                assert!(
+                    cells.iter().all(|((x, _), _)| (*x as u32) < w),
+                    "w={w} style={style}"
+                );
+                let corners = cells
+                    .iter()
+                    .filter(|(_, c)| {
+                        matches!(
+                            c.ch.as_str(),
+                            "╭" | "╮"
+                                | "╰"
+                                | "╯"
+                                | "┌"
+                                | "┐"
+                                | "└"
+                                | "┘"
+                                | "┏"
+                                | "┓"
+                                | "┗"
+                                | "┛"
+                                | "╔"
+                                | "╗"
+                                | "╚"
+                                | "╝"
+                                | "+"
+                        )
+                    })
+                    .count();
+                assert!(corners >= 4, "corners w={w} style={style}: {corners}");
+            }
+        }
+    }
+
+    #[test]
+    fn render_label_and_colors() {
+        let mut p = props("checkbox", "no", "unchecked");
+        p.insert("fg".to_string(), PropValue::Text("red".to_string()));
+        let cells = cells_for("checkbox", 9, 1, &p);
+        assert_eq!(row_of("checkbox", 9, 1, &p), "[ ] no   ");
+        // The ink prop paints body text; structure keeps its role colour.
+        let label = cells
+            .iter()
+            .find(|((x, _), c)| *x == 4 && c.ch == "n")
+            .map(|(_, c)| c.fg.clone());
+        assert_eq!(label, Some(PaintColor::theme("red")));
+        let fg = PaintColor::theme("red");
+        assert!(cells.iter().any(|(_, c)| c.fg == fg));
+        // State props pick the glyphs.
+        let mut checked = props("checkbox", "no", "unchecked");
+        checked.insert("checked".to_string(), PropValue::Bool(true));
+        assert_eq!(row_of("checkbox", 9, 1, &checked), "[x] no   ");
+        let mut radio = props("radio", "on", "");
+        radio.insert("on".to_string(), PropValue::Bool(true));
+        let radio = row_of("radio", 9, 1, &radio);
+        assert!(radio.starts_with("(◉)"), "{radio}");
+        let mut button = props("button", "OK", "light");
+        button.insert("focused".to_string(), PropValue::Bool(true));
+        assert_eq!(row_of("button", 9, 1, &button), "[>OK<]   ");
+    }
+}

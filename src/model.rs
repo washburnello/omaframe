@@ -639,13 +639,17 @@ fn union_rect(a: &Rect, b: &Rect) -> Rect {
 }
 
 /// One widget property value. Kind state (checked, focused, value) is data,
-/// not a style string; colours and labels stay strings.
+/// not a style string; colours and labels stay strings. `List` holds string
+/// items or records (objects), which is how table rows, menus and segment
+/// bars are stored.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PropValue {
     Bool(bool),
     Int(i64),
     Text(String),
+    List(Vec<PropValue>),
+    Record(BTreeMap<String, PropValue>),
 }
 
 impl PropValue {
@@ -666,6 +670,20 @@ impl PropValue {
     pub fn as_int(&self) -> Option<i64> {
         match self {
             Self::Int(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    pub fn as_list(&self) -> Option<&[Self]> {
+        match self {
+            Self::List(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    pub fn as_record(&self) -> Option<&BTreeMap<String, Self>> {
+        match self {
+            Self::Record(map) => Some(map),
             _ => None,
         }
     }
@@ -1693,8 +1711,11 @@ fn file_widget_to_instance(
             )));
         }
     }
+    let mut props = fw.props.clone();
+    let kind = crate::widgets::canonicalize(&fw.kind, &mut props);
+    crate::widgets::normalize_props(&kind, &mut props);
     for key in ["fg", "bg"] {
-        if let Some(name) = fw.props.get(key).and_then(PropValue::as_str) {
+        if let Some(name) = props.get(key).and_then(PropValue::as_str) {
             if !is_theme_name(name) {
                 return Err(ModelError::BadColor(format!(
                     "widget {} {key} {name:?} is not a theme name",
@@ -1705,10 +1726,10 @@ fn file_widget_to_instance(
     }
     Ok(WidgetInstance {
         id: fw.id,
-        kind: fw.kind.clone(),
+        kind,
         layer,
         rect: Rect::new(fw.x, fw.y, fw.w, fw.h),
-        props: fw.props.clone(),
+        props,
         roles: fw.roles.clone(),
         parent: fw.parent,
     })
@@ -2312,7 +2333,7 @@ mod tests {
         );
         let mut props = crate::widgets::default_props("button");
         props.insert("label".to_string(), PropValue::Text("OK".to_string()));
-        props.insert("style".to_string(), PropValue::Text("light".to_string()));
+        props.insert("style".to_string(), PropValue::Text("bracket".to_string()));
         doc.widgets.push(WidgetInstance::new(
             7,
             "button",

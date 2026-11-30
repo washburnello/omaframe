@@ -132,8 +132,10 @@ their `{x, y, w, h}` or change `props`; do not add their art to `layers`.
   (e.g. brackets in `Frames`, letters in `Text`). A move is a rigid shift:
   never wrap, clamp or delete cells, even when they end up outside `grid` —
   the canvas is infinite and the loader preserves out-of-grid cells.
-- **Widget label** = set `props.label`. **Widget state** = `props.checked`,
-  `props.focused`, `props.on`, `props.ascii`, `props.value` (progress %).
+- **Widget label** = set `props.label`. **Widget state** = `props.checked`
+  (checkbox), `props.focused` (button/input/dropdown), `props.on` (toggle),
+  `props.selected` (radio/list/table/tree/menu), `props.value` (progress,
+  slider), `props.active` (tabs/menubar/breadcrumb).
   **Widget colour** = `props.fg` / `props.bg` (theme names; omit `bg` for
   transparent).
 - **Recolor** = change `fg` (or `bg`) in place. Coordinates and `ch`
@@ -220,13 +222,12 @@ single-line diff is the signal the move was clean and nothing else shifted.
 
 `widgets[]` holds live objects. Nothing about a widget's art is stored: the
 loader/save round-trip only carries the object, and every renderer composes
-its art from `kind`, `rect` and `props`.
+its art from `kind`, `rect`, `props` and `roles`.
 
 ```jsonc
 { "id": 2, "kind": "checkbox", "layer": "Frames",
   "x": 3, "y": 5, "w": 12, "h": 1,
-  "props": { "label": "Dark mode", "style": "light", "fg": "yellow",
-             "checked": true },
+  "props": { "label": "Dark mode", "fg": "yellow", "checked": true },
   "roles": {},
   "parent": 1 }
 ```
@@ -234,22 +235,70 @@ its art from `kind`, `rect` and `props`.
 - `id`: stable, unique in the document; selection and `parent` use it.
 - `layer`: a layer **name** (resolved on load). Put the object on the layer
   whose paint should be able to win over it.
-- `props`:
-  - `label` (string), `style` (string; border/template style).
-  - `fg` (theme name, default `foreground`), `bg` (theme name, omit for
-    transparent).
-  - `checked` (checkbox), `focused` (button/dropdown/tabs), `on` and
-    `ascii` (radio/toggle), `value` (progress percent 0-100; when absent the
-    label's trailing `%` drives the bar).
-- `roles`: theme-name overrides per role; reserved, empty for now.
-- `parent`: id of a containing `panel` that precedes it. A child always comes
-  after its parent in the array (array order is z-order). Moving the parent
-  moves the family in the editor; deleting/flattening it takes the family.
-- Kinds: `button`, `input`, `dropdown`, `radio`, `checkbox`, `toggle`,
-  `close`, `scrollbar`, `progress`, `divider`, `panel`, `tabs`.
-- Legacy v1/v2 files still load: each old `{kind,x,y,w,h,label,style}` record
-  is baked with the historical renderer, the layer whose cells match that bake
-  best is chosen, only matching cells are deleted (hand edits stay as paint),
-  and the colours are read from the matched art. `omaframe-export --open
-  FILE --flatten` writes a version with every widget baked into paint.
+- `props`: validated against the kind's field schema on load and stamp.
+  Missing fields get defaults, wrong types fall back to the default, integers
+  clamp, unknown keys are kept but ignored. `fg` (theme name, default
+  `foreground`) paints body text; `bg` (theme name, omit for transparent)
+  paints the whole background.
+- `roles`: per-instance role overrides (`role -> theme name`). Roles: `border`,
+  `title`, `text`, `dim`, `accent`, `selected_fg`, `selected_bg`, `ok`,
+  `warn`, `err`, `separator`, `fill`, `empty`, `thumb`, `track`, `cursor`,
+  `placeholder`, `hotkey`, `mode_fg`, `mode_bg`, `bar_bg`, `header`,
+  `close`. Resolution is instance `roles` → kind skin → style roles → kind
+  defaults; the built-in style is `omarchy` (muted borders, accent titles,
+  accent selection bars).
+- `parent`: id of a containing `window`, `dialog`, `tabs` or `group` that
+  precedes it. A child always comes after its parent in the array (array order
+  is z-order). Moving the parent moves the family in the editor;
+  deleting/flattening it takes the family.
+- Deprecated aliases map on load: `panel` → `window` (its `style` becomes
+  `border`), `close` → `button` with `{label:"X", style:"compact"}`.
+
+### 6.1 Kind fields
+
+Lists are JSON arrays of strings, or arrays of records (objects with named
+Text/Int/Bool columns). Defaults are what a fresh stamp gets.
+
+| kind | fields (default) |
+|---|---|
+| `window` | `label` ("Title"), `border` rounded\|light\|heavy\|double\|ascii ("rounded"), `close` box\|glyph\|none ("box"), `footer` (""), `padding` 0–8 (0) |
+| `dialog` | `label` ("Dialog"), `message` ("Are you sure?"), `border` ("rounded"), `buttons` [{label:"OK",focused:true},{label:"Cancel",focused:false}] |
+| `tabs` | `items` ["Tab1","Tab2"], `active` (0), `position` top\|bottom ("top"), `separator` pipe\|space\|none ("pipe"), `style` bracket\|plain\|boxed ("bracket") |
+| `group` | `label` ("Group"), `border` none\|rule\|box ("rule"), `collapsed` (false) |
+| `list` | `items` (5 sample files), `selected` (-1 = none), `scroll` (0), `marker` (true), `numbered` (false) |
+| `table` | `columns` [{title,w,align}], `rows` (strings split by `col_sep`, or records keyed by column title), `col_sep` ("|"), `header_rule` (true), `selected` (0) |
+| `tree` | `items` [{depth,label,expanded}], `selected` (0), `icons` (true) |
+| `menu` | `items` [{label,hotkey,sep}], `selected` (0), `border` (true) |
+| `menubar` | `items` ["File","Edit","View","Help"], `active` (0) |
+| `statusbar` | `segments` [{text,role}], `separator` ("│"), `mode` (true) |
+| `keyhints` | `hints` [{key,label}], `separator` ("  "), `align` left\|center\|right ("left") |
+| `breadcrumb` | `segments` ["src","widgets","mod.rs"], `active` (2), `separator` ("›") |
+| `input` | `value` (""), `placeholder` (""), `cursor` (true), `focused` (false), `style` bracket\|fill\|box\|plain ("bracket") |
+| `button` | `label` ("OK"), `focused` (false), `style` bracket\|rounded\|block\|compact ("bracket") |
+| `checkbox` | `label` ("yes"), `checked` (false) |
+| `radio` | `label` ("on"), `selected` (false), `style` unicode\|ascii ("unicode") |
+| `toggle` | `label` (""), `on` (false), `style` unicode\|ascii ("unicode") |
+| `dropdown` | `value` ("option"), `open` (false), `focused` (false) |
+| `slider` | `value` 0–100 (50), `thumb` block\|circle\|bar ("circle"), `ends` (true) |
+| `progress` | `value` 0–100 (50), `label` none\|percent\|inline ("inline"), `style` bar\|block\|segmented ("bar"), `text` ("") |
+| `sparkline` | `values` (ints), `style` blocks\|braille ("blocks") |
+| `spinner` | `preset` braille\|dots\|line\|arc ("braille"), `frame` (0), `label` ("") |
+| `scrollbar` | `axis` vertical\|horizontal ("vertical"), `thumb_pos` 0–100 (0), `thumb_len` 1–100 (20), `style` unicode\|ascii ("unicode") |
+| `divider` | `orientation` horizontal\|vertical ("horizontal"), `style` light\|heavy\|double\|ascii ("light"), `label` ("") |
+
+Sizes: `window` 24×5 (min 2×2), `dialog` 30×7 (12×5), `tabs` 16×1 (3×1),
+`group` 20×3 (2×1), `list` 20×6 (3×1), `table` 30×6 (4×2), `tree` 24×6
+(4×2), `menu` 18×7 (6×3), `menubar` 30×1 (4×1), `statusbar`/`keyhints` 40×1
+(3×1), `breadcrumb` 30×1 (3×1), `input` 12×1 (3×1), `button` 8×1 (4×1),
+`checkbox` 9×1 (3×1), `radio` 8×1 (3×1), `toggle` 6×1 (2×1), `dropdown`
+14×1 (4×1), `slider` 20×1 (3×1), `progress` 14×1 (3×1), `sparkline` 20×1
+(2×1), `spinner` 12×1 (1×1), `scrollbar` 1×5 (1×1), `divider` 16×1 (2×1).
+Single-row kinds resize horizontally only.
+
+Legacy v1/v2 files still load: each old `{kind,x,y,w,h,label,style}` record
+is baked with the historical renderer, the layer whose cells match that bake
+best is chosen, only matching cells are deleted (hand edits stay as paint),
+and the colours are read from the matched art. `omaframe-export --open
+FILE --flatten` writes a version with every widget baked into paint.
+
 
