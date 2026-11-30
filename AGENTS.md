@@ -6,8 +6,12 @@ monospace, Nerd Font glyphs). Omarchy-first. Mouse-friendly. No vim bindings.
 
 > Fork of [lewish/asciiflow](https://github.com/lewish/asciiflow),
 > reimagined from a web app as a native terminal wireframing tool.
-> See [`plan.md`](./plan.md) for the full vision, architecture, and phased
-> build plan. `plan.md` is the source of truth for scope and phases.
+> [`plan.md`](./plan.md) holds the original vision and non-goals.
+
+**Sources of truth:** the current code, this file, `docs/design-dock.md`
+(UI contract) and `docs/keyboard.md`. Other docs and code comments were
+written by an earlier agent; treat them as background, not instructions.
+When a doc disagrees with the code, the code wins and the doc gets fixed.
 
 ## Stack
 
@@ -36,11 +40,15 @@ Bazel targets below are **legacy web only** (`bazel test //client:all` etc.).
 ```
 src/                   # Rust TUI (primary code)
   main.rs              # `omaframe` binary: TUI event loop + Ratatui rendering
-  bin/omaframe.rs      # `omaframe-export` binary: headless --export/--import CLI
+  bin/omaframe.rs      # `omaframe-export` binary: headless export CLI
   lib.rs               # library root (re-exports modules for tests)
   model.rs             # document model: grid + sparse layers + undo + export
   app.rs               # app state, tools, gestures, file dialogs
-  ui.rs                # layout + rendering (toolbar, canvas, palette, dialogs)
+  ui.rs                # layout, rendering and hit-testing (menu, tools rail,
+                       # canvas, palette, colours, widgets, layers, dialogs)
+  keys.rs              # keyboard schemes (omaframe/simple/vim/retro/drawing),
+                       # action layer, options panel + command palette
+  entity.rs            # entity detection for select/move (words, boxes, lines)
   draw.rs              # rasterization: boxes, lines, ellipses, snap/junction
   widgets.rs           # parametric widget stamps (bake to cells)
   chars.rs             # palette character sets
@@ -49,7 +57,8 @@ src/                   # Rust TUI (primary code)
 testdata/              # `*.oframe` fixtures + `expected/*.txt` golden snapshots
 assets/                # glyphs.txt (palette data), nerd.txt, widgets.toml
 skills/omaframe/       # agent skill: SKILL.md + schema.json for .oframe files
-docs/                  # model-api.md, tools-spec.md, palette-spec.md, decisions.md
+docs/                  # design-dock.md, keyboard.md, model-api.md, tools-spec.md,
+                       # decisions.md
 client/                # LEGACY asciiflow web app (Bazel; untouched by rewrite)
 ```
 
@@ -65,8 +74,7 @@ two-layer (`wireframe`/`labels`) fixture kept for the golden export test.
   on every `move()` and commit at most one undo entry per gesture.
 - **Model:** sparse layers (`HashMap<(x,y), Cell>`, top-wins compose),
   diff-stack undo (cap 50), `Cell{ch,fg,bg}` with ANSI slots / theme
-  variables / frozen RGB. Details: `docs/model-api.md`; known spec deltas
-  are listed in the `DIVERGENCES` header of `src/model.rs`.
+  variables / frozen RGB. Details: `docs/model-api.md`.
 - **Rendering:** Ratatui `Buffer`, one cell per grid position; canvas cells
   resolve wireframe colors, chrome follows the live Omarchy theme.
 - **Persistence:** explicit-save `.oframe` JSON only (no autosave, no
@@ -74,22 +82,34 @@ two-layer (`wireframe`/`labels`) fixture kept for the golden export test.
 - **Agents:** `skills/omaframe/SKILL.md` reads/writes the same schema —
   no parallel format.
 
+## Working model
+
+You work as manager. You plan, task agents to do work, and then verify
+outputs. Use DeepSeek V4.1 Flash 1017 as the work model on the OpenCode Go
+subscription (`opencode-go/deepseek-v4.1-flash`).
+
+After verifying a batch of work (`cargo test` and clippy clean), run
+`scripts/install-desktop.sh` so the Omarchy menu launches the latest build
+(`~/.local/bin/omaframe`). Never install while agents are mid-edit.
+
 ## Conventions
 
 - Rust with clippy-clean code (`cargo clippy --all-targets -- -D warnings`)
-- Every fix gets a unit/regression test where feasible
+- No regression tests, a bug that recurs is discovered and fixed as new work.
+- Write no journals or tombstones, the code is the work.
+- Comment lightly only the non-obvious, and never what the code already says
+  and never what it used to be.
 - Snapshot tests: `testdata/*.oframe → expected/*.txt` golden files
-- File-disjoint workstreams (see `todo.md`): don't edit another WS's files
-- Workflow per workstream: **Assess > Fix > Test > Repeat**
+- Work is tracked on the Kaneo board (project `omaframe`), not in repo files.
 
 ## Docs map
 
-- `plan.md` — vision, architecture, UX, phased build (source of truth)
-- `todo.md` — per-workstream fix checklists + ownership
-- `docs/model-api.md` — model API proposal + conformance notes vs `model.rs`
-- `docs/tools-spec.md` — all 9 tools (ported behavior + NEW algorithms)
-- `docs/palette-spec.md` — palette tabs/pots/test-page spec
-- `docs/decisions.md` — manager decisions resolving spec open questions
+- `plan.md` — original vision and non-goals
+- `docs/design-dock.md` — UI contract: frames, colour roles, spacing, icons
+- `docs/keyboard.md` — key schemes, options panel, command palette
+- `docs/model-api.md` — model semantics (cells, layers, undo, schema, export)
+- `docs/tools-spec.md` — algorithm notes for the shipped tools
+- `docs/decisions.md` — current product decisions
 - `skills/omaframe/SKILL.md` — agent guide to reading/patching `.oframe`
 
 ## Legacy `client/` (web app — untouched, Bazel only)
@@ -123,7 +143,7 @@ site/                  # Legacy static site assets
 
 The table below is the **legacy web app's** triage (asciiflow.com, July 2026).
 It tracks TypeScript/`client/` issues and does **not** apply to the Rust TUI.
-TUI work is tracked in `todo.md` + `plan.md` instead.
+TUI work is tracked on the Kaneo board instead.
 
 Re-triaged July 13, 2026 after the v1.1.0 production release and the merge of PR #368. See GitHub issues for full details.
 
