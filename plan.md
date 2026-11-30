@@ -2,7 +2,7 @@
 
 > Fork of [lewish/asciiflow](https://github.com/lewish/asciiflow) reimagined as the best
 > wireframing app for building TUI applications. Omarchy-first. Mouse-friendly.
-> No vim bindings. Clean, simple, intuitive.
+> One built-in key scheme, no modal editing. Clean, simple, intuitive.
 
 ## Vision
 
@@ -14,14 +14,15 @@ Design principles:
 
 1. **What you draw is what the terminal renders.** 1 cell = 1 character. No
    pixel canvas, no fake zoom, no proportional fonts on the canvas.
-2. **Omarchy-first, canvas-exempt.** The app chrome follows the live Omarchy
-   theme (`colors.toml`). The canvas shows *your wireframe's own* ANSI-16
-   colors, plus a light/dark preview toggle so you can check contrast.
+2. **Omarchy-first.** The app chrome follows the live Omarchy theme
+   (`colors.toml`). Canvas cells store theme colour names (`accent`, `red`,
+   `muted`…) that resolve against the same live theme, so a wireframe
+   recolours with the theme; a light/dark preview toggle checks contrast.
 3. **Paint-program mental model, not CAD.** Foreground pot + background pot,
    pencil, eyedropper, big scrolling Palette — borrowed from Playscii, not
    from Figma.
 4. **Mouse-first.** Click, drag, handles, scroll. Keyboard is shortcuts +
-   command palette (`Ctrl-K`), never modal vim bindings.
+   command palette (`Ctrl-K`), one built-in key scheme with no modal editing.
 5. **Agent-native.** Every wireframe is a `.oframe` file an agent can
    read, diff, generate, and modify, plus one-shot text export for pasting
    into a chat window.
@@ -45,8 +46,8 @@ Design principles:
 - **Layers are a stack, not modes.** Paint goes to one active layer; the
   screen shows the stack composed top-wins, and transparency is simply the
   absence of a cell.
-- **Chrome and canvas are separate colour systems.** Chrome follows the live
-  Omarchy theme; canvas cells keep the wireframe's own colours.
+- **One colour system.** Chrome and canvas both resolve theme variables
+  against the live Omarchy theme; nothing stores a fixed colour.
 - **The canvas is infinite.** Scrolling and panning are unbounded; the
   document's grid is a starting frame and export minimum, not a fence.
 - **Text is for agents too.** `.txt` export is the paste-into-a-chat form;
@@ -56,8 +57,9 @@ Design principles:
 
 - No Electron, no Tauri webview, no browser build as a primary target.
 - No grid snapping — the character cell *is* the grid.
-- No truecolor/RGB canvas in v1. ANSI-16 only (`color0`–`color15` from the
-  active Omarchy theme). RGB is an explicitly deferred post-v1 item.
+- No fixed RGB canvas and no raw ANSI slots: theme-variable colours only
+  (`foreground`, `red`, `accent`, … from the active Omarchy theme, resolved
+  live); v1 integer slots are read-only legacy.
 - No multi-user collaboration (PabloDraw-style). Local-first single user.
 - No animation/onion-skinning (Playscii-style). Static wireframes only.
 

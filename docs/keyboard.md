@@ -1,24 +1,23 @@
 # Keyboard control
 
-omaframe can be driven entirely from the keyboard. The mouse stays available,
-but every workflow (cursor, drawing, paint, layers, widgets, files, panels)
-has a key path.
+omaframe can be driven entirely from the keyboard with one built-in key map.
+There are no modal editing modes: letters pick tools, the Text tool owns typing
+while a text session is live, and the command palette runs everything else. The
+mouse stays available.
 
-The active **keyboard scheme** is chosen in the Options panel (`Ctrl-,`) and
-persisted to `~/.config/omaframe/options`. Press `Ctrl-K` any time for the
-command palette, which lists every action regardless of scheme. Press `F3`
-for an in-app cheat sheet of the universal chords plus the active scheme.
+Press `Ctrl-K` any time for the command palette, which lists every action
+including each tool. Press `F3` for the in-app cheat sheet.
 
-Modifier chords (`Ctrl-…`) always work, in every scheme. Some terminals
-(e.g. `foot`) cannot encode `Ctrl-,`; use `F2` for Options there.
+Modifier chords (`Ctrl-…`) always work. Some terminals (e.g. `foot`) cannot
+encode `Ctrl-,`; use `F2` for Options there.
 
-## Universal keys (every scheme)
+## Core keys
 
 | Key | Action |
 |---|---|
 | `Ctrl-K` / `F1` | command palette (run anything) |
-| `Ctrl-,` / `F2` | options panel (F2 works when a terminal can't send Ctrl-,) |
-| `F3` | keyboard cheat sheet (this document, in-app) |
+| `Ctrl-,` / `F2` | options panel |
+| `F3` | keyboard cheat sheet |
 | `Ctrl-S` / `Ctrl-Shift-S` | save / save as |
 | `Ctrl-O` / `Ctrl-N` | open / new |
 | `Ctrl-E` | export selection (or whole doc) to clipboard |
@@ -26,139 +25,88 @@ Modifier chords (`Ctrl-…`) always work, in every scheme. Some terminals
 | `Ctrl-C` / `Ctrl-X` / `Ctrl-V` | copy / cut / paste (selection) |
 | `Ctrl-A` | select all |
 | `Ctrl-P` | toggle dark/light preview |
+| `Ctrl-T` | highlight the Tools panel and its keys |
 | `Ctrl-Q` | quit |
-| `Ctrl-T` | tool-picker focus (next letter picks a tool) |
 | `Tab` / `Shift-Tab` | next / previous layer |
-| `Esc` | cancel a stroke, or clear the selection |
+| `PageUp` / `PageDown` | previous / next palette tab |
+| `Arrows` | move the cursor |
+| `Space` / `Enter` | primary click (start / finish a stroke) |
+| `Shift-Space` | secondary click (same as right-click) |
+| `Esc` | cancel a gesture / end a text session |
 | `Delete` / `Backspace` | delete cell / selection |
 
 Directional keys and `Shift`-modified mouse both work everywhere.
 
-## Schemes
+## Tools
 
-Digits `1`–`9` then `0` select the first ten rail tools in rail order —
-pencil, erase, box, line, color, fill, dropper, text, select, move. The
-eleventh rail tool, `pan`, has no digit: reach it with `Ctrl-T` or the
-command palette. In `vim` the digits stop at `9`, because `0` is line start.
+One lowercase letter per tool, always:
 
-### `simple` — arrow-first, no advanced editor
-
-Arrows move; `Space` or `Enter` is the primary click (draw/commit);
-`Shift-Space` is the secondary click (same as right-click: pick char/bg,
-square-force a Box/Line); `Delete`/`Backspace` erase.
-
-| Keys | Action |
+| Key | Tool |
 |---|---|
-| `p e b l c f d t s m` | pencil / erase / box / line / color / fill / dropper / text / select / move |
-| `1`–`9`, `0` | tools in rail order |
-| `[` `]` | previous / next palette tab |
-| `,` `.` | previous / next palette character |
-| `=` `-` | cycle foreground / background |
-| `\` | swap fg/bg pots |
-| `r` | cycle box style (light → heavy → double → rounded → ascii) |
-| `h` | toggle axis-first lock |
-| `g` | toggle preview |
-| `w` / `W` | next / previous widget kind |
-| `u` / `U` | undo / redo |
-| `a` | select all |
-
-### `vim` — hjkl + modes
-
-Arrows also work.
-
-| Keys | Action |
-|---|---|
-| `h j k l` | move left / down / up / right |
-| `i` | pencil (insert) |
-| `x` | delete cell/selection |
-| `r` | box |
-| `v` | select |
+| `p` | pencil |
+| `e` | erase |
+| `b` | box |
+| `l` | line |
+| `f` | fill |
+| `i` | dropper |
 | `t` | text |
-| `Space` / `Enter` | draw / commit |
-| `y` `d` `p` | copy / cut / paste |
-| `u` / `U` | undo / redo |
-| `a` `c` | select all / clear selection |
-| `n` / `N` | next / previous layer |
-| `f` | cycle box style |
-| `g` / `G` | cursor to origin / center cursor |
-| `0` / `$` | line start / line end |
-| `1`–`9` | tools by number (rail order) |
-| `/` | palette search |
-| `:` | command palette |
-
-### `retro` — QAOP + fire (8-bit emulator)
+| `s` | select |
+| `m` | move |
+| `c` | color |
+| `h` | pan |
 
 | Keys | Action |
 |---|---|
-| `Q A O P` | up / down / left / right |
-| `Space` / `Enter` | fire (draw / commit) |
-| `n e b l f d t s m c` | pencil / erase / box / line / fill / dropper / text / select / move / color |
-| `1`–`9`, `0` | tools |
-| `x` | swap pots |
-| arrows | also move |
-
-### `drawing` — Aseprite/Photoshop letters
-
-| Keys | Action |
-|---|---|
-| `B` | pencil (brush) |
-| `E` | eraser |
-| `G` | fill (paint bucket) |
-| `L` | line |
-| `U` / `R` | rectangle (box) |
-| `T` | text |
-| `I` | eyedropper |
-| `M` | marquee (select) |
-| `V` | move |
-| `X` | swap fg/bg |
-| `[` `]` | previous / next palette character |
-| `-` `=` | cycle fg / bg |
-| `A` | select all |
-| `W` | next widget |
-| `Space` / `Enter` | draw / commit |
-
-### `omaframe` — native
-
-The original mouse-first mapping: arrows move the cursor, letters are not
-intercepted (pencil chars and text type as before). Set **arrows draw** in
-Options to have arrows follow a live stroke for keyboard drawing.
-
-This is the one scheme where `Space` is not always a click: with Text it
-types, and with Pencil it picks the blank/transparent character.
-
-| Keys | Action |
-|---|---|
-| `Space` / `Enter` | primary click (any tool but Text and Pencil) |
-| `Shift-Space` | secondary click (any tool but Text and Pencil) |
-| `Space` (pencil) | pick the blank/transparent char |
-| `L` | cycle box style |
-| `A` | toggle arrowheads |
+| `B` | box: toggle square lock |
+| `L` | line: toggle axis-first lock |
 | `[` `]` | previous / next palette tab |
+| `/` | focus palette search |
+
+Typed letters never set the pencil character. Choose it by clicking the
+palette or with `/` search.
+
+While a Text session is live the whole keyboard belongs to the text: letters,
+digits and `Space` type, `Enter` commits, `Shift-Enter` inserts a newline, and
+`Esc` ends the session.
+
+## Palette-only actions
+
+These have no bare key; use `Ctrl-K`, the rail, or the palette panel:
+
+- cycle box style and toggle arrowheads
+- bold / italic text toggles
+- previous / next palette character
+- next / previous widget kind, stamp armed widget
+- layer add / delete / rename / visibility
+- file and preview actions
 
 ## Workflows
 
-**Draw a box/line:** pick the tool, move to the start, `Space` (anchor),
-move with the arrows (the preview follows), `Space` again to commit.
+**Draw a box/line:** press `b` or `l`, move to the start, `Space` (anchor),
+move with the arrows (the preview follows), `Space` again to commit. `B` locks
+a box square; `L` makes a line axis-first.
 
 **Pencil/erase freehand:** `Space` starts, arrows paint as you move, `Space`
-ends.
+ends. Pick the pencil character from the palette first.
 
-**Flood fill / dropper:** pick the tool, move, `Space`.
+**Flood fill / dropper:** press `f` or `i`, move, `Space`.
 
-**Text:** pick text, `Space` to place the caret, type, `Enter` commits
-(`Shift-Enter` newline), `Esc` commits.
+**Text:** press `t`, `Space` to place the caret, type, `Enter` commits
+(`Shift-Enter` for a newline), `Esc` ends the session.
 
-**Select and move:** pick select/move, `Space` to start the rubber band,
+**Select and move:** press `s` or `m`, `Space` to start the rubber band,
 arrows extend it, `Space` ends. `Ctrl-A` selects all, `Ctrl-X` / `Ctrl-V`
 move by cut-paste, `Delete` clears.
 
-**Color:** `=`/`-` cycle the pots, `\` (or `X` in drawing) swaps them, the
-dropper tool copies fg (`Space`) or bg (`Space` with secondary, see Options).
+**Color:** `Ctrl-F` / `Ctrl-B` cycle the foreground / background pots;
+right-click a canvas cell to pick its colors, or use the dropper (`i`).
+`Ctrl-K` has swap pots.
 
-**Layers:** `Tab`/`Shift-Tab` cycle; command palette has add / delete /
+**Layers:** `Tab` / `Shift-Tab` cycle; the command palette has add / delete /
 rename / toggle visibility.
 
-**Widgets:** `w`/`W` arm a kind, `Space` stamps it at the cursor.
+**Widgets:** arm a kind from the Widgets panel, then `Space` stamps it at the
+cursor.
 
 **Files:** `Ctrl-S`, `Ctrl-O`, `Ctrl-N`, `Ctrl-Q`.
 
@@ -205,16 +153,14 @@ immediately.
 
 | Option | Meaning |
 |---|---|
-| keyboard scheme | omaframe / simple / vim / retro / drawing |
 | wrap cursor at edges | cursor wraps instead of stopping |
 | confirm quit when clean | always show Save/Discard/Cancel on quit |
 | mouse enabled | process mouse events (keyboard unaffected) |
-| arrows draw (native scheme) | native arrows follow a live stroke |
 | keep search focused | stay in palette search after picking a glyph |
 
 ## Command palette
 
-`Ctrl-K` (or `:` in vim) opens a filter box. Type to filter action names
+`Ctrl-K` (or `F1`) opens a filter box. Type to filter action names
 (`Up`/`Down` or `Ctrl-P`/`Ctrl-N` to move), `Enter` runs the highlighted
-action, `Esc` closes. It is the guaranteed path to every operation in every
-scheme.
+action, `Esc` closes. It is the guaranteed path to every operation, including
+all tools and every action that has no bare key.

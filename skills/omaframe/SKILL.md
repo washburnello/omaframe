@@ -20,7 +20,7 @@ Top-level object:
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `version` | integer | yes | Always `1` in v1. |
+| `version` | integer | yes | `2` (current). `1` still loads: integer colour slots become theme names. |
 | `name` | string | yes | Wireframe name, e.g. `"settings-panel"`. |
 | `grid` | `{w, h}` | yes | Grid size in cells. 1 cell = 1 terminal character. 500x200 is an advisory soft cap; larger files load. |
 | `layers` | array | yes | Bottom layer first. Default trio: `Background` + `Frames` (structure) + `Text` (labels). |
@@ -45,12 +45,15 @@ Cell: `{x, y, ch, fg, bg}`.
   Never store `null`, `""`, or `" "` — a missing
   entry already means "transparent" (sparse storage, like a map; at most one
   entry per `(x, y)` per layer).
-- `fg`: a live ANSI slot `0`–`15` (follows the active theme), a live
-  Omarchy theme variable (`"red"`, `"background"`, `"accent"`, … — also
-  follows the theme; this is how the Colors panel paints), or a frozen
-  truecolor hex `"#rrggbb"` (legacy files only, never re-tinted).
-- `bg`: `-1` = transparent (no background paint), else like `fg`
-  (slot, theme variable, or frozen hex).
+- `fg`: a live Omarchy theme variable name (`"red"`, `"foreground"`,
+  `"background"`, `"accent"`, …), resolved against the active theme at
+  render/export so the wireframe re-tints on theme switch. That is the only
+  colour form: no hex, no raw ANSI slots.
+- `bg`: `null` = transparent (no background paint), else a theme variable
+  name like `fg`.
+- Legacy v1 files may hold integer slots `0`–`15` (and `bg: -1`): the loader
+  converts them to exact theme names and the next save writes v2. Do not
+  write integers or hex.
 - `bold` / `italic`: optional text attributes (text tool toggles).
   Omitted = false; omit them on write unless true.
 
@@ -122,9 +125,8 @@ its baked cells.
   when they end up outside `grid` — the canvas is infinite and the loader
   preserves out-of-grid cells.
 - **Recolor** = change `fg` (or `bg`) in place. Coordinates and `ch`
-  stay identical. Example: selected-state highlight = `fg 7` -> `fg 6`.
-  Integer slots and theme-variable names are live (follow the theme);
-  `"#rrggbb"` strings are frozen RGB (legacy).
+  stay identical. Example: selected-state highlight = `"foreground"` ->
+  `"cyan"`. Use theme variable names only; never slots or hex.
 - **Label** = append cells to the topmost text layer (`Text`): one cell per
   character, starting at the label's `(x, y)`, skipping spaces (transparent —
   do not store them). Overwriting border cells underneath is expected and
@@ -153,11 +155,11 @@ confirm only the intended lines changed.
    the curated set, say so explicitly, and never use it for load-bearing
    structure (borders, alignment).
 5. **One entry per (x, y) per layer.** A layer is a map. Duplicates are a bug.
-6. **Colors are slots, variables, or hex.** `fg` is `0`–`15`, a theme
-    variable name (`"red"`, …), or `"#rrggbb"`; `bg` adds `-1` for
-    transparent. Prefer theme variables for anything that should re-tint
-    with the theme. `bg: -1` unless you mean to paint a background swatch.
-    The demo uses integer slots only.
+6. **Colours are theme variables.** `fg` is a theme variable name
+    (`"red"`, `"foreground"`, …); `bg` is the same or `null` for
+    transparent. Colours re-tint with the active theme. Never write
+    integer slots or hex — v1 integers are read-only legacy. `bg: null`
+    unless you mean to paint a background swatch.
 7. **Round-trip check.** After patching, validate the JSON parses, re-export
    text, and confirm the diff is exactly what you intended.
 

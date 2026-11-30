@@ -17,7 +17,9 @@ pub const COMPONENT_LIMIT: usize = 4000;
 pub const TRACE_LIMIT: usize = 1000;
 
 /// Foreground for redrawn connector cells without a known source color.
-const CONN_FG: PaintColor = PaintColor::Ansi(7);
+fn conn_fg() -> PaintColor {
+    PaintColor::theme("foreground")
+}
 
 // Unit direction vectors.
 pub const UP: (i32, i32) = (0, -1);
@@ -717,7 +719,7 @@ pub fn trace_box_attachments(layer: &Layer, rect: &Rect) -> Vec<Attachment> {
 /// `exclude_end`). Cells in `blocked` (the moved box footprint) are skipped
 /// so the moved box always wins, and each painted cell keeps the color of the
 /// original connector cell at that coordinate when one is known
-/// (`colors`), falling back to [`CONN_FG`].
+/// (`colors`), falling back to [`conn_fg`].
 fn draw_straight_into(
     layer: &mut Layer,
     from: (i32, i32),
@@ -746,14 +748,14 @@ fn draw_straight_into(
 }
 
 /// `(fg, bg)` for a redrawn connector cell: the original run cell's colors
-/// when `(x, y)` is a known run coordinate, else the neutral [`CONN_FG`].
+/// when `(x, y)` is a known run coordinate, else the neutral [`conn_fg`].
 fn connector_colors(
     colors: &HashMap<(i32, i32), Cell>,
     p: (i32, i32),
 ) -> (PaintColor, Option<PaintColor>) {
     match colors.get(&p) {
         Some(c) => (c.fg.clone(), c.bg.clone()),
-        None => (CONN_FG.clone(), None),
+        None => (conn_fg(), None),
     }
 }
 
@@ -781,7 +783,7 @@ fn corner_for(a: (i32, i32), b: (i32, i32)) -> &'static str {
 /// an arrow head, which is re-pointed to match the new approach direction
 /// (original cell colors preserved in both cases). Straight legs and the bend
 /// preserve the color of the original run cell at their coordinate when known
-/// (`colors`), falling back to [`CONN_FG`].
+/// (`colors`), falling back to [`conn_fg`].
 fn draw_connector(
     layer: &mut Layer,
     from: (i32, i32),
@@ -843,7 +845,7 @@ fn draw_connector(
 /// moved box's new footprint are skipped in the connector layer, so a
 /// connector crossing or ending inside the moved box never overwrites it.
 /// Redrawn cells keep the original run cell's color where their coordinate is
-/// unchanged, falling back to [`CONN_FG`]. An arrow pointing into the box
+/// unchanged, falling back to [`conn_fg`]. An arrow pointing into the box
 /// rides along; a far-end arrow is re-pointed along the new approach.
 pub fn move_box_parts(
     layer: &Layer,
@@ -891,7 +893,7 @@ pub fn move_box_parts(
 
     // Original colors of the connector runs, keyed by coordinate, so redrawn
     // cells that stay put keep their palette instead of flattening to
-    // [`CONN_FG`].
+    // [`conn_fg`].
     let mut run_colors: HashMap<(i32, i32), Cell> = HashMap::new();
     for att in atts {
         for cell in &att.run {
@@ -928,9 +930,9 @@ pub fn move_box_parts(
             let (fg, bg) = match att.run.first() {
                 Some(head) => match layer.get(head.0, head.1) {
                     Some(c) => (c.fg, c.bg),
-                    None => (CONN_FG.clone(), None),
+                    None => (conn_fg(), None),
                 },
-                None => (CONN_FG.clone(), None),
+                None => (conn_fg(), None),
             };
             if !footprint.contains(&new_anchor) {
                 conn_part.set(
@@ -1122,7 +1124,7 @@ pub fn move_line_patch(
         if att.direction == opp {
             for i in 1..=units {
                 let p = step_n(att.source, dir, i);
-                patch.set(p.0, p.1, Cell::new(straight_for(dir), CONN_FG.clone(), None));
+                patch.set(p.0, p.1, Cell::new(straight_for(dir), conn_fg(), None));
             }
         }
     }
@@ -1147,7 +1149,7 @@ mod tests {
                 layer.set(
                     x as i32,
                     y as i32,
-                    Cell::new(ch.to_string(), PaintColor::Ansi(7), None),
+                    Cell::new(ch.to_string(), conn_fg(), None),
                 );
             }
         }
@@ -1406,10 +1408,10 @@ mod tests {
         // clears the in-way arm cells.
         let mut layer = Layer::new();
         for x in 0..=4 {
-            layer.set(x, 3, Cell::new("─", PaintColor::Ansi(7), None));
+            layer.set(x, 3, Cell::new("─", conn_fg(), None));
         }
-        layer.set(2, 4, Cell::new("│", PaintColor::Ansi(7), None));
-        layer.set(2, 5, Cell::new("│", PaintColor::Ansi(7), None));
+        layer.set(2, 4, Cell::new("│", conn_fg(), None));
+        layer.set(2, 5, Cell::new("│", conn_fg(), None));
         let run = LineRun {
             positions: vec![(0, 3), (1, 3), (2, 3), (3, 3), (4, 3)],
             horizontal: true,
@@ -1437,7 +1439,7 @@ mod tests {
 
         // Text pinned at the extreme edge expands without wrapping.
         let mut edge = Layer::new();
-        edge.set(i32::MAX, 0, Cell::new("z", PaintColor::Ansi(7), None));
+        edge.set(i32::MAX, 0, Cell::new("z", conn_fg(), None));
         assert_eq!(detect_word(&edge, i32::MAX, 0), Some(vec![(i32::MAX, 0)]));
 
         // Box moves with huge deltas clamp instead of wrapping.

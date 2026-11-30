@@ -1,9 +1,10 @@
 //! Theme provider: Omarchy `colors.toml` → Ratatui styles.
 //!
 //! The live theme file is read on start and on every watcher tick; canvas
-//! cells resolve their wireframe slots against it, so a theme switch re-tints
-//! hues without remapping structure. Parsing is hand-rolled and tolerant:
-//! unknown or malformed keys keep their defaults rather than failing the load.
+//! cells store theme variable names and resolve them against it, so a theme
+//! switch re-tints hues without remapping structure. Parsing is hand-rolled
+//! and tolerant: unknown or malformed keys keep their defaults rather than
+//! failing the load.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -12,10 +13,12 @@ use ratatui::style::{Color, Style};
 
 use crate::model::PaintColor;
 
-/// App-chrome theme plus the 16 wireframe palette slots.
+/// App-chrome theme plus the 16 named-slot colours.
 ///
-/// `bg/fg/accent/dim/highlight` paint chrome; `ansi[0..16]` paints canvas
-/// cells. All colors are opaque [`Color::Rgb`].
+/// `bg/fg/accent/dim/highlight` paint chrome; `ansi[0..16]` is filled from the
+/// `SLOT_FOR_NAME` roles so a theme variable like `"red"` resolves even when
+/// `colors.toml` names roles instead of numbering slots. All colors are opaque
+/// [`Color::Rgb`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Theme {
     /// Omarchy `background` (app bg, dark preview canvas bg).
@@ -28,12 +31,12 @@ pub struct Theme {
     pub dim: Color,
     /// Omarchy `selection` (highlight).
     pub highlight: Color,
-    /// Omarchy `color0–15` (wireframe palette slots).
+    /// Omarchy `color0–15` (fallbacks for the named slots).
     pub ansi: [Color; 16],
     /// RGB snapshots of the extended role keys, keyed by lowercase TOML name
     /// (`"dark_background"`, `"bright_red"`, …). Missing keys are absent;
     /// [`color_groups`] and [`resolve`] fall back to the role fields.
-    pub snapshots: HashMap<String, PaintColor>,
+    pub snapshots: HashMap<String, Color>,
 }
 
 /// Built-in dark fallback (non-Omarchy machines, tests). Catppuccin Mocha
@@ -188,13 +191,14 @@ fn apply_kv(theme: &mut Theme, kv: &HashMap<String, String>) {
     }
 }
 
-/// Theme variable → live ANSI slot (the inverse of the named fallback in
+/// Theme variable → named slot (the inverse of the named fallback in
 /// [`apply_kv`]). Names without a slot (`orange`, `brown`, …) resolve purely
 /// through snapshots, else the foreground.
 ///
 /// Must pair every `ansi` slot with the role that fills it: `apply_kv` uses
 /// this table as its only fill path. Slot 0 tracks `muted` and slot 7 tracks
 /// `foreground`, so re-tinting those roles re-tints the wireframe slots.
+/// Also the exact mapping the loader uses for legacy v1 integer colours.
 const SLOT_FOR_NAME: [(&str, u8); 16] = [
     ("muted", 0),
     ("red", 1),
@@ -220,6 +224,15 @@ pub fn slot_for_name(name: &str) -> Option<u8> {
         .iter()
         .find(|(n, _)| *n == name)
         .map(|(_, s)| *s)
+}
+
+/// Theme variable name for a slot (`0..=15`), if any. This is the exact
+/// slot↔name table the legacy loader converts integer colours with.
+pub fn name_for_slot(slot: u8) -> Option<&'static str> {
+    SLOT_FOR_NAME
+        .iter()
+        .find(|(_, s)| *s == slot)
+        .map(|(n, _)| *n)
 }
 
 /// Build a theme from a `colors.toml` string over the built-in defaults.
@@ -347,7 +360,7 @@ pub fn load() -> Theme {
 
 /// Tracks the active theme file across event-loop iterations: a changed
 /// resolved path or mtime (theme switch or edit) reports so the app can
-/// reload. Frozen RGB cells are untouched.
+/// reload.
 pub struct ThemeWatch {
     path: Option<PathBuf>,
     mtime: Option<std::time::SystemTime>,
@@ -445,36 +458,29 @@ pub fn cell_style(
 /// Background color of the light preview surface: the theme's
 /// `light_foreground` snapshot when present, else the plain foreground.
 pub fn preview_light_bg(theme: &Theme) -> Color {
-    if let Some(PaintColor::Rgb(r, g, b)) = theme.snapshots.get("light_foreground") {
-        return Color::Rgb(*r, *g, *b);
-    }
-    theme.fg
+    theme
+        .snapshots
+        .get("light_foreground")
+        .copied()
+        .unwrap_or(theme.fg)
 }
 
-/// Resolve a paint color against the theme: ANSI slots read the live
-/// [`Theme::ansi`] entry (out-of-range slots fall back to theme fg); RGB
-/// triples are frozen truecolor.
+/// Resolve a paint color against the theme: the variable's current value,
+/// else its named slot, else the theme foreground.
 ///
 /// Takes the color via `Borrow` so the per-cell render path can pass a
 /// reference and skip cloning the heap-allocated `PaintColor::Theme(String)`.
 pub fn resolve(p: impl std::borrow::Borrow<PaintColor>, theme: &Theme) -> Color {
     let p: &PaintColor = p.borrow();
-    match p {
-        PaintColor::Ansi(i) => theme.ansi.get(*i as usize).copied().unwrap_or(theme.fg),
-        // Live variable: current theme value, else its ANSI slot, else the
-        // foreground. Re-resolved on every render, so a theme switch re-tints
-        // without touching the file.
-        PaintColor::Theme(name) => {
-            let key = name.to_ascii_lowercase();
-            if let Some(PaintColor::Rgb(r, g, b)) = theme.snapshots.get(&key) {
-                return Color::Rgb(*r, *g, *b);
-            }
-            match slot_for_name(&key) {
-                Some(s) => theme.ansi.get(s as usize).copied().unwrap_or(theme.fg),
-                None => theme.fg,
-            }
-        }
-        PaintColor::Rgb(r, g, b) => Color::Rgb(*r, *g, *b),
+    // Re-resolved on every render, so a theme switch re-tints without
+    // touching the file.
+    let key = p.name().to_ascii_lowercase();
+    if let Some(c) = theme.snapshots.get(&key) {
+        return *c;
+    }
+    match slot_for_name(&key) {
+        Some(s) => theme.ansi.get(s as usize).copied().unwrap_or(theme.fg),
+        None => theme.fg,
     }
 }
 
@@ -542,21 +548,13 @@ const SNAPSHOT_KEYS: [&str; 25] = [
     "bright_cyan",
 ];
 
-fn paint_of(c: Color) -> PaintColor {
-    match c {
-        Color::Rgb(r, g, b) => PaintColor::Rgb(r, g, b),
-        Color::Indexed(i) => PaintColor::Ansi(i.min(15)),
-        _ => PaintColor::Ansi(7),
-    }
-}
-
 /// Collect the parsed RGB snapshots out of a `colors.toml` key map;
 /// malformed values are skipped so callers fall back.
-fn capture_snapshots(kv: &HashMap<String, String>) -> HashMap<String, PaintColor> {
+fn capture_snapshots(kv: &HashMap<String, String>) -> HashMap<String, Color> {
     let mut out = HashMap::new();
     for key in SNAPSHOT_KEYS {
         if let Some(c) = kv.get(key).and_then(|v| parse_hex_color(v)) {
-            out.insert(key.to_string(), paint_of(c));
+            out.insert(key.to_string(), c);
         }
     }
     out
@@ -569,9 +567,64 @@ fn group(name: &str, entries: &[(&str, &str)]) -> ColorGroup {
     }
 }
 
+/// Colors-panel groups in display order with their display labels and theme
+/// keys. Entries are live theme variables, never frozen values, so swatches
+/// and painted cells re-tint on theme switch.
+const PANEL: [(&str, &[(&str, &str)]); 5] = [
+    (
+        "Background",
+        &[
+            ("background", "background"),
+            ("dark background", "dark_background"),
+            ("darker background", "darker_background"),
+            ("lighter background", "lighter_background"),
+        ],
+    ),
+    (
+        "Foreground",
+        &[
+            ("foreground", "foreground"),
+            ("dark foreground", "dark_foreground"),
+            ("light foreground", "light_foreground"),
+            ("bright foreground", "bright_foreground"),
+        ],
+    ),
+    (
+        "Accent",
+        &[
+            ("accent", "accent"),
+            ("selection", "selection"),
+            ("muted", "muted"),
+        ],
+    ),
+    (
+        "Colors",
+        &[
+            ("red", "red"),
+            ("orange", "orange"),
+            ("yellow", "yellow"),
+            ("green", "green"),
+            ("cyan", "cyan"),
+            ("blue", "blue"),
+            ("magenta", "magenta"),
+            ("brown", "brown"),
+        ],
+    ),
+    (
+        "Brights",
+        &[
+            ("bright red", "bright_red"),
+            ("bright green", "bright_green"),
+            ("bright yellow", "bright_yellow"),
+            ("bright blue", "bright_blue"),
+            ("bright magenta", "bright_magenta"),
+            ("bright cyan", "bright_cyan"),
+        ],
+    ),
+];
+
 /// Colors-panel groups in display order: Background, Foreground, Accent,
-/// Colors, Brights. Entries are live theme variables, never frozen values, so
-/// swatches and painted cells re-tint on theme switch.
+/// Colors, Brights.
 pub fn color_groups(theme: &Theme) -> Vec<ColorGroup> {
     debug_assert!(
         SLOT_FOR_NAME
@@ -579,58 +632,19 @@ pub fn color_groups(theme: &Theme) -> Vec<ColorGroup> {
             .all(|(_, s)| (*s as usize) < theme.ansi.len()),
         "SLOT_FOR_NAME slot out of range for theme.ansi"
     );
-    vec![
-        group(
-            "Background",
-            &[
-                ("background", "background"),
-                ("dark background", "dark_background"),
-                ("darker background", "darker_background"),
-                ("lighter background", "lighter_background"),
-            ],
-        ),
-        group(
-            "Foreground",
-            &[
-                ("foreground", "foreground"),
-                ("dark foreground", "dark_foreground"),
-                ("light foreground", "light_foreground"),
-                ("bright foreground", "bright_foreground"),
-            ],
-        ),
-        group(
-            "Accent",
-            &[
-                ("accent", "accent"),
-                ("selection", "selection"),
-                ("muted", "muted"),
-            ],
-        ),
-        group(
-            "Colors",
-            &[
-                ("red", "red"),
-                ("orange", "orange"),
-                ("yellow", "yellow"),
-                ("green", "green"),
-                ("cyan", "cyan"),
-                ("blue", "blue"),
-                ("magenta", "magenta"),
-                ("brown", "brown"),
-            ],
-        ),
-        group(
-            "Brights",
-            &[
-                ("bright red", "bright_red"),
-                ("bright green", "bright_green"),
-                ("bright yellow", "bright_yellow"),
-                ("bright blue", "bright_blue"),
-                ("bright magenta", "bright_magenta"),
-                ("bright cyan", "bright_cyan"),
-            ],
-        ),
-    ]
+    PANEL
+        .iter()
+        .map(|(name, entries)| group(name, entries))
+        .collect()
+}
+
+/// Every Colors-panel paint name in display order; the fg/bg pots cycle
+/// through these.
+pub fn paint_names() -> Vec<String> {
+    PANEL
+        .iter()
+        .flat_map(|(_, entries)| entries.iter().map(|(_, key)| (*key).to_string()))
+        .collect()
 }
 
 /// Swatch glyph for a group: full blocks for backgrounds, lower blocks
@@ -739,14 +753,13 @@ color3 = "#008751" # trailing comment
         assert_eq!(parse_hex_color("89b4fa"), Some(Color::Rgb(0x89, 0xb4, 0xfa)));
         assert_eq!(parse_hex_color("not-a-color"), None);
         assert_eq!(parse_hex_color("#zzzzzz"), None);
+        // The slot↔name table is exact in both directions.
+        assert_eq!(name_for_slot(7), Some("foreground"));
+        assert_eq!(slot_for_name("bright_red"), Some(9));
+        assert_eq!(name_for_slot(16), None);
 
         let t = defaults();
-        // ANSI slots resolve live; RGB triples pass through frozen.
-        assert_eq!(resolve(PaintColor::Ansi(4), &t), t.ansi[4]);
-        assert_eq!(resolve(PaintColor::Rgb(1, 2, 3), &t), Color::Rgb(1, 2, 3));
-        // Out-of-range slots degrade to theme fg.
-        assert_eq!(resolve(PaintColor::Ansi(99), &t), t.fg);
-        // Theme variables resolve through snapshots, then their ANSI slot.
+        // Theme variables resolve through snapshots, then their named slot.
         let v = from_toml_str("red = \"#ff004d\"\n");
         assert_eq!(
             resolve(PaintColor::Theme("RED".into()), &v),
@@ -758,26 +771,28 @@ color3 = "#008751" # trailing comment
             resolve_rgb(&PaintColor::Theme("red".into()), &v),
             (0xff, 0, 0x4d)
         );
+        // Unknown names fall back to the theme foreground.
+        assert_eq!(resolve(PaintColor::Theme("nonsense".into()), &t), t.fg);
 
         // Transparent bg follows the preview flag.
-        let s = cell_style(PaintColor::Ansi(4), None, &t, true);
+        let s = cell_style(PaintColor::Theme("blue".into()), None, &t, true);
         assert_eq!(s.fg, Some(t.ansi[4]));
         assert_eq!(s.bg, Some(t.bg));
         assert_eq!(
-            cell_style(PaintColor::Ansi(4), None, &t, false).bg,
+            cell_style(PaintColor::Theme("blue".into()), None, &t, false).bg,
             Some(t.fg)
         );
         // light_foreground is the light-mode canvas stand-in when present.
         let light = from_toml_str("light_foreground = \"#ffffff\"\n");
         assert_eq!(preview_light_bg(&light), Color::Rgb(0xff, 0xff, 0xff));
         assert_eq!(
-            cell_style(PaintColor::Ansi(4), None, &light, false).bg,
+            cell_style(PaintColor::Theme("blue".into()), None, &light, false).bg,
             Some(Color::Rgb(0xff, 0xff, 0xff))
         );
         // Explicit bg beats the preview surface in both modes.
         let s = cell_style(
-            PaintColor::Ansi(1),
-            Some(PaintColor::Ansi(2)),
+            PaintColor::Theme("red".into()),
+            Some(PaintColor::Theme("green".into())),
             &t,
             false,
         );

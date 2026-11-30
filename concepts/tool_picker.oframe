@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "name": "untitled",
   "grid": {
     "w": 80,
@@ -20,189 +20,189 @@
           "y": 0,
           "ch": "╭",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 1,
           "y": 0,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 0,
           "ch": "┐",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 3,
           "y": 0,
           "ch": "T",
           "fg": "light_foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 4,
           "y": 0,
           "ch": "o",
           "fg": "light_foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 0,
           "ch": "o",
           "fg": "light_foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 0,
           "ch": "l",
           "fg": "light_foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 0,
           "ch": "s",
           "fg": "light_foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 8,
           "y": 0,
           "ch": "┌",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 9,
           "y": 0,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 10,
           "y": 0,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 11,
           "y": 0,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 12,
           "y": 0,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 13,
           "y": 0,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 14,
           "y": 0,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 15,
           "y": 0,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 0,
           "ch": "╮",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 1,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 1,
           "ch": "",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 1,
           "ch": "p",
           "fg": "dark_foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 1,
           "ch": "e",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 1,
           "ch": "n",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 8,
           "y": 1,
           "ch": "c",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 9,
           "y": 1,
           "ch": "i",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 10,
           "y": 1,
           "ch": "l",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 1,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 2,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 1,
@@ -314,1400 +314,1400 @@
           "y": 2,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 3,
           "ch": "├",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 1,
           "y": 3,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 3,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 3,
           "y": 3,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 4,
           "y": 3,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 3,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 3,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 3,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 8,
           "y": 3,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 9,
           "y": 3,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 10,
           "y": 3,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 11,
           "y": 3,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 12,
           "y": 3,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 13,
           "y": 3,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 14,
           "y": 3,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 15,
           "y": 3,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 3,
           "ch": "┤",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 4,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 4,
           "ch": "",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 4,
           "ch": "b",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 4,
           "ch": "o",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 4,
           "ch": "x",
           "fg": "dark_foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 4,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 5,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 5,
           "ch": "",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 5,
           "ch": "l",
           "fg": "dark_foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 5,
           "ch": "i",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 5,
           "ch": "n",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 8,
           "y": 5,
           "ch": "e",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 5,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 6,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 6,
           "ch": "",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 6,
           "ch": "s",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 6,
           "ch": "h",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 6,
           "ch": "a",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 8,
           "y": 6,
           "ch": "r",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 9,
           "y": 6,
           "ch": "p",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 14,
           "y": 6,
           "ch": "",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 6,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 7,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 7,
           "ch": "",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 7,
           "ch": "r",
           "fg": "dark_foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 7,
           "ch": "o",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 7,
           "ch": "u",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 8,
           "y": 7,
           "ch": "n",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 9,
           "y": 7,
           "ch": "d",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 14,
           "y": 7,
           "ch": "",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 7,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 8,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 8,
           "ch": "",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 8,
           "ch": "h",
           "fg": "dark_foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 8,
           "ch": "o",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 8,
           "ch": "l",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 8,
           "y": 8,
           "ch": "l",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 9,
           "y": 8,
           "ch": "o",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 10,
           "y": 8,
           "ch": "w",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 14,
           "y": 8,
           "ch": "",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 8,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 9,
           "ch": "├",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 1,
           "y": 9,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 9,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 3,
           "y": 9,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 4,
           "y": 9,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 9,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 9,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 9,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 8,
           "y": 9,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 9,
           "y": 9,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 10,
           "y": 9,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 11,
           "y": 9,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 12,
           "y": 9,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 13,
           "y": 9,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 14,
           "y": 9,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 15,
           "y": 9,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 9,
           "ch": "┤",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 10,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 10,
           "ch": "",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 10,
           "ch": "c",
           "fg": "dark_foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 10,
           "ch": "o",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 10,
           "ch": "l",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 8,
           "y": 10,
           "ch": "o",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 9,
           "y": 10,
           "ch": "r",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 10,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 11,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 11,
           "ch": "",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 11,
           "ch": "f",
           "fg": "dark_foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 11,
           "ch": "i",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 11,
           "ch": "l",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 8,
           "y": 11,
           "ch": "l",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 11,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 12,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 12,
           "ch": "",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 12,
           "ch": "d",
           "fg": "dark_foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 12,
           "ch": "r",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 12,
           "ch": "o",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 8,
           "y": 12,
           "ch": "p",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 9,
           "y": 12,
           "ch": "p",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 10,
           "y": 12,
           "ch": "e",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 11,
           "y": 12,
           "ch": "r",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 12,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 13,
           "ch": "├",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 1,
           "y": 13,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 13,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 3,
           "y": 13,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 4,
           "y": 13,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 13,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 13,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 13,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 8,
           "y": 13,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 9,
           "y": 13,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 10,
           "y": 13,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 11,
           "y": 13,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 12,
           "y": 13,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 13,
           "y": 13,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 14,
           "y": 13,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 15,
           "y": 13,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 13,
           "ch": "┤",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 14,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 14,
           "ch": "T",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 3,
           "y": 14,
           "ch": "t",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 14,
           "ch": "t",
           "fg": "dark_foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 14,
           "ch": "e",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 14,
           "ch": "x",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 8,
           "y": 14,
           "ch": "t",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 14,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 15,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 15,
           "ch": "",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 15,
           "ch": "b",
           "fg": "dark_foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 15,
           "ch": "o",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 15,
           "ch": "l",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 8,
           "y": 15,
           "ch": "d",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 14,
           "y": 15,
           "ch": "",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 15,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 16,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 16,
           "ch": "",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 16,
           "ch": "i",
           "fg": "dark_foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 16,
           "ch": "t",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 16,
           "ch": "a",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 8,
           "y": 16,
           "ch": "l",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 9,
           "y": 16,
           "ch": "i",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 10,
           "y": 16,
           "ch": "c",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 14,
           "y": 16,
           "ch": "",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 16,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 17,
           "ch": "├",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 1,
           "y": 17,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 17,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 3,
           "y": 17,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 4,
           "y": 17,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 17,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 17,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 17,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 8,
           "y": 17,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 9,
           "y": 17,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 10,
           "y": 17,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 11,
           "y": 17,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 12,
           "y": 17,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 13,
           "y": 17,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 14,
           "y": 17,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 15,
           "y": 17,
           "ch": "─",
           "fg": "selection",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 17,
           "ch": "┤",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 18,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 18,
           "ch": "",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 18,
           "ch": "s",
           "fg": "dark_foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 18,
           "ch": "e",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 18,
           "ch": "l",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 8,
           "y": 18,
           "ch": "e",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 9,
           "y": 18,
           "ch": "c",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 10,
           "y": 18,
           "ch": "t",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 18,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 19,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 19,
           "ch": "",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 19,
           "ch": "m",
           "fg": "dark_foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 19,
           "ch": "o",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 19,
           "ch": "v",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 8,
           "y": 19,
           "ch": "e",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 19,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 20,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 20,
           "ch": "",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 20,
           "ch": "p",
           "fg": "dark_foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 20,
           "ch": "a",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 20,
           "ch": "n",
           "fg": "foreground",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 20,
           "ch": "│",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 0,
           "y": 21,
           "ch": "╰",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 1,
           "y": 21,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 2,
           "y": 21,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 3,
           "y": 21,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 4,
           "y": 21,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 5,
           "y": 21,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 6,
           "y": 21,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 7,
           "y": 21,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 8,
           "y": 21,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 9,
           "y": 21,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 10,
           "y": 21,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 11,
           "y": 21,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 12,
           "y": 21,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 13,
           "y": 21,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 14,
           "y": 21,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 15,
           "y": 21,
           "ch": "─",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         },
         {
           "x": 16,
           "y": 21,
           "ch": "╯",
           "fg": "yellow",
-          "bg": -1
+          "bg": null
         }
       ]
     },

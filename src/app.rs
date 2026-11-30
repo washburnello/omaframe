@@ -9,8 +9,8 @@
 //!   `right_drawing` keeps a right-button stroke separate from the left one.
 //! - A text session (`text_start` + `text_buffer`) owns `scratch` until
 //!   [`App::commit_text`].
-//! - Paint pots are truecolor-capable: [`App::fg`] defaults to a theme
-//!   variable, [`App::bg`] is `None` for transparent.
+//! - Paint pots hold live theme variable names: [`App::fg`] defaults to
+//!   `"foreground"`, [`App::bg`] is `None` for transparent.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -20,6 +20,7 @@ use omaframe::chars;
 use omaframe::draw;
 use omaframe::entity;
 use omaframe::model::{Cell, Document, History, Layer, PaintColor, Rect, Widget};
+use omaframe::theme;
 
 use crate::keys::{CommandPalette, Options};
 use unicode_width::UnicodeWidthChar;
@@ -429,40 +430,23 @@ impl Tool {
         }
     }
 
-    /// Picker-focus hotkey (`Ctrl-T` then this key). Box takes `x` because
-    /// `b` is the Bold toggle; Pan has no letter (space/`_` select it).
+    /// Bare-key tool letter (also highlighted in the tools rail).
     pub fn shortcut(self) -> Option<char> {
         match self {
             Tool::Pencil => Some('p'),
             Tool::Erase => Some('e'),
-            Tool::Box => Some('x'),
+            Tool::Box => Some('b'),
             Tool::Line => Some('l'),
             Tool::Color => Some('c'),
             Tool::Fill => Some('f'),
-            Tool::Dropper => Some('d'),
+            Tool::Dropper => Some('i'),
             Tool::Text => Some('t'),
             Tool::Select => Some('s'),
             Tool::Move => Some('m'),
-            Tool::Pan => None,
+            Tool::Pan => Some('h'),
         }
     }
 
-    pub fn from_shortcut(c: char) -> Option<Tool> {
-        match c.to_ascii_lowercase() {
-            'p' => Some(Tool::Pencil),
-            'e' => Some(Tool::Erase),
-            'x' => Some(Tool::Box),
-            'l' => Some(Tool::Line),
-            'c' => Some(Tool::Color),
-            'f' => Some(Tool::Fill),
-            'd' => Some(Tool::Dropper),
-            't' => Some(Tool::Text),
-            'v' | 's' => Some(Tool::Select),
-            'm' => Some(Tool::Move),
-            '_' => Some(Tool::Pan),
-            _ => None,
-        }
-    }
 }
 
 /// Toggleable rail options. Sharp / Round / Hollow are radio buttons over
@@ -488,17 +472,6 @@ impl Toggle {
         }
     }
 
-    /// Picker-focus hotkey. Sharp has none (click only); the rest use their
-    /// first letter.
-    pub fn shortcut(self) -> Option<char> {
-        match self {
-            Toggle::Sharp => None,
-            Toggle::Round => Some('r'),
-            Toggle::Hollow => Some('h'),
-            Toggle::Bold => Some('b'),
-            Toggle::Italic => Some('i'),
-        }
-    }
 
     pub fn icon(self) -> &'static str {
         match self {
@@ -1511,7 +1484,7 @@ pub struct App {
     sel_cells: Option<HashSet<(i32, i32)>>,
     /// Widget entities in a multi-selection; their rects move with the cells.
     pub sel_widgets: Vec<usize>,
-    /// User options (keyboard scheme + panel toggles), persisted on change.
+    /// User options (panel toggles), persisted on change.
     pub options: Options,
     /// Command-palette overlay (`Ctrl-K` / `:` in vim).
     pub command: Option<CommandPalette>,
@@ -1859,48 +1832,13 @@ impl App {
         // Only one focus flag is authoritative: the tool picker wins.
         self.unfocus_search();
         self.tools_focused = true;
-        self.set_status("tools: press <key> (space = pan, Esc cancels)");
+        self.set_status("tools: press a tool letter (Esc cancels)");
     }
 
     pub fn unfocus_tools(&mut self) {
         self.tools_focused = false;
     }
 
-    /// A key pressed while the picker is focused. Space/`_` selects Pan,
-    /// `r`/`h` the Round/Hollow outline styles, `b`/`i` flip Bold/Italic,
-    /// other letters go through the tool map. A tool selection exits focus;
-    /// an unmapped key stays focused and reports itself. Always consumes.
-    pub fn select_focused_tool(&mut self, c: char) -> bool {
-        if c == ' ' || c == '_' {
-            self.set_tool(Tool::Pan);
-            return true;
-        }
-        match c.to_ascii_lowercase() {
-            'r' => {
-                self.set_outline_style(draw::BoxStyle::Rounded);
-                return true;
-            }
-            'h' => {
-                self.set_outline_style(draw::BoxStyle::Double);
-                return true;
-            }
-            'b' => {
-                self.toggle_bold();
-                return true;
-            }
-            'i' => {
-                self.toggle_italic();
-                return true;
-            }
-            _ => {}
-        }
-        if let Some(t) = Tool::from_shortcut(c) {
-            self.set_tool(t);
-            return true;
-        }
-        self.set_status(format!("tools: no tool on {c:?} (Esc cancels)"));
-        true
-    }
 
     /// Live state of a rail option row (drives its radio/square indicator).
     pub fn toggle_on(&self, tg: Toggle) -> bool {
@@ -2035,26 +1973,34 @@ impl App {
         });
     }
 
-    /// Cycle the foreground pot through ANSI slots 0–15 (a non-slot pot
-    /// resets into the ANSI cycle at 0).
+    /// Cycle the foreground pot through the Colors-panel theme variables (a
+    /// pot holding an unlisted name resets the cycle at the first entry).
     pub fn cycle_fg(&mut self) {
-        let next = match self.fg {
-            PaintColor::Ansi(i) if !self.fg_empty => (i + 1) % 16,
-            _ => 0,
+        let names = theme::paint_names();
+        let next = if self.fg_empty {
+            0
+        } else {
+            names
+                .iter()
+                .position(|n| n == self.fg.name())
+                .map(|i| (i + 1) % names.len())
+                .unwrap_or(0)
         };
         self.fg_empty = false;
-        self.fg = PaintColor::Ansi(next);
+        self.fg = PaintColor::theme(names[next].clone());
         self.set_status(format!("fg: {}", self.fg_label()));
     }
 
-    /// Cycle the background pot `None → Ansi(0..15) → None` (a truecolor
-    /// pot steps to `None`, the end of the cycle).
+    /// Cycle the background pot `None → each theme variable → None`.
     pub fn cycle_bg(&mut self) {
-        self.bg = match self.bg {
-            None => Some(PaintColor::Ansi(0)),
-            Some(PaintColor::Ansi(i)) if i >= 15 => None,
-            Some(PaintColor::Ansi(i)) => Some(PaintColor::Ansi(i + 1)),
-            _ => None,
+        let names = theme::paint_names();
+        self.bg = match &self.bg {
+            None => Some(PaintColor::theme(names[0].clone())),
+            Some(cur) => names
+                .iter()
+                .position(|n| n == cur.name())
+                .and_then(|i| names.get(i + 1))
+                .map(|n| PaintColor::theme(n.clone())),
         };
         self.set_status(format!("bg: {}", self.bg_label()));
     }
@@ -2525,7 +2471,7 @@ impl App {
 
     // --- colors panel (direct fg/bg pots) ---
 
-    /// Set the foreground pot (left-click a swatch or a truecolor pick).
+    /// Set the foreground pot from a Colors-panel swatch.
     pub fn set_fg(&mut self, fg: PaintColor) {
         self.fg = fg;
         self.fg_empty = false;
@@ -3193,7 +3139,7 @@ impl App {
         }
     }
 
-    /// Recolor a `draw_*` patch (placeholder `DRAW_FG` cells) to the fg/bg
+    /// Recolor a `draw_*` patch (placeholder `draw_fg()` cells) to the fg/bg
     /// pots; transparent markers pass through as erasures. Takes the patch
     /// by reference (hot path per gesture update; avoids moving the
     /// caller's layer).
@@ -4137,13 +4083,9 @@ impl App {
         }
     }
 
-    /// Short label for a paint color in statuses (`7`, `red`, `#rrggbb`).
+    /// Label for a paint colour in statuses (its theme variable name).
     fn paint_label(p: &PaintColor) -> String {
-        match p {
-            PaintColor::Ansi(i) => i.to_string(),
-            PaintColor::Theme(name) => name.clone(),
-            rgb => rgb.to_hex(),
-        }
+        p.name().to_string()
     }
 
     /// Dropper pick: copy the committed cell's fg+bg into the pots verbatim
@@ -4767,7 +4709,7 @@ impl App {
         let fallback = committed
             .get(start.x, start.y)
             .map(|c| (c.fg.clone(), c.bg.clone(), c.bold, c.italic))
-            .unwrap_or((PaintColor::Ansi(7), None, false, false));
+            .unwrap_or((PaintColor::theme("foreground"), None, false, false));
         // Nearest-neighbor sampling, capped: gigantic outlines fall back
         // to the uniform color instead of an O(P·Q) scan per mousemove.
         const MAX_SAMPLE_CELLS: usize = 4000;
@@ -5965,6 +5907,11 @@ mod tests {
         Document::new("t", 80, 24)
     }
 
+    /// Theme variable for an ANSI slot, for legible test colours.
+    fn theme_name(slot: u8) -> PaintColor {
+        PaintColor::theme(theme::name_for_slot(slot).expect("slot 0-15"))
+    }
+
     /// Unique temp dir per test (pid-tagged; removed by the test).
     fn tempdir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("omaframe-{}-{}", tag, std::process::id()));
@@ -5994,7 +5941,7 @@ mod tests {
         assert_eq!(app.cursor, (-3, 99));
 
         let mut patch = Layer::new();
-        patch.set(5, 5, Cell::new("漢", PaintColor::Ansi(1), None));
+        patch.set(5, 5, Cell::new("漢", theme_name(1), None));
         assert!(app.history.commit(&mut app.doc, &patch));
         app.cursor = (6, 5);
         app.clamp_cursor();
@@ -6057,40 +6004,50 @@ mod tests {
     }
 
     #[test]
-    fn truecolor_pots_cycle_set_and_label() {
+    fn theme_pots_cycle_set_and_label() {
         let mut app = App::new(test_doc(), None);
-        assert_eq!(app.fg, PaintColor::Theme("foreground".to_string()));
+        let names = theme::paint_names();
+        assert_eq!(app.fg, PaintColor::theme("foreground"));
         assert_eq!(app.fg_label(), "foreground");
         assert_eq!(app.bg, None);
         assert_eq!(app.bg_label(), "-");
+
+        // fg steps to the next panel name and a full lap returns.
+        let cur = names.iter().position(|n| n == "foreground").unwrap();
         app.cycle_fg();
-        assert_eq!(app.fg, PaintColor::Ansi(0));
-        for _ in 0..15 {
+        assert_eq!(app.fg, PaintColor::theme(names[(cur + 1) % names.len()].clone()));
+        for _ in 1..names.len() {
             app.cycle_fg();
         }
-        assert_eq!(app.fg, PaintColor::Ansi(15));
+        assert_eq!(app.fg, PaintColor::theme("foreground"));
+        // An unlisted or empty pot restarts the cycle at the first name.
+        app.set_fg(PaintColor::theme("nonsense"));
         app.cycle_fg();
-        assert_eq!(app.fg, PaintColor::Ansi(0));
-        app.set_fg(PaintColor::Rgb(200, 100, 50));
-        assert_eq!(app.fg, PaintColor::Rgb(200, 100, 50));
-        assert_eq!(app.fg_label(), "#c86432");
+        assert_eq!(app.fg, PaintColor::theme(names[0].clone()));
+        app.set_fg_empty();
         app.cycle_fg();
-        assert_eq!(app.fg, PaintColor::Ansi(0));
+        assert!(!app.fg_empty);
+        assert_eq!(app.fg, PaintColor::theme(names[0].clone()));
+
+        // bg walks the same list, then goes transparent again.
         app.cycle_bg();
-        assert_eq!(app.bg, Some(PaintColor::Ansi(0)));
-        for _ in 0..15 {
+        assert_eq!(app.bg, Some(PaintColor::theme(names[0].clone())));
+        for name in &names[1..] {
             app.cycle_bg();
+            assert_eq!(app.bg, Some(PaintColor::theme(name.clone())));
         }
-        assert_eq!(app.bg, Some(PaintColor::Ansi(15)));
         assert_ne!(app.bg_label(), "-");
         app.cycle_bg();
         assert_eq!(app.bg, None);
         assert_eq!(app.bg_label(), "-");
-        app.set_fg(PaintColor::Rgb(1, 2, 3));
-        app.set_bg(Some(PaintColor::Rgb(4, 5, 6)));
-        assert_eq!(app.fg, PaintColor::Rgb(1, 2, 3));
-        assert_eq!(app.bg, Some(PaintColor::Rgb(4, 5, 6)));
-        assert_eq!(app.bg_label(), "#040506");
+
+        // Pots hold theme names; labels are the bare names.
+        app.set_fg(PaintColor::theme("red"));
+        app.set_bg(Some(PaintColor::theme("blue")));
+        assert_eq!(app.fg, PaintColor::theme("red"));
+        assert_eq!(app.bg, Some(PaintColor::theme("blue")));
+        assert_eq!(app.fg_label(), "red");
+        assert_eq!(app.bg_label(), "blue");
     }
 
     #[test]
@@ -6171,7 +6128,7 @@ mod tests {
     #[test]
     fn erase_paints_single_cells_and_unsnaps_on_commit() {
         let mut doc = test_doc();
-        doc.active_layer_mut().set(5, 5, Cell::new("x", PaintColor::Ansi(7), None));
+        doc.active_layer_mut().set(5, 5, Cell::new("x", theme_name(7), None));
         let mut app = App::new(doc, None);
         app.set_tool(Tool::Erase);
         app.start_stroke(5, 5, false);
@@ -6186,11 +6143,11 @@ mod tests {
     fn eraser_unsnaps_junction() {
         let mut app = App::new(test_doc(), None);
         let mut patch = Layer::new();
-        patch.set(2, 2, Cell::new("┼", PaintColor::Ansi(7), None));
-        patch.set(1, 2, Cell::new("─", PaintColor::Ansi(7), None));
-        patch.set(3, 2, Cell::new("─", PaintColor::Ansi(7), None));
-        patch.set(2, 1, Cell::new("│", PaintColor::Ansi(7), None));
-        patch.set(2, 3, Cell::new("│", PaintColor::Ansi(7), None));
+        patch.set(2, 2, Cell::new("┼", theme_name(7), None));
+        patch.set(1, 2, Cell::new("─", theme_name(7), None));
+        patch.set(3, 2, Cell::new("─", theme_name(7), None));
+        patch.set(2, 1, Cell::new("│", theme_name(7), None));
+        patch.set(2, 3, Cell::new("│", theme_name(7), None));
         assert!(app.history.commit(&mut app.doc, &patch));
         app.set_tool(Tool::Erase);
         app.start_stroke(3, 2, false);
@@ -6202,7 +6159,7 @@ mod tests {
     #[test]
     fn fill_paints_empty_region_with_blocks_and_recolors_content() {
         let mut app = App::new(test_doc(), None);
-        app.fg = PaintColor::Ansi(1);
+        app.fg = theme_name(1);
         app.bg = None;
         app.visible = (20, 10);
         app.set_tool(Tool::Fill);
@@ -6210,13 +6167,13 @@ mod tests {
         assert_eq!(app.history.undo_len(), 1, "one click, one entry");
         let c = app.doc.cell(2, 2).expect("filled");
         assert_eq!(c.ch, "█");
-        assert_eq!(c.fg, PaintColor::Ansi(1));
+        assert_eq!(c.fg, theme_name(1));
         assert_eq!(app.doc.cell(19, 9).unwrap().ch, "█", "viewport edge");
         assert_eq!(app.doc.cell(20, 9), None, "clamped at viewport");
         assert_eq!(app.doc.cell(2, 10), None, "clamped at viewport");
-        app.fg = PaintColor::Ansi(2);
+        app.fg = theme_name(2);
         app.start_stroke(2, 2, false);
-        assert_eq!(app.doc.cell(2, 2).unwrap().fg, PaintColor::Ansi(2));
+        assert_eq!(app.doc.cell(2, 2).unwrap().fg, theme_name(2));
         assert_eq!(app.doc.cell(2, 2).unwrap().ch, "█", "glyph kept");
         assert_eq!(app.history.undo_len(), 2);
     }
@@ -6227,19 +6184,19 @@ mod tests {
         doc.active_layer_mut().set(
             3,
             3,
-            Cell::styled("Z", PaintColor::Ansi(1), None, true, false),
+            Cell::styled("Z", theme_name(1), None, true, false),
         );
         let mut app = App::new(doc, None);
-        app.fg = PaintColor::Ansi(4);
-        app.bg = Some(PaintColor::Ansi(5));
+        app.fg = theme_name(4);
+        app.bg = Some(theme_name(5));
         app.set_tool(Tool::Color);
         app.start_stroke(3, 3, false);
         app.update_stroke(3, 3, false);
         app.end_stroke();
         let c = app.doc.cell(3, 3).expect("recolored");
         assert_eq!(c.ch, "Z", "glyph kept");
-        assert_eq!(c.fg, PaintColor::Ansi(4));
-        assert_eq!(c.bg, Some(PaintColor::Ansi(5)));
+        assert_eq!(c.fg, theme_name(4));
+        assert_eq!(c.bg, Some(theme_name(5)));
         assert!(c.bold, "modifiers preserved");
         assert_eq!(app.history.undo_len(), 1);
         app.start_stroke(40, 40, false);
@@ -6247,7 +6204,7 @@ mod tests {
         assert_eq!(app.history.undo_len(), 2);
         let b = app.doc.cell(40, 40).expect("block painted");
         assert_eq!(b.ch, "█");
-        assert_eq!(b.fg, PaintColor::Ansi(4));
+        assert_eq!(b.fg, theme_name(4));
         assert!(!b.bold && !b.italic, "new blocks stay unstyled");
     }
 
@@ -6255,7 +6212,7 @@ mod tests {
     fn dropper_picks_pots_without_switching_or_committing() {
         let mut app = App::new(test_doc(), None);
         app.ch = "█".to_string();
-        app.fg = PaintColor::Ansi(2);
+        app.fg = theme_name(2);
         app.set_tool(Tool::Pencil);
         app.start_stroke(5, 5, false);
         app.end_stroke();
@@ -6264,11 +6221,11 @@ mod tests {
         app.start_stroke(5, 5, false);
         app.end_stroke();
         assert_eq!(app.tool, Tool::Dropper, "no tool switch");
-        assert_eq!(app.fg, PaintColor::Ansi(2), "picked fg");
+        assert_eq!(app.fg, theme_name(2), "picked fg");
         assert_eq!(app.history.undo_len(), undo_before, "no commit");
         app.start_stroke(40, 40, false);
         app.end_stroke();
-        assert_eq!(app.fg, PaintColor::Ansi(2), "empty space changes nothing");
+        assert_eq!(app.fg, theme_name(2), "empty space changes nothing");
     }
 
     #[test]
@@ -6551,12 +6508,12 @@ mod tests {
         doc.active_layer_mut().set(
             2,
             2,
-            Cell::styled("A", PaintColor::Ansi(1), Some(PaintColor::Ansi(2)), true, false),
+            Cell::styled("A", theme_name(1), Some(theme_name(2)), true, false),
         );
         doc.active_layer_mut().set(
             4,
             2,
-            Cell::new("B", PaintColor::Rgb(1, 2, 3), None),
+            Cell::new("B", PaintColor::theme("bright_cyan"), None),
         );
         let mut app = App::new(doc, None);
         app.history.set_selection(Some(Rect::new(2, 2, 3, 1)));
@@ -6568,12 +6525,12 @@ mod tests {
         app.paste_clipboard();
         let a = app.doc.cell(0, 5).expect("pasted A");
         assert_eq!(a.ch, "A");
-        assert_eq!(a.fg, PaintColor::Ansi(1));
-        assert_eq!(a.bg, Some(PaintColor::Ansi(2)));
+        assert_eq!(a.fg, theme_name(1));
+        assert_eq!(a.bg, Some(theme_name(2)));
         assert!(a.bold && !a.italic, "attributes ride along");
         let b = app.doc.cell(2, 5).expect("pasted B");
         assert_eq!(b.ch, "B");
-        assert_eq!(b.fg, PaintColor::Rgb(1, 2, 3), "frozen RGB survives");
+        assert_eq!(b.fg, PaintColor::theme("bright_cyan"), "theme name survives");
         assert_eq!(app.history.undo_len(), 1, "one gesture, one entry");
         app.undo();
         assert_eq!(app.doc.cell(0, 5), None);
@@ -6583,7 +6540,7 @@ mod tests {
     fn cut_copies_then_deletes_in_one_undo_entry() {
         let mut doc = test_doc();
         doc.active_layer_mut()
-            .set(1, 1, Cell::new("Z", PaintColor::Ansi(4), None));
+            .set(1, 1, Cell::new("Z", theme_name(4), None));
         let mut app = App::new(doc, None);
         app.history.set_selection(Some(Rect::new(1, 1, 1, 1)));
         app.cut_selection();
@@ -6593,7 +6550,7 @@ mod tests {
         app.paste_clipboard();
         let z = app.doc.cell(7, 7).expect("pasted cut");
         assert_eq!(z.ch, "Z");
-        assert_eq!(z.fg, PaintColor::Ansi(4));
+        assert_eq!(z.fg, theme_name(4));
         let mut app = App::new(test_doc(), None);
         app.cut_selection();
         assert!(app.clipboard.is_empty());
@@ -6933,10 +6890,10 @@ mod tests {
         assert_eq!(c.ch, "A");
         assert!(c.bold && c.italic, "stamp keeps attributes");
         assert_eq!(c.bg, None, "stamp respects the bg pot, not the preview");
-        app.bg = Some(PaintColor::Ansi(2));
+        app.bg = Some(theme_name(2));
         app.start_stroke(2, 0, false);
         app.type_char('B');
         app.commit_text();
-        assert_eq!(app.doc.cell(2, 0).unwrap().bg, Some(PaintColor::Ansi(2)));
+        assert_eq!(app.doc.cell(2, 0).unwrap().bg, Some(theme_name(2)));
     }
 }

@@ -18,13 +18,12 @@ pub struct Cell {
     pub italic: bool,
 }
 
-/// A live ANSI slot (re-tints with the theme), a live theme variable
-/// (`"red"`, `"background"`, …), or frozen truecolor (legacy files only).
+/// A live Omarchy theme variable (`"red"`, `"foreground"`, `"accent"`, …),
+/// resolved against the current theme at render/export so the wireframe
+/// re-tints on theme switch.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum PaintColor {
-    Ansi(u8),      // 0..=15
     Theme(String), // lowercase theme variable name
-    Rgb(u8, u8, u8),
 }
 
 /// Sparse layer: only non-transparent cells stored.
@@ -57,10 +56,11 @@ pub struct NamedLayer {
 active (index 1). Invariant: `layers` is non-empty and `active <
 layers.len()`; the loader and `set_active` maintain it.
 
-Validation: `fg` must be an `Ansi` slot `0..=15`, a theme variable name, or
-`#rrggbb`; `bg` the same or transparent (`None`, written as `-1`); `ch` at
-most one spacing character (a lone base/wide char, or base + one combining
-mark). Out-of-range colours are a loud error, never a silent clamp.
+Validation: `fg` is a theme variable name (`[a-z][a-z0-9_]*`); `bg` is the
+same or transparent (`None`, written as `null`); `ch` is at most one spacing
+character (a lone base/wide char, or base + one combining mark). Legacy v1
+integer slots are converted on load. Hex colours and invalid names are a loud
+error, never a silent clamp.
 
 ## 2. Layer ops
 
@@ -183,13 +183,13 @@ a loud load error.
 
 ```jsonc
 {
-  "version": 1,
+  "version": 2,
   "name": "settings-screen",
   "grid": { "w": 80, "h": 24 },
   "layers": [
     { "name": "Background", "visible": true, "cells": [] },
     { "name": "Frames", "visible": true,
-      "cells": [{ "x": 2, "y": 1, "ch": "╭", "fg": 4, "bg": -1 }] },
+      "cells": [{ "x": 2, "y": 1, "ch": "╭", "fg": "blue", "bg": null }] },
     { "name": "Text", "visible": true, "cells": [] }
   ],
   "widgets": [
@@ -204,11 +204,15 @@ a loud load error.
 
 Field rules:
 
-- `version` must be `1`; any other value is a loud error.
+- `version` is `2` when written; `1` and `2` load. A v1 file's integer colour
+  slots convert to exact theme names on load, and the next save writes v2.
+  Any other version is a loud error.
 - `grid.w`/`grid.h` must be at least 1. `500×200` is an advisory soft cap
   only: larger grids load and clip at render.
-- `fg` is a slot `0–15`, a theme variable name, or `#rrggbb`; `bg` adds `-1`
-  for transparent. Invalid colours and multi-character cells are loud
+- `fg` is a theme variable name; `bg` is a theme variable name or `null` for
+  transparent. v1 integer slots `0–15` and `bg: -1` are legacy-on-read only.
+  Hex colours are rejected (theme colours resolve live, so a frozen value has
+  no faithful match). Invalid colours and multi-character cells are loud
   errors.
 - `cells` order is insignificant except that duplicate `(x, y)` and
   overlapping wide anchors resolve last-wins in file order. Transparent and
@@ -233,10 +237,9 @@ content bounds, never shrunk below it.
   (`None` → space), emit nothing for a wide char's continuation guard, trim
   trailing spaces, and drop fully empty trailing rows. No ANSI.
 - `.md` (`export_md`): `# name` plus a fenced `text` block of the same text.
-- `.ansi` (`export_ansi`): the same text with SGR escapes. ANSI slots keep
-  classic codes (`30–37`/`90–97`, background `40–47`/`100–107`); theme
-  variables and RGB concretize to `38;2`/`48;2`. Clipboards prefer
-  `wl-copy` and fall back to OSC52.
+- `.ansi` (`export_ansi`): the same text with SGR escapes. Theme variables
+  concretize to `38;2`/`48;2` against the selected theme (defaults, live, or
+  `--theme PATH`). Clipboards prefer `wl-copy` and fall back to OSC52.
 - `export_selection(doc, rect)` uses the same row rules and does not clip to
   the grid.
 

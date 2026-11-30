@@ -1367,15 +1367,12 @@ fn tool_icon(tool: Tool) -> &'static str {
     }
 }
 
-/// Hotkey letter to highlight inside the label: the highlighted letter is
-/// the picker-focus key. Pan shares `p` with Pencil (focus resolves to
-/// Pencil; space still selects Pan).
+/// Hotkey letter to highlight inside a tool label. Toggles are palette-only,
+/// so their rows carry no key hint.
 fn row_hotkey(row: PickerRow) -> Option<char> {
     let (label, key) = match row {
-        PickerRow::Tool(Tool::Pan) => ("pan", 'p'),
         PickerRow::Tool(t) => (t.label(), t.shortcut()?),
-        PickerRow::Toggle(tg) => (tg.label(), tg.shortcut()?),
-        PickerRow::Sep => return None,
+        PickerRow::Toggle(_) | PickerRow::Sep => return None,
     };
     label.chars().find(|c| c.eq_ignore_ascii_case(&key))
 }
@@ -1414,9 +1411,9 @@ fn layers_top(w: usize, t: &theme::Theme) -> Line<'static> {
     ])
 }
 
-/// Panel top border: `╭─┐Tools┌──…──╮`, exactly `w + 2` cells. A focused
-/// picker (`Ctrl-T`) draws the title in accent so the modal state reads at a
-/// glance; too-narrow frames fall back to plain truncated text.
+/// Panel top border: `╭─┐Tools┌──…──╮`, exactly `w + 2` cells. `Ctrl-T`
+/// highlights the title while the tool keys are shown; too-narrow frames fall
+/// back to plain truncated text.
 fn tools_top(w: usize, title: &str, focused: bool, t: &theme::Theme) -> Line<'static> {
     let edge = Style::default().fg(tool_var(t, "yellow"));
     let mut title_style = Style::default().fg(tool_var(t, "light_foreground"));
@@ -1549,7 +1546,7 @@ fn render_tools(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme)
             PickerRow::Toggle(tg) => (
                 tg.icon(),
                 tg.label(),
-                row_hotkey(row),
+                None,
                 false,
                 Some((tg, app.toggle_on(tg))),
             ),
@@ -1715,7 +1712,7 @@ fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme
     let outer = outer_of(areas.canvas);
     let w = areas.canvas.width as usize;
     // Empty cells preview on the same surface as transparent-styled cells.
-    let empty_style = theme::cell_style(PaintColor::Ansi(7), None, t, app.preview_dark);
+    let empty_style = theme::cell_style(PaintColor::theme("foreground"), None, t, app.preview_dark);
     // Doc -1 guides: the -1 row/column render ┄/┊ in `lighter_background`
     // under content, empty cells only, hidden when off-screen.
     let ruler_style = Style::default().fg(tool_var(t, "lighter_background"));
@@ -2140,7 +2137,7 @@ fn render_colors(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme
                             .get(*index)
                             .map(|e| (theme::swatch_glyph(&g.name), e.color.clone()))
                     })
-                    .unwrap_or(("▇", PaintColor::Ansi(7)));
+                    .unwrap_or(("▇", PaintColor::theme("foreground")));
                 // Pot radios: ○ the bg pot holds this colour, ● the fg
                 // pot, ◉ both.
                 let is_fg = app.fg == color;
@@ -2523,32 +2520,23 @@ pub fn render(f: &mut Frame, app: &App, t: &theme::Theme) {
         render_command_overlay(f, area, app, t);
     }
     if app.help_open {
-        render_help_overlay(f, area, app, t);
+        render_help_overlay(f, area, t);
     }
 }
 
-/// Keyboard cheat-sheet overlay: universal chords plus the active scheme's
+/// Keyboard cheat-sheet overlay: the universal chords plus the one key map's
 /// vocabulary, in one or two columns depending on width.
-fn render_help_overlay(f: &mut Frame, area: Rect, app: &App, t: &theme::Theme) {
-    let mut entries = crate::keys::cheat_sheet(app.options.key_scheme);
-    // Native schemes start a stroke from the keyboard (Space/Enter); the
-    // alternate schemes already map Enter to Draw, so only list it here.
-    if app.options.key_scheme == crate::keys::KeyScheme::Omaframe {
-        entries.push(("Enter", "primary click (start / finish)"));
-    }
+fn render_help_overlay(f: &mut Frame, area: Rect, t: &theme::Theme) {
+    let entries = crate::keys::cheat_sheet();
     let w = 78u16.min(area.width);
     let cols: usize = if w >= 64 { 2 } else { 1 };
     let rows = entries.len().div_ceil(cols).max(1);
     let h = ((rows as u16) + 4).min(area.height);
     let rect = centered_rect(area, w, h);
     clear_modal_rect(f, rect, t);
-    let title = format!(
-        " Keyboard cheat sheet \u{b7} {} \u{b7} F3/Esc close ",
-        app.options.key_scheme.label()
-    );
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(title)
+        .title(" Keyboard cheat sheet \u{b7} F3/Esc close ")
         .style(Style::default().fg(t.accent).bg(t.bg));
     let inner = block.inner(rect);
     f.render_widget(block, rect);
@@ -2614,10 +2602,6 @@ fn render_options_overlay(f: &mut Frame, area: Rect, app: &App, t: &theme::Theme
         };
         lines.push(Line::from(Span::styled(fit_to(&text, iw), style)));
     }
-    lines.push(Line::from(Span::styled(
-        fit_to(&format!(" {}", app.options.key_scheme.blurb()), iw),
-        Style::default().fg(t.dim).bg(t.bg),
-    )));
     f.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -3237,7 +3221,7 @@ mod tests {
     fn harness() -> (App, theme::Theme) {
         let mut doc = Document::new("t", 80, 24);
         doc.active_layer_mut()
-            .set(2, 1, Cell::new("x", PaintColor::Ansi(7), None));
+            .set(2, 1, Cell::new("x", PaintColor::theme("foreground"), None));
         (App::new(doc, None), theme::defaults())
     }
 
@@ -3929,7 +3913,7 @@ mod tests {
         doc.active_layer_mut().set(
             areas.canvas.width as i32 - 1,
             0,
-            Cell::new("漢", PaintColor::Ansi(7), None),
+            Cell::new("漢", PaintColor::theme("foreground"), None),
         );
         let mut app = App::new(doc, None);
         let buf = render_to_buf(&mut app, &t);
@@ -3938,9 +3922,9 @@ mod tests {
         // A wide anchor clipped off the left edge still keeps columns aligned.
         let mut doc = Document::new("t", 80, 24);
         doc.active_layer_mut()
-            .set(0, 5, Cell::new("漢", PaintColor::Ansi(7), None));
+            .set(0, 5, Cell::new("漢", PaintColor::theme("foreground"), None));
         doc.active_layer_mut()
-            .set(2, 5, Cell::new("B", PaintColor::Ansi(7), None));
+            .set(2, 5, Cell::new("B", PaintColor::theme("foreground"), None));
         let mut app = App::new(doc, None);
         app.viewport = (1, 0);
         let buf = render_to_buf(&mut app, &t);
@@ -3955,7 +3939,7 @@ mod tests {
         app.open_options();
         let screen = screen_text(&render_to_buf_sized(&mut app, &t, 100, 40));
         assert!(screen.contains("Options"), "title:\n{screen}");
-        assert!(screen.contains("keyboard scheme"), "row:\n{screen}");
+        assert!(screen.contains("wrap cursor"), "row:\n{screen}");
         app.options_close();
         app.open_command_palette();
         if let Some(c) = app.command.as_mut() {

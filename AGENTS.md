@@ -1,8 +1,9 @@
 # omaframe
 
 Native terminal TUI app for sketching TUI wireframes — with real terminal
-characters, real ANSI colors, and real terminal constraints (fixed cell grid,
-monospace, Nerd Font glyphs). Omarchy-first. Mouse-friendly. No vim bindings.
+characters, live theme colours, and real terminal constraints (fixed cell
+grid, monospace, Nerd Font glyphs). Omarchy-first. Mouse-friendly. One
+built-in key scheme, no modal editing.
 
 > Fork of [lewish/asciiflow](https://github.com/lewish/asciiflow),
 > reimagined from a web app as a native terminal wireframing tool.
@@ -17,7 +18,7 @@ When a doc disagrees with the code, the code wins and the doc gets fixed.
 
 - **Language:** Rust (edition 2021, MSRV 1.88 — see `Cargo.toml`)
 - **TUI:** Ratatui 0.30 + crossterm 0.29 (mouse drag/scroll, keys, resize;
-  no vim bindings, command palette on `Ctrl-K`)
+  one key scheme, command palette on `Ctrl-K`)
 - **Files:** `.oframe` JSON wireframes (schema:
   `skills/omaframe/schema.json`); text export via `omaframe-export`
 - **Legacy web only:** TypeScript + Bazel 8 (via Bazelisk) + Electron —
@@ -73,10 +74,10 @@ two-layer (`wireframe`/`labels`) fixture kept for the golden export test.
   selection, undo `History`, and dialogs. Tools rebuild a scratch preview
   on every `move()` and commit at most one undo entry per gesture.
 - **Model:** sparse layers (`HashMap<(x,y), Cell>`, top-wins compose),
-  diff-stack undo (cap 50), `Cell{ch,fg,bg}` with ANSI slots / theme
-  variables / frozen RGB. Details: `docs/model-api.md`.
+  diff-stack undo (cap 50), `Cell{ch,fg,bg}` holding theme-variable
+  colour names. Details: `docs/model-api.md`.
 - **Rendering:** Ratatui `Buffer`, one cell per grid position; canvas cells
-  resolve wireframe colors, chrome follows the live Omarchy theme.
+  and chrome both resolve theme variables against the live Omarchy theme.
 - **Persistence:** explicit-save `.oframe` JSON only (no autosave, no
   localStorage, no share URLs).
 - **Agents:** `skills/omaframe/SKILL.md` reads/writes the same schema —

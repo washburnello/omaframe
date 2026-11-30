@@ -37,8 +37,12 @@ pub fn exceeds_soft_grid_cap(w: u32, h: u32) -> bool {
 /// Wireframe file extension; the loader rejects anything else.
 pub const FILE_EXTENSION: &str = "oframe";
 
-/// Current `.oframe` format version. Anything else fails to load.
-pub const FILE_VERSION: u32 = 1;
+/// Current `.oframe` format version. Older versions still load.
+pub const FILE_VERSION: u32 = 2;
+
+/// Oldest readable format version: v1 stored integer ANSI slots and `-1` for
+/// a transparent background; the loader converts both.
+const MIN_FILE_VERSION: u32 = 1;
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -48,9 +52,9 @@ pub const FILE_VERSION: u32 = 1;
 /// see their mistakes (CLI maps any `Err` to a non-zero exit).
 #[derive(Debug)]
 pub enum ModelError {
-    /// `version` field was not [`FILE_VERSION`].
+    /// `version` field was outside [`MIN_FILE_VERSION`]..=[`FILE_VERSION`].
     BadVersion(u32),
-    /// `fg`/`bg` fail validation (bad index, bad hex, wrong JSON type).
+    /// `fg`/`bg` fail validation (bad slot, hex colour, unknown spelling).
     BadColor(String),
     /// `ch` holds more than one spacing character.
     BadChar(String),
@@ -67,10 +71,11 @@ pub enum ModelError {
 impl fmt::Display for ModelError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BadVersion(v) => write!(f, "unsupported .oframe version {v} (want 1)"),
-            Self::BadColor(msg) => {
-                write!(f, "bad color {msg} (want fg 0-15 or #rrggbb, bg -1-15 or #rrggbb)")
-            }
+            Self::BadVersion(v) => write!(
+                f,
+                "unsupported .oframe version {v} (want {MIN_FILE_VERSION} or {FILE_VERSION})"
+            ),
+            Self::BadColor(msg) => write!(f, "bad color {msg}"),
             Self::BadChar(ch) => write!(f, "bad ch {ch:?} (want a single character)"),
             Self::BadGrid(msg) => write!(f, "bad grid: {msg}"),
             Self::BadGeometry(msg) => write!(f, "bad geometry: {msg}"),
@@ -123,49 +128,30 @@ pub fn is_transparent_ch(s: &str) -> bool {
     s.is_empty() || s == " " || s == "\0"
 }
 
-/// A paint color, mirroring btop's `$variable` discipline.
-///
-/// - `Ansi(u8)`: a live terminal slot (legacy files + the fg/bg cycle),
-///   resolved through the theme's 16-slot ramp.
-/// - `Theme(String)`: a live Omarchy theme variable (`"red"`,
-///   `"background"`, …), resolved through the current theme at
-///   render/export so wireframes re-tint on theme switch. Lowercase `key`
-///   spellings only; unknown names fall back to the theme foreground.
-/// - `Rgb(u8,u8,u8)`: frozen truecolor (legacy files only).
+/// A paint color: a live Omarchy theme variable (`"red"`, `"foreground"`,
+/// `"accent"`, …), resolved against the current theme at render and export so
+/// wireframes re-tint on theme switch. Lowercase `key` spellings only; unknown
+/// names fall back to the theme foreground.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum PaintColor {
-    Ansi(u8),
     Theme(String),
-    Rgb(u8, u8, u8),
 }
 
 impl PaintColor {
-    /// Parse `#rrggbb` (with or without `#`, any case). `None` on garbage.
-    pub fn from_hex(s: &str) -> Option<Self> {
-        let hex = s.trim().strip_prefix('#').unwrap_or(s.trim());
-        if hex.len() != 6 {
-            return None;
-        }
-        let r = u8::from_str_radix(hex.get(0..2)?, 16).ok()?;
-        let g = u8::from_str_radix(hex.get(2..4)?, 16).ok()?;
-        let b = u8::from_str_radix(hex.get(4..6)?, 16).ok()?;
-        Some(PaintColor::Rgb(r, g, b))
+    /// Live theme variable `name`.
+    pub fn theme(name: impl Into<String>) -> Self {
+        Self::Theme(name.into())
     }
 
-    /// Canonical spelling for file serialization: `#rrggbb` for RGB, the
-    /// bare name for theme variables, `ansi<n>` for slots.
-    pub fn to_hex(&self) -> String {
-        match self {
-            PaintColor::Ansi(i) => format!("ansi{i}"),
-            PaintColor::Theme(name) => name.clone(),
-            PaintColor::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
-        }
+    /// The theme variable name.
+    pub fn name(&self) -> &str {
+        let Self::Theme(name) = self;
+        name
     }
 
-    /// Full SGR escape for one colored cell against `theme`. ANSI slots keep
-    /// classic symbolic codes so pasted output adapts to the viewer's
-    /// terminal; theme variables and RGB concretize to `38;2`/`48;2`. Text
-    /// attributes are not covered (see [`push_cell_escape`]).
+    /// Full SGR escape for one colored cell against `theme`. Theme variables
+    /// concretize to `38;2`/`48;2`, so exported colour is the theme's value at
+    /// export time. Text attributes are not covered (see [`push_cell_escape`]).
     pub fn cell_escape(
         fg: &PaintColor,
         bg: &Option<PaintColor>,
@@ -227,11 +213,12 @@ impl Cell {
         }
     }
 
-    /// The erased cell: transparent, no colors.
+    /// The erased cell: transparent, no colors. Its fg is an empty name (no
+    /// heap allocation); transparent cells are never rendered or saved.
     pub fn erased() -> Self {
         Self {
             ch: String::new(),
-            fg: PaintColor::Ansi(0),
+            fg: PaintColor::Theme(String::new()),
             bg: None,
             bold: false,
             italic: false,
@@ -249,21 +236,15 @@ impl Cell {
         width_of(&self.ch)
     }
 
-    /// Boundary check: colors in range and `ch` at most one spacing
-    /// character (a lone base char, a wide char, or base + one combining
-    /// mark). Transparent and zero-width cells are valid and canonicalize
-    /// away. Control characters are rejected: they would inject terminal
-    /// escapes or break line-oriented exports.
+    /// Boundary check: colours are theme names and `ch` is at most one
+    /// spacing character (a lone base char, a wide char, or base + one
+    /// combining mark). Transparent and zero-width cells are valid and
+    /// canonicalize away. Control characters are rejected: they would inject
+    /// terminal escapes or break line-oriented exports.
     pub fn validate(&self) -> Result<(), ModelError> {
-        if let PaintColor::Ansi(i) = self.fg {
-            if i > 15 {
-                return Err(ModelError::BadColor(format!("fg index {i}")));
-            }
-        }
-        if let Some(PaintColor::Ansi(i)) = self.bg {
-            if i > 15 {
-                return Err(ModelError::BadColor(format!("bg index {i}")));
-            }
+        validate_paint(&self.fg, "fg")?;
+        if let Some(bg) = &self.bg {
+            validate_paint(bg, "bg")?;
         }
         validate_cell_shape(&self.ch)
     }
@@ -913,20 +894,20 @@ impl History {
 // File format (.oframe read/write)
 // ---------------------------------------------------------------------------
 
-/// Wire color: an ANSI index or a `#rrggbb`/theme-name string. Untagged, so
-/// integer-only legacy files keep parsing; `bg` additionally allows `-1`
-/// for transparent, still written on save for byte stability.
+/// Wire color. `Int` is the legacy v1 ANSI slot (converted to its theme name
+/// on load); `Name` is a theme variable. Hex is not a colour here: it is
+/// rejected with a loud error.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 enum FileColor {
     Int(i8),
-    Hex(String),
+    Name(String),
 }
 
 /// Wire cell: schema `{x, y, ch, fg, bg}` plus optional text attributes.
-/// `bold`/`italic` default false and are omitted on save when off so older
-/// files stay byte-stable. `fg` is `0..=15`, `#rrggbb` or a theme name;
-/// `bg` adds `-1` for transparent. Bad values become
+/// `bold`/`italic` default false and are omitted on save when off. `fg`/`bg`
+/// are theme variable names; `bg` is `null` for transparent. Legacy v1
+/// integer slots are converted on load. Bad values become
 /// [`ModelError::BadColor`], never a silent clamp.
 #[derive(Debug, Serialize, Deserialize)]
 struct FileCell {
@@ -934,7 +915,7 @@ struct FileCell {
     y: i32,
     ch: String,
     fg: FileColor,
-    bg: FileColor,
+    bg: Option<FileColor>,
     #[serde(default, skip_serializing_if = "is_false")]
     bold: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1068,56 +1049,93 @@ pub fn is_theme_name(s: &str) -> bool {
     chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// Parse one wire color as `which` (`"fg"` / `"bg"`) for error messages:
-/// an ANSI slot, `#rrggbb`, or a lowercase theme name.
-fn file_color_to_paint(fc: &FileColor, which: &str) -> Result<PaintColor, ModelError> {
+/// A stored colour must be a theme variable name.
+fn validate_paint(p: &PaintColor, which: &str) -> Result<(), ModelError> {
+    if is_theme_name(p.name()) {
+        Ok(())
+    } else {
+        Err(ModelError::BadColor(format!(
+            "{which} {:?} is not a theme name",
+            p.name()
+        )))
+    }
+}
+
+/// True for the hex spellings the old format accepted: `#rrggbb` and a bare
+/// six-hex-digit token.
+fn looks_like_hex(s: &str) -> bool {
+    let hex = s.strip_prefix('#').unwrap_or(s);
+    s.starts_with('#') || (hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// Parse one wire color as `which` (`"fg"` / `"bg"`) for error messages: a
+/// legacy v1 slot (converted to its theme name) or a theme variable. Hex is
+/// rejected because theme colours resolve live and a fixed value would drift.
+fn file_color_to_paint(
+    fc: &FileColor,
+    which: &str,
+    x: i32,
+    y: i32,
+) -> Result<PaintColor, ModelError> {
     match fc {
-        FileColor::Int(i) if (0..=15).contains(i) => Ok(PaintColor::Ansi(*i as u8)),
-        FileColor::Int(i) => Err(ModelError::BadColor(format!("{which} index {i}"))),
-        FileColor::Hex(s) => {
-            if let Some(rgb) = PaintColor::from_hex(s) {
-                return Ok(rgb);
-            }
+        FileColor::Int(slot) if (0..=15).contains(slot) => {
+            crate::theme::name_for_slot(*slot as u8)
+                .map(PaintColor::theme)
+                .ok_or_else(|| {
+                    ModelError::BadColor(format!(
+                        "{which} of cell ({x}, {y}): slot {slot} has no theme name"
+                    ))
+                })
+        }
+        FileColor::Int(slot) => Err(ModelError::BadColor(format!(
+            "{which} of cell ({x}, {y}): slot {slot} is not 0-15"
+        ))),
+        FileColor::Name(s) if looks_like_hex(s) => Err(ModelError::BadColor(format!(
+            "{which} of cell ({x}, {y}): hex colour {s:?} is not supported — theme \
+             colours resolve against the live theme, so there is no faithful fixed \
+             value; use a theme name like \"red\""
+        ))),
+        FileColor::Name(s) => {
             let lower = s.to_ascii_lowercase();
             if is_theme_name(&lower) {
-                Ok(PaintColor::Theme(lower))
+                Ok(PaintColor::theme(lower))
             } else {
-                Err(ModelError::BadColor(format!("{which} {s:?}")))
+                Err(ModelError::BadColor(format!(
+                    "{which} of cell ({x}, {y}): {s:?} is not a theme name"
+                )))
             }
         }
     }
 }
 
-fn file_fg_to_paint(fc: &FileColor) -> Result<PaintColor, ModelError> {
-    file_color_to_paint(fc, "fg")
+fn file_fg_to_paint(fc: &FileColor, x: i32, y: i32) -> Result<PaintColor, ModelError> {
+    file_color_to_paint(fc, "fg", x, y)
 }
 
-fn file_bg_to_paint(fc: &FileColor) -> Result<Option<PaintColor>, ModelError> {
-    if matches!(fc, FileColor::Int(-1)) {
-        return Ok(None);
-    }
-    file_color_to_paint(fc, "bg").map(Some)
-}
-
-fn paint_fg_to_file(fg: &PaintColor) -> FileColor {
-    match fg {
-        PaintColor::Ansi(i) => FileColor::Int(*i as i8),
-        PaintColor::Theme(name) => FileColor::Hex(name.clone()),
-        PaintColor::Rgb(..) => FileColor::Hex(fg.to_hex()),
+fn file_bg_to_paint(
+    fc: &Option<FileColor>,
+    x: i32,
+    y: i32,
+) -> Result<Option<PaintColor>, ModelError> {
+    match fc {
+        None => Ok(None),
+        // `-1` is the legacy v1 transparent spelling.
+        Some(FileColor::Int(-1)) => Ok(None),
+        Some(c) => file_color_to_paint(c, "bg", x, y).map(Some),
     }
 }
 
-fn paint_bg_to_file(bg: &Option<PaintColor>) -> FileColor {
-    match bg {
-        // `-1` keeps resaves byte-stable with legacy files.
-        None => FileColor::Int(-1),
-        Some(c) => paint_fg_to_file(c),
-    }
+fn paint_to_file(c: &PaintColor) -> FileColor {
+    FileColor::Name(c.name().to_string())
+}
+
+fn paint_bg_to_file(bg: &Option<PaintColor>) -> Option<FileColor> {
+    bg.as_ref().map(paint_to_file)
 }
 
 fn file_cell_to_validated(fc: &FileCell) -> Result<Option<Cell>, ModelError> {
-    let fg = file_fg_to_paint(&fc.fg)?;
-    let bg = file_bg_to_paint(&fc.bg)?;
+    let fg = file_fg_to_paint(&fc.fg, fc.x, fc.y)?;
+    let bg = file_bg_to_paint(&fc.bg, fc.x, fc.y)?;
     validate_cell_shape(&fc.ch)?;
     // Transparent and zero-width entries compose identically to absent, so
     // the sparse layer simply omits them.
@@ -1134,7 +1152,7 @@ fn file_cell_to_validated(fc: &FileCell) -> Result<Option<Cell>, ModelError> {
 }
 
 fn file_doc_to_document(fd: FileDoc) -> Result<Document, ModelError> {
-    if fd.version != FILE_VERSION {
+    if !(MIN_FILE_VERSION..=FILE_VERSION).contains(&fd.version) {
         return Err(ModelError::BadVersion(fd.version));
     }
     if fd.grid.w == 0 || fd.grid.h == 0 {
@@ -1219,7 +1237,7 @@ fn document_to_file_doc(doc: &Document) -> Result<FileDoc, ModelError> {
                 x,
                 y,
                 ch: c.ch.clone(),
-                fg: paint_fg_to_file(&c.fg),
+                fg: paint_to_file(&c.fg),
                 bg: paint_bg_to_file(&c.bg),
                 bold: c.bold,
                 italic: c.italic,
@@ -1466,55 +1484,6 @@ pub fn render_to_text(doc: &Document) -> String {
     export_txt(doc)
 }
 
-/// Classic SGR foreground code for an ANSI slot (`30–37`/`90–97`) without
-/// allocating. Slots stay symbolic so pasted output adapts to the viewer's
-/// own terminal palette.
-fn slot_sgr_fg(i: u8) -> &'static str {
-    match i {
-        0 => "30",
-        1 => "31",
-        2 => "32",
-        3 => "33",
-        4 => "34",
-        5 => "35",
-        6 => "36",
-        7 => "37",
-        8 => "90",
-        9 => "91",
-        10 => "92",
-        11 => "93",
-        12 => "94",
-        13 => "95",
-        14 => "96",
-        15 => "97",
-        // Validated colors never reach here (`Cell::validate` caps at 15).
-        _ => "39",
-    }
-}
-
-/// Classic SGR background code for an ANSI slot.
-fn slot_sgr_bg(i: u8) -> &'static str {
-    match i {
-        0 => "40",
-        1 => "41",
-        2 => "42",
-        3 => "43",
-        4 => "44",
-        5 => "45",
-        6 => "46",
-        7 => "47",
-        8 => "100",
-        9 => "101",
-        10 => "102",
-        11 => "103",
-        12 => "104",
-        13 => "105",
-        14 => "106",
-        15 => "107",
-        _ => "49",
-    }
-}
-
 /// Append `38;2;r;g;b` to `buf` without an intermediate `String`.
 fn push_rgb_fg(buf: &mut String, (r, g, b): (u8, u8, u8)) {
     let _ = write!(buf, "38;2;{r};{g};{b}");
@@ -1527,7 +1496,8 @@ fn push_rgb_bg(buf: &mut String, (r, g, b): (u8, u8, u8)) {
 
 /// Append one full SGR escape (`\x1b[…m`) for a colored cell to `buf`,
 /// writing codes directly instead of allocating per color run. Bold/italic
-/// (`1`/`3`) lead when set. Core behind [`PaintColor::cell_escape`].
+/// (`1`/`3`) lead when set. Theme variables concretize through `theme`.
+/// Core behind [`PaintColor::cell_escape`].
 pub fn push_cell_escape(
     buf: &mut String,
     fg: &PaintColor,
@@ -1543,20 +1513,10 @@ pub fn push_cell_escape(
     if italic {
         buf.push_str("3;");
     }
-    match fg {
-        PaintColor::Ansi(i) => buf.push_str(slot_sgr_fg(*i)),
-        other => push_rgb_fg(buf, crate::theme::resolve_rgb(other, theme)),
-    }
-    match bg {
-        None => {}
-        Some(PaintColor::Ansi(i)) => {
-            buf.push(';');
-            buf.push_str(slot_sgr_bg(*i));
-        }
-        Some(other) => {
-            buf.push(';');
-            push_rgb_bg(buf, crate::theme::resolve_rgb(other, theme));
-        }
+    push_rgb_fg(buf, crate::theme::resolve_rgb(fg, theme));
+    if let Some(bg) = bg {
+        buf.push(';');
+        push_rgb_bg(buf, crate::theme::resolve_rgb(bg, theme));
     }
     buf.push('m');
 }
@@ -1572,10 +1532,9 @@ pub fn export_md(doc: &Document) -> String {
 }
 
 /// `.txt+ansi` export: like [`export_txt`] but colored cells carry SGR
-/// escapes. ANSI slots keep symbolic codes so pasted output adapts to the
-/// viewer's terminal; theme variables and RGB concretize to `38;2`/`48;2`
-/// against `theme`. Lines reset with `\x1b[0m` after their last colored
-/// cell.
+/// escapes. Every theme variable concretizes to `38;2`/`48;2` against
+/// `theme` (export is a snapshot in time). Lines reset with `\x1b[0m` after
+/// their last colored cell.
 pub fn export_ansi(doc: &Document, theme: &crate::theme::Theme) -> String {
     let (fx, fy, fw, fh) = export_frame(doc);
     export_ansi_in_rect(doc, &Rect::new(fx, fy, fw, fh), theme)
@@ -1661,14 +1620,19 @@ pub fn export_ansi_in_rect(
 mod tests {
     use super::*;
 
+    /// Theme variable for an ANSI slot, via the same table the loader uses.
+    fn theme_name(slot: u8) -> PaintColor {
+        PaintColor::theme(crate::theme::name_for_slot(slot).expect("slot 0-15"))
+    }
+
     fn cell(ch: &str, fg: i8, bg: i8) -> Cell {
         Cell::new(
             ch,
-            PaintColor::Ansi(fg as u8),
+            theme_name(fg as u8),
             if bg < 0 {
                 None
             } else {
-                Some(PaintColor::Ansi(bg as u8))
+                Some(theme_name(bg as u8))
             },
         )
     }
@@ -1809,8 +1773,8 @@ mod tests {
             2,
             Cell::styled(
                 "A",
-                PaintColor::Ansi(7),
-                Some(PaintColor::Ansi(2)),
+                theme_name(7),
+                Some(theme_name(2)),
                 true,
                 true,
             ),
@@ -1830,6 +1794,12 @@ mod tests {
         assert!(saved.contains("\"bold\": true"), "bold saved:\n{saved}");
         assert!(!saved.contains("\"bold\": false"), "off omitted:\n{saved}");
         assert!(saved.contains("\"activeLayer\""), "file:\n{saved}");
+        // Version 2 writes theme names, never slots or frozen hex.
+        assert!(saved.contains("\"version\": 2"), "version:\n{saved}");
+        assert!(saved.contains("\"fg\": \"blue\""), "theme name:\n{saved}");
+        assert!(saved.contains("\"bg\": \"green\""), "theme name:\n{saved}");
+        assert!(saved.contains("\"bg\": null"), "transparent bg:\n{saved}");
+        assert!(!saved.contains('#'), "no hex colours:\n{saved}");
 
         let back = load_json(&saved).expect("load");
         assert_eq!(doc, back);
@@ -1842,9 +1812,9 @@ mod tests {
     #[test]
     fn json_rejects_bad_values_loudly() {
         let load = |s: &str| load_json(s);
-        let err = load(r#"{"version":2,"name":"x","grid":{"w":5,"h":5},"layers":[]}"#)
-            .expect_err("version 2 must fail");
-        assert!(matches!(err, ModelError::BadVersion(2)), "got {err:?}");
+        let err = load(r#"{"version":3,"name":"x","grid":{"w":5,"h":5},"layers":[]}"#)
+            .expect_err("version 3 must fail");
+        assert!(matches!(err, ModelError::BadVersion(3)), "got {err:?}");
         for (json, what) in [
             (
                 r#"{"version":1,"name":"x","grid":{"w":5,"h":5},"layers":[{"name":"l","visible":true,"cells":[{"x":0,"y":0,"ch":"a","fg":16,"bg":-1}]}]}"#,
@@ -1855,8 +1825,8 @@ mod tests {
                 "bg below -1",
             ),
             (
-                r##"{"version":1,"name":"x","grid":{"w":5,"h":5},"layers":[{"name":"l","visible":true,"cells":[{"x":0,"y":0,"ch":"a","fg":"#zzzzzz","bg":-1}]}]}"##,
-                "garbage hex",
+                r##"{"version":1,"name":"x","grid":{"w":5,"h":5},"layers":[{"name":"l","visible":true,"cells":[{"x":0,"y":0,"ch":"a","fg":"#ff0000","bg":-1}]}]}"##,
+                "hex colour",
             ),
         ] {
             assert!(
@@ -1864,6 +1834,11 @@ mod tests {
                 "{what}"
             );
         }
+        let hex = r##"{"version":1,"name":"x","grid":{"w":2,"h":2},"layers":[{"name":"l","visible":true,"cells":[{"x":1,"y":1,"ch":"a","fg":1,"bg":"#abcdef"}]}]}"##;
+        let err = load(hex).expect_err("hex must fail loudly");
+        let msg = err.to_string();
+        assert!(msg.contains("hex colour"), "names the problem: {msg}");
+        assert!(msg.contains("cell (1, 1)"), "names the cell: {msg}");
         let bad_ch = r#"{"version":1,"name":"x","grid":{"w":5,"h":5},"layers":[{"name":"l","visible":true,"cells":[{"x":0,"y":0,"ch":"ab","fg":1,"bg":-1}]}]}"#;
         assert!(matches!(
             load(bad_ch).expect_err("multi-char ch"),
@@ -1874,11 +1849,14 @@ mod tests {
             load(no_layers).expect_err("no layers"),
             ModelError::BadGrid(_)
         ));
-        // Unknown keys are ignored; space entries load and compose away.
+        // v1 integer slots convert to their exact theme name; `-1` bg is
+        // transparent. Unknown keys are ignored; space entries compose away.
         let extra = r#"{"version":1,"name":"x","grid":{"w":5,"h":5},"layers":[{"name":"l","visible":true,"cells":[{"x":1,"y":1,"ch":" ","fg":1,"bg":-1},{"x":2,"y":1,"ch":"b","fg":1,"bg":-1}]}],"futureThing":1}"#;
         let doc = load(extra).expect("tolerant load");
         assert_eq!(doc.cell(1, 1), None);
         assert_eq!(doc.cell(2, 1), Some(cell("b", 1, -1)));
+        assert_eq!(doc.cell(2, 1).unwrap().fg.name(), "red");
+        assert_eq!(doc.cell(2, 1).unwrap().bg, None);
     }
 
     #[test]
@@ -1976,7 +1954,7 @@ mod tests {
     fn control_chars_are_rejected() {
         for bad in ["\x1b", "\x07", "\n", "\r", "a\x1b", "\x1b[31m"] {
             assert!(
-                Cell::new(bad, PaintColor::Ansi(1), None).validate().is_err(),
+                Cell::new(bad, theme_name(1), None).validate().is_err(),
                 "{bad:?} must fail validation"
             );
             assert!(validate_cell_shape(bad).is_err(), "{bad:?} must be rejected");
@@ -1985,7 +1963,7 @@ mod tests {
         let mut doc = Document::new("t", 10, 5);
         doc.layers[0]
             .layer
-            .set(0, 0, Cell::new("\x07", PaintColor::Ansi(1), None));
+            .set(0, 0, Cell::new("\x07", theme_name(1), None));
         assert!(save_json(&doc).is_err());
         // Transparent spellings stay valid.
         for ok in ["", " ", "\0"] {

@@ -641,7 +641,7 @@ mod tests {
 
     #[test]
     fn bake_button_exact_and_scaled() {
-        let fg = PaintColor::Ansi(7);
+        let fg = PaintColor::theme("foreground");
         // Default 8×1 renders `[ OK ]` verbatim.
         let cells = bake("button", 8, 1, "OK", "light", fg.clone(), None).unwrap();
         let row: String = {
@@ -662,7 +662,7 @@ mod tests {
 
     #[test]
     fn bake_progress_fill_math() {
-        let fg = PaintColor::Ansi(7);
+        let fg = PaintColor::theme("foreground");
         let cells = bake("progress", 14, 1, "60%", "light", fg, None).unwrap();
         let mut row = vec![' '; 14];
         for ((x, _), c) in &cells {
@@ -680,7 +680,7 @@ mod tests {
 
     #[test]
     fn bake_panel_reflow() {
-        let fg = PaintColor::Ansi(7);
+        let fg = PaintColor::theme("foreground");
         let cells = bake("panel", 24, 5, "Title", "rounded", fg.clone(), None).unwrap();
         let at = |x: usize, y: usize| -> Option<char> {
             cells
@@ -705,7 +705,7 @@ mod tests {
 
     #[test]
     fn bake_scrollbar_and_divider_scale() {
-        let fg = PaintColor::Ansi(7);
+        let fg = PaintColor::theme("foreground");
         let cells = bake("scrollbar", 1, 8, "", "vertical", fg.clone(), None).unwrap();
         assert_eq!(cells.len(), 8);
         assert_eq!(cells[0].1.ch, "▲");
@@ -758,7 +758,7 @@ mod tests {
 
     #[test]
     fn bake_scrollbar_vertical_honors_w() {
-        let fg = PaintColor::Ansi(7);
+        let fg = PaintColor::theme("foreground");
         // Narrow: single column at x=0.
         let cells = bake("scrollbar", 1, 8, "", "vertical", fg.clone(), None).unwrap();
         assert_eq!(cells.len(), 8);
@@ -786,7 +786,7 @@ mod tests {
 
     #[test]
     fn bake_scrollbar_horizontal_tiny() {
-        let fg = PaintColor::Ansi(7);
+        let fg = PaintColor::theme("foreground");
         let row = |w: u32, style: &str| -> String {
             let cells = bake("scrollbar", w, 1, "", style, fg.clone(), None).unwrap();
             let mut s = vec![' '; w as usize];
@@ -810,7 +810,7 @@ mod tests {
 
     #[test]
     fn bake_scrollbar_vertical_tiny() {
-        let fg = PaintColor::Ansi(7);
+        let fg = PaintColor::theme("foreground");
         let col = |h: u32, style: &str| -> String {
             let cells = bake("scrollbar", 1, h, "", style, fg.clone(), None).unwrap();
             let mut s = vec![' '; h as usize];
@@ -845,7 +845,7 @@ mod tests {
             ("checkbox", 3, 1),
             ("toggle", 2, 1),
         ];
-        let fg = PaintColor::Ansi(7);
+        let fg = PaintColor::theme("foreground");
         for (kind, w, h) in expected {
             assert_eq!(min_size(kind), (*w, *h), "min for {kind}");
             let cells = bake(kind, *w, *h, "", "light", fg.clone(), None).unwrap();
@@ -870,7 +870,7 @@ mod tests {
 
     #[test]
     fn min_size_bakes_keep_structure() {
-        let fg = PaintColor::Ansi(7);
+        let fg = PaintColor::theme("foreground");
         let glyphs = |kind: &str| -> Vec<char> {
             let (w, h) = min_size(kind);
             bake(kind, w, h, "", "light", fg.clone(), None)
@@ -919,7 +919,7 @@ mod tests {
 
     #[test]
     fn bake_clamps_huge_dims() {
-        let fg = PaintColor::Ansi(7);
+        let fg = PaintColor::theme("foreground");
         // u32::MAX dims clamp to 256×256: bounded, terminating, in range.
         let cells = bake("divider", u32::MAX, u32::MAX, "", "light", fg.clone(), None).unwrap();
         assert_eq!(cells.len(), 256 * 256);
@@ -955,7 +955,7 @@ mod tests {
             }
         }
         // Full bake keeps 4 corners across the range too.
-        let fg = PaintColor::Ansi(7);
+        let fg = PaintColor::theme("foreground");
         for w in [2u32, 3, 4, 10, 39] {
             let cells = bake("panel", w, 3, "Title", "rounded", fg.clone(), None).unwrap();
             assert!(

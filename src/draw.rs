@@ -25,8 +25,8 @@
 //! into a scratch layer in place.
 //!
 //! Default colors: `draw_box` / `draw_line` / `draw_ellipse` emit cells with
-//! `fg = DRAW_FG` (`Ansi(7)`) and `bg = None` (neutral light-gray,
-//! transparent background). The caller (pots/tools) recolors by rewriting
+//! `fg = draw_fg()` (the live `"foreground"` theme variable) and `bg = None`
+//! (transparent background). The caller (pots/tools) recolors by rewriting
 //! the patch cells before commit; [`snap_patch`] preserves each cell's
 //! existing colors when it re-glyphs. [`paint_cells`] uses the
 //! caller-supplied `fg`/`bg` verbatim, except that transparent spellings
@@ -36,8 +36,10 @@ use std::collections::HashSet;
 
 use crate::model::{Cell, Document, Layer, PaintColor, Rect, is_transparent_ch, width_of};
 
-/// Default foreground for `draw_*` builders (neutral light-gray).
-pub const DRAW_FG: PaintColor = PaintColor::Ansi(7);
+/// Default foreground for `draw_*` builders (the live theme foreground).
+pub fn draw_fg() -> PaintColor {
+    PaintColor::theme("foreground")
+}
 /// Default background for `draw_*` builders (transparent).
 pub const DRAW_BG: Option<PaintColor> = None;
 
@@ -126,18 +128,18 @@ pub fn draw_box(r: Rect, style: BoxStyle) -> Layer {
     let bottom = saturated_far(r.y, r.h) as i64;
     if r.w > 1 {
         for x in left..=right {
-            out.set(x as i32, top as i32, Cell::new(hch, DRAW_FG, None));
+            out.set(x as i32, top as i32, Cell::new(hch, draw_fg(), None));
             // Avoid double-insert when h == 1 (single row).
             if bottom != top {
-                out.set(x as i32, bottom as i32, Cell::new(hch, DRAW_FG, None));
+                out.set(x as i32, bottom as i32, Cell::new(hch, draw_fg(), None));
             }
         }
     }
     if r.h > 1 {
         for y in top..=bottom {
-            out.set(left as i32, y as i32, Cell::new(vch, DRAW_FG, None));
+            out.set(left as i32, y as i32, Cell::new(vch, draw_fg(), None));
             if right != left {
-                out.set(right as i32, y as i32, Cell::new(vch, DRAW_FG, None));
+                out.set(right as i32, y as i32, Cell::new(vch, draw_fg(), None));
             }
         }
     }
@@ -145,22 +147,22 @@ pub fn draw_box(r: Rect, style: BoxStyle) -> Layer {
         out.set(
             left as i32,
             top as i32,
-            Cell::new(corners[0], DRAW_FG, None),
+            Cell::new(corners[0], draw_fg(), None),
         );
         out.set(
             right as i32,
             top as i32,
-            Cell::new(corners[1], DRAW_FG, None),
+            Cell::new(corners[1], draw_fg(), None),
         );
         out.set(
             right as i32,
             bottom as i32,
-            Cell::new(corners[2], DRAW_FG, None),
+            Cell::new(corners[2], draw_fg(), None),
         );
         out.set(
             left as i32,
             bottom as i32,
-            Cell::new(corners[3], DRAW_FG, None),
+            Cell::new(corners[3], draw_fg(), None),
         );
     }
     out
@@ -203,12 +205,12 @@ fn draw_straight_into(out: &mut Layer, x0: i32, y0: i32, x1: i32, y1: i32) {
     if x0 == x1 {
         let (top, bottom) = (y0.min(y1), y0.max(y1));
         for y in top..=bottom {
-            out.set(x0, y, Cell::new("│", DRAW_FG, None));
+            out.set(x0, y, Cell::new("│", draw_fg(), None));
         }
     } else if y0 == y1 {
         let (left, right) = (x0.min(x1), x0.max(x1));
         for x in left..=right {
-            out.set(x, y0, Cell::new("─", DRAW_FG, None));
+            out.set(x, y0, Cell::new("─", draw_fg(), None));
         }
     }
     // Non-axis-aligned pairs never reach here (legs always share an axis).
@@ -240,7 +242,7 @@ pub fn draw_line(x0: i32, y0: i32, x1: i32, y1: i32, horizontal_first: bool) -> 
     draw_straight_into(&mut out, x0, y0, bx, by);
     draw_straight_into(&mut out, bx, by, x1, y1);
     let corner = line_corner_for(horizontal_first, x1 - x0, y1 - y0);
-    out.set(bx, by, Cell::new(corner, DRAW_FG, None));
+    out.set(bx, by, Cell::new(corner, draw_fg(), None));
     out
 }
 
@@ -412,20 +414,20 @@ pub fn draw_ellipse(r: Rect) -> Layer {
     }
     // w/h >= 1 here.
     if r.w == 1 && r.h == 1 {
-        out.set(r.x, r.y, Cell::new("─", DRAW_FG, None));
+        out.set(r.x, r.y, Cell::new("─", draw_fg(), None));
         return out;
     }
     if r.w == 1 {
         let bottom = saturated_far(r.y, r.h) as i64;
         for y in r.y as i64..=bottom {
-            out.set(r.x, y as i32, Cell::new("│", DRAW_FG, None));
+            out.set(r.x, y as i32, Cell::new("│", draw_fg(), None));
         }
         return out;
     }
     if r.h == 1 {
         let right = saturated_far(r.x, r.w) as i64;
         for x in r.x as i64..=right {
-            out.set(x as i32, r.y, Cell::new("─", DRAW_FG, None));
+            out.set(x as i32, r.y, Cell::new("─", draw_fg(), None));
         }
         return out;
     }
@@ -460,7 +462,7 @@ pub fn draw_ellipse(r: Rect) -> Layer {
             };
             if slope < 1.0 { "─" } else { "│" }
         };
-        out.set(x, y, Cell::new(ch, DRAW_FG, None));
+        out.set(x, y, Cell::new(ch, draw_fg(), None));
     }
     out
 }
@@ -895,6 +897,11 @@ mod tests {
         layer.get(x, y).map(|c| c.ch.clone())
     }
 
+    /// Theme variable for an ANSI slot, for legible test colours.
+    fn paint(slot: u8) -> PaintColor {
+        PaintColor::theme(crate::theme::name_for_slot(slot).expect("slot 0-15"))
+    }
+
     fn commit_scratch(doc: &mut Document, hist: &mut History, scratch: &Layer) -> bool {
         hist.commit(doc, scratch)
     }
@@ -903,7 +910,7 @@ mod tests {
         let mut doc = Document::new("t", 80, 24);
         let mut patch = Layer::new();
         for ((x, y), ch) in cells {
-            patch.set(*x, *y, Cell::new(*ch, DRAW_FG.clone(), DRAW_BG.clone()));
+            patch.set(*x, *y, Cell::new(*ch, draw_fg(), DRAW_BG.clone()));
         }
         let mut hist = History::new();
         hist.commit_layer(&mut doc, 0, &patch, None);
@@ -1156,7 +1163,7 @@ mod tests {
         let mut hist = History::new();
         let mut base = Layer::new();
         for x in 0..=2 {
-            base.set(x, 0, Cell::new("─", PaintColor::Ansi(7), None));
+            base.set(x, 0, Cell::new("─", paint(7), None));
         }
         assert!(hist.commit_layer(&mut doc, 0, &base, None));
 
@@ -1177,7 +1184,7 @@ mod tests {
         let mut h2 = History::new();
         let mut col = Layer::new();
         for y in 0..=2 {
-            col.set(0, y, Cell::new("│", PaintColor::Ansi(7), None));
+            col.set(0, y, Cell::new("│", paint(7), None));
         }
         assert!(h2.commit_layer(&mut doc2, 0, &col, None));
         let mut s2 = draw_line(-2, 1, 0, 1, true);
@@ -1203,15 +1210,15 @@ mod tests {
         doc.set_active(0);
         let mut hist = History::new();
         let mut cross = Layer::new();
-        cross.set(1, 1, Cell::new("┼", PaintColor::Ansi(7), None));
-        cross.set(0, 1, Cell::new("─", PaintColor::Ansi(7), None));
-        cross.set(2, 1, Cell::new("─", PaintColor::Ansi(7), None));
-        cross.set(1, 0, Cell::new("│", PaintColor::Ansi(7), None));
-        cross.set(1, 2, Cell::new("│", PaintColor::Ansi(7), None));
+        cross.set(1, 1, Cell::new("┼", paint(7), None));
+        cross.set(0, 1, Cell::new("─", paint(7), None));
+        cross.set(2, 1, Cell::new("─", paint(7), None));
+        cross.set(1, 0, Cell::new("│", paint(7), None));
+        cross.set(1, 2, Cell::new("│", paint(7), None));
         assert!(hist.commit_layer(&mut doc, 0, &cross, None));
 
         // Eraser scratch deletes (2,1) (right arm).
-        let mut scratch = paint_cells(&[(2, 1)], "", PaintColor::Ansi(0), None);
+        let mut scratch = paint_cells(&[(2, 1)], "", paint(0), None);
         snap_patch(&doc, 0, &mut scratch);
         // Neighbour (1,1) must lose RIGHT: ┼ → ┤.
         assert_eq!(ch(&scratch, 1, 1).as_deref(), Some("┤"));
@@ -1226,12 +1233,12 @@ mod tests {
     #[test]
     fn pencil_is_raw_no_normalization() {
         // paint_cells stores verbatim even when a junction would form.
-        let dab = paint_cells(&[(0, 0)], "─", PaintColor::Ansi(3), None);
+        let dab = paint_cells(&[(0, 0)], "─", paint(3), None);
         assert_eq!(ch(&dab, 0, 0).as_deref(), Some("─"));
-        assert_eq!(dab.get(0, 0).map(|c| (c.fg, c.bg)), Some((PaintColor::Ansi(3), None)));
+        assert_eq!(dab.get(0, 0).map(|c| (c.fg, c.bg)), Some((paint(3), None)));
         // Eraser spellings become Cell::erased markers (transparent).
         for spelling in ["", " "] {
-            let e = paint_cells(&[(1, 1)], spelling, PaintColor::Ansi(0), None);
+            let e = paint_cells(&[(1, 1)], spelling, paint(0), None);
             assert_eq!(e.get(1, 1), None, "eraser {spelling:?} composes empty");
             // Raw entry exists as a deletion marker.
             assert!(!e.is_empty());
@@ -1239,7 +1246,7 @@ mod tests {
         }
         // A pencil box char next to a line does NOT auto-junction on its own:
         // the patch holds exactly the requested cells, nothing more.
-        let two = paint_cells(&[(5, 5), (6, 5)], "─", PaintColor::Ansi(7), None);
+        let two = paint_cells(&[(5, 5), (6, 5)], "─", paint(7), None);
         assert_eq!(two.len(), 2);
         assert_eq!(ch(&two, 5, 5).as_deref(), Some("─"));
     }
@@ -1249,9 +1256,9 @@ mod tests {
         let mut doc = Document::new("s", 20, 10);
         let mut hist = History::new();
         let mut base = Layer::new();
-        base.set(1, 1, Cell::new("►", PaintColor::Ansi(7), None));
-        base.set(3, 1, Cell::new("A", PaintColor::Ansi(7), None));
-        base.set(5, 1, Cell::new("━", PaintColor::Ansi(7), None)); // heavy: no junction
+        base.set(1, 1, Cell::new("►", paint(7), None));
+        base.set(3, 1, Cell::new("A", paint(7), None));
+        base.set(5, 1, Cell::new("━", paint(7), None)); // heavy: no junction
         assert!(hist.commit_layer(&mut doc, 0, &base, None));
 
         let mut scratch = draw_line(1, 0, 1, 2, false);
@@ -1324,11 +1331,11 @@ mod tests {
     fn paint_cells_zero_width_erases() {
         // Lone combining mark (display width 0) erases, matching the loader
         // rule (model.rs: transparent OR width == 0).
-        let e = paint_cells(&[(2, 2)], "\u{301}", PaintColor::Ansi(0), None);
+        let e = paint_cells(&[(2, 2)], "\u{301}", paint(0), None);
         assert!(!e.is_empty(), "deletion marker retained");
         assert_eq!(e.get(2, 2), None, "zero-width composes empty");
         // NUL spelling still erases via shared is_transparent_ch.
-        let n = paint_cells(&[(3, 3)], "\0", PaintColor::Ansi(0), None);
+        let n = paint_cells(&[(3, 3)], "\0", paint(0), None);
         assert_eq!(n.get(3, 3), None);
     }
 

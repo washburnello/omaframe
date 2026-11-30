@@ -2,8 +2,8 @@
 //!
 //! `omaframe [FILE]` opens the file or starts an 80×24 document bound to that
 //! path. Routing precedence is strict: modal file dialog / unsaved choice,
-//! then keyboard overlays, then the alternate key scheme, then the inline
-//! layer rename, then native bindings. Terminal state is restored on exit and
+//! then keyboard overlays, then the one key map, then the inline layer
+//! rename, then native bindings. Terminal state is restored on exit and
 //! on panic.
 
 mod app;
@@ -403,14 +403,13 @@ fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
     if app.help_open {
         return handle_help_key(app, code);
     }
-    // Alternate schemes resolve bare keys before native pencil/text handling.
-    // Search and tool focus own their input, and a live rename editor owns
-    // its keys, so the scheme stays out of those.
-    if keys::active(app.options.key_scheme, app)
+    // The one key map resolves bare keys before native pencil/text handling.
+    // Search, tool hints and a live rename editor own their keys, so the map
+    // stays out of those.
+    if keys::active(app)
         && !app.search_focused
-        && !app.tools_focused
         && !app.is_renaming_layer()
-        && handle_scheme_key(app, code, mods)
+        && handle_key_map(app, code, mods)
     {
         return true;
     }
@@ -429,16 +428,21 @@ fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
     handle_bare_key(app, code, mods)
 }
 
-fn handle_scheme_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
-    if let Some(action) = keys::resolve(app.options.key_scheme, code, mods) {
+fn handle_key_map(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
+    let handled = if let Some(action) = keys::resolve(code, mods) {
         keys::apply(app, action);
-        return true;
+        true
+    } else {
+        // Bare letters belong to the key map: an unmapped one is consumed
+        // rather than leaking into the text/pencil handlers. Modifier chords
+        // and named keys fall through to the native bindings.
+        !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+            && matches!(code, KeyCode::Char(_))
+    };
+    if handled && app.tools_focused {
+        app.unfocus_tools();
     }
-    // A scheme owns its bare letters: an unmapped one is consumed rather than
-    // leaking into the pencil-char / text handlers. Modifier chords fall
-    // through to the native bindings.
-    !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
-        && matches!(code, KeyCode::Char(_))
+    handled
 }
 
 /// Inline layer rename: plain keys feed the buffer; modifier chords fall
@@ -499,7 +503,10 @@ fn handle_ctrl_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
             let idx = app.doc.active;
             app.toggle_layer_visible(idx);
         }
-        KeyCode::Char('t' | 'T') => app.focus_tools(),
+        KeyCode::Char('t' | 'T') => {
+            app.focus_tools();
+            app.set_status("tools: p e b l f i t s m c h (Esc closes)");
+        }
         _ => return false,
     }
     true
@@ -597,17 +604,13 @@ fn handle_bare_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
             app.cycle_palette_tab(1);
             true
         }
-        KeyCode::Char(c) => handle_char_key(app, c, shift),
+        KeyCode::Char(c) => handle_char_key(app, c),
         _ => false,
     }
 }
 
 fn arrow_key(app: &mut App, dx: i32, dy: i32) -> bool {
-    if app.options.arrow_draws {
-        app.key_move(dx, dy);
-    } else {
-        app.move_cursor(dx, dy);
-    }
+    app.key_move(dx, dy);
     true
 }
 
@@ -628,61 +631,18 @@ fn edit_key(app: &mut App, forward: bool) -> bool {
     true
 }
 
-/// Single-char keys: focused search captures everything, picker focus
-/// (`Ctrl-T`) captures letters as tool hotkeys, Text types, Pencil captures
-/// chars as its paint character.
-fn handle_char_key(app: &mut App, c: char, shift: bool) -> bool {
+/// Single-char keys outside the key map: focused search captures everything,
+/// Text types. Every other bare letter is resolved (or consumed) upstream.
+fn handle_char_key(app: &mut App, c: char) -> bool {
     if app.search_focused {
         app.push_search(c);
-        return true;
-    }
-    if app.tools_focused {
-        return app.select_focused_tool(c);
-    }
-    // Space is the keyboard primary click (Shift+Space the secondary) for
-    // every tool that does not own it: Text types, Pencil picks a blank char.
-    if c == ' ' && app.tool != Tool::Pencil && app.tool != Tool::Text {
-        app.key_draw(shift);
         return true;
     }
     if app.tool == Tool::Text {
         app.type_char(c);
         return true;
     }
-    if c == '/' {
-        app.focus_search();
-        return true;
-    }
-    if app.tool == Tool::Pencil {
-        if palette_command(app, c) {
-            return true;
-        }
-        app.pick_palette_char(&c.to_string());
-        return true;
-    }
-    // Sticky gesture locks: the shift-free fallback for terminals that
-    // hijack Shift+mouse for text selection.
-    if app.tool == Tool::Box && c.eq_ignore_ascii_case(&'s') {
-        app.toggle_square_lock();
-        return true;
-    }
-    if app.tool == Tool::Line && c.eq_ignore_ascii_case(&'h') {
-        app.toggle_hfirst_lock();
-        return true;
-    }
-    palette_command(app, c)
-}
-
-/// `L` / `A` / `[` / `]`: box style, arrow, palette tab.
-fn palette_command(app: &mut App, c: char) -> bool {
-    match c {
-        'L' => app.cycle_box_style(),
-        'A' => app.toggle_arrow(),
-        '[' => app.cycle_palette_tab(-1),
-        ']' => app.cycle_palette_tab(1),
-        _ => return false,
-    }
-    true
+    false
 }
 
 fn export_clipboard(app: &mut App) {
@@ -1709,17 +1669,17 @@ mod tests {
     }
 
     #[test]
-    fn alternate_scheme_owns_bare_keys() {
+    fn key_map_owns_bare_keys() {
         let mut app = App::new(Document::new("t", 40, 20), None);
-        app.options.key_scheme = keys::KeyScheme::Simple;
         app.set_tool(Tool::Pencil);
         let before = app.ch.clone();
-        assert!(handle_key(&mut app, KeyCode::Char('p'), KeyModifiers::empty()));
         assert!(handle_key(&mut app, KeyCode::Char('z'), KeyModifiers::empty()));
         assert_eq!(app.ch, before, "an unmapped letter must not paint");
+        assert!(handle_key(&mut app, KeyCode::Char('b'), KeyModifiers::empty()));
+        assert_eq!(app.tool, Tool::Box);
         // Ctrl chords still reach the native bindings.
         assert!(handle_key(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL));
-        assert!(app.command.is_some(), "Ctrl-K works under a scheme");
+        assert!(app.command.is_some(), "Ctrl-K works under the key map");
     }
 
     #[test]
@@ -1750,7 +1710,7 @@ mod tests {
         use omaframe::model::{Cell, PaintColor, Rect as ModelRect};
         let mut doc = Document::new("t", 80, 24);
         doc.active_layer_mut()
-            .set(2, 2, Cell::new("W", PaintColor::Ansi(6), None));
+            .set(2, 2, Cell::new("W", PaintColor::theme("cyan"), None));
         let mut app = App::new(doc, None);
         app.history.set_selection(Some(ModelRect::new(2, 2, 1, 1)));
         let ctrl = KeyModifiers::CONTROL;
@@ -1797,8 +1757,8 @@ mod tests {
         let mut app = App::new(Document::new("t", 80, 24), None);
         // Known cell (5,5): `X` fg 9, bg 2.
         app.set_tool(Tool::Pencil);
-        app.set_fg(PaintColor::Ansi(9));
-        app.set_bg(Some(PaintColor::Ansi(2)));
+        app.set_fg(PaintColor::theme("bright_red"));
+        app.set_bg(Some(PaintColor::theme("green")));
         app.ch = "X".to_string();
         app.start_stroke(5, 5, false);
         app.end_stroke();
@@ -1809,21 +1769,21 @@ mod tests {
         };
         // Pencil: character only, pots kept.
         app.ch = "o".to_string();
-        app.set_fg(PaintColor::Ansi(3));
+        app.set_fg(PaintColor::theme("yellow"));
         app.set_bg(None);
         right(&mut app, x, y);
-        assert_eq!((app.ch.as_str(), &app.fg, &app.bg), ("X", &PaintColor::Ansi(3), &None));
+        assert_eq!((app.ch.as_str(), &app.fg, &app.bg), ("X", &PaintColor::theme("yellow"), &None));
         // Dropper: bg only.
         app.set_tool(Tool::Dropper);
-        app.set_fg(PaintColor::Ansi(1));
+        app.set_fg(PaintColor::theme("red"));
         right(&mut app, x, y);
-        assert_eq!((&app.fg, &app.bg), (&PaintColor::Ansi(1), &Some(PaintColor::Ansi(2))));
+        assert_eq!((&app.fg, &app.bg), (&PaintColor::theme("red"), &Some(PaintColor::theme("green"))));
         // Text: fg+bg.
         app.set_tool(Tool::Text);
-        app.set_fg(PaintColor::Ansi(5));
+        app.set_fg(PaintColor::theme("magenta"));
         app.set_bg(None);
         right(&mut app, x, y);
-        assert_eq!((&app.fg, &app.bg), (&PaintColor::Ansi(9), &Some(PaintColor::Ansi(2))));
+        assert_eq!((&app.fg, &app.bg), (&PaintColor::theme("bright_red"), &Some(PaintColor::theme("green"))));
         assert!(!app.is_text_session());
         // Box: shift-forced square on press-drag-release.
         app.set_tool(Tool::Box);

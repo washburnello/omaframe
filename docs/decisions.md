@@ -38,7 +38,7 @@ Current product decisions, grouped by topic. Each is enforced by the code.
 
 ## Colour and theme
 
-- A cell colour is a live theme variable, an ANSI slot, or frozen RGB (legacy files only). Chrome is always a live theme variable.
+- A cell colour is a live theme variable resolved against the active Omarchy theme; there are no ANSI slots or fixed RGB values in stored files. Chrome is also a live theme variable.
 - The Colors panel groups swatches as Background, Foreground, Accent, Colors and Brights.
 - App chrome follows the live Omarchy theme; canvas cells keep their own wireframe colours. The preview toggle changes only the canvas background surface.
 

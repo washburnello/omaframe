@@ -4,7 +4,7 @@
 with real terminal characters, real ANSI colors, and real terminal
 constraints (fixed cell grid, monospace, Nerd Font glyphs).
 
-Omarchy-first. Mouse-friendly. No vim bindings. Clean, simple, intuitive.
+Omarchy-first. Mouse-friendly. One clean key scheme, no modal editing.
 
 > Fork of [lewish/asciiflow](https://github.com/lewish/asciiflow),
 > reimagined from a web app as a native terminal wireframing tool.
@@ -15,13 +15,13 @@ Omarchy-first. Mouse-friendly. No vim bindings. Clean, simple, intuitive.
 What you draw is what the terminal renders: 1 cell = 1 character. No pixel
 canvas, no fake zoom, no proportional fonts on the canvas.
 
-- **Omarchy-first, canvas-exempt.** App chrome follows the live Omarchy
-  theme; the canvas shows your wireframe's own ANSI-16 colors, with a
-  light/dark preview toggle to check contrast.
+- **Omarchy-first.** Chrome and canvas follow the live Omarchy theme;
+  cells store theme colour names, with a light/dark preview toggle to
+  check contrast.
 - **Paint-program mental model, not CAD.** Foreground pot + background pot,
   pencil, eyedropper, big scrolling palette.
 - **Mouse-first.** Click, drag, handles, scroll. Keyboard is shortcuts plus
-  a command palette (`Ctrl-K`) — never modal vim bindings.
+  a command palette (`Ctrl-K`) — one built-in key scheme, no modal editing.
 - **Agent-native.** Every wireframe is a `.oframe` file an agent can
   read, diff, generate, and modify, plus one-shot text export for pasting
   into a chat window.

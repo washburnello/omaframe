@@ -7,8 +7,8 @@
   "additionalProperties": false,
   "properties": {
     "version": {
-      "const": 1,
-      "description": "File format version. v1 only."
+      "enum": [1, 2],
+      "description": "File format version. 2 is current and always written. Version 1 is legacy and still loads: its integer colour slots (0-15) are converted to the matching theme variable name, and `bg: -1` to null."
     },
     "name": {
       "type": "string",
@@ -50,18 +50,14 @@
                   "description": "One spacing character, or a base char plus one combining mark (at most two chars, and two only when the pair still occupies one cell). Empty, space and NUL are transparent spellings: accepted on load, dropped, never written. Control characters are rejected."
                 },
                 "fg": {
-                  "anyOf": [
-                    {"type": "integer", "minimum": 0, "maximum": 15},
-                    {"type": "string", "pattern": "^([a-z][a-z0-9_]*|#[0-9a-fA-F]{6})$"}
-                  ],
-                  "description": "Foreground color: a live ANSI slot (0-15), a live Omarchy theme variable (\"red\", \"background\", \"accent\", … — re-tints on theme switch), or frozen \"#rrggbb\"."
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]*$",
+                  "description": "Foreground colour: a live Omarchy theme variable name (\"red\", \"background\", \"accent\", …) resolved against the active theme, so the wireframe re-tints on theme switch. Legacy v1 files may use an integer slot 0-15; the loader converts it to its theme name (muted, red, green, yellow, blue, magenta, cyan, foreground, then dark_foreground, bright_red, bright_green, bright_yellow, bright_blue, bright_magenta, bright_cyan, bright_foreground). Never written. Hex \"#rrggbb\" is rejected."
                 },
                 "bg": {
-                  "anyOf": [
-                    {"type": "integer", "minimum": -1, "maximum": 15},
-                    {"type": "string", "pattern": "^([a-z][a-z0-9_]*|#[0-9a-fA-F]{6})$"}
-                  ],
-                  "description": "Background color: -1 = transparent, else like fg (slot, theme variable, or frozen hex)."
+                  "type": ["string", "null"],
+                  "pattern": "^[a-z][a-z0-9_]*$",
+                  "description": "Background colour: a theme variable name like fg, or null for transparent. Legacy v1 files may use -1 for transparent or an integer slot 0-15; the loader converts both. Hex \"#rrggbb\" is rejected."
                 },
                 "bold": {
                   "type": "boolean",
@@ -105,7 +101,7 @@
     },
     "preview": {
       "type": "object",
-      "description": "Preview hint. Flips the canvas background surface only; wireframe fg indices never change.",
+      "description": "Preview hint. Flips the canvas background surface only; wireframe colours never change.",
       "additionalProperties": false,
       "properties": {
         "dark": {"type": "boolean"}
