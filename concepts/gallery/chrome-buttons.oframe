@@ -1,0 +1,2259 @@
+{
+  "version": 1,
+  "name": "chrome-buttons",
+  "grid": {
+    "w": 100,
+    "h": 13
+  },
+  "layers": [
+    {
+      "name": "Background",
+      "visible": true,
+      "cells": []
+    },
+    {
+      "name": "Frames",
+      "visible": true,
+      "cells": [
+        {
+          "x": 2,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 3,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 4,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 5,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 6,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 7,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 8,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 9,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 10,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 11,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 12,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 13,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 14,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 15,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 16,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 17,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 18,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 19,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 20,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 21,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 22,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 23,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 24,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 25,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 26,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 27,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 28,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 29,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 30,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 31,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 32,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 33,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 34,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 35,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 36,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 37,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 38,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 39,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 40,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 41,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 42,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 43,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 44,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 45,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 46,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 47,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 48,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 49,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 50,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 51,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 52,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 53,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 54,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 55,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 56,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 57,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 58,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 59,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 60,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 61,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 62,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 63,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 64,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 65,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 66,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 67,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 68,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 69,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 70,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 71,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 72,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 73,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 74,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 75,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 76,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 77,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 78,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 79,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 80,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 81,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 82,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 83,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 84,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 85,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 86,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 87,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 88,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 89,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 90,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 91,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 92,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 93,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 94,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 95,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 96,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 97,
+          "y": 1,
+          "ch": "─",
+          "fg": "dark_foreground",
+          "bg": -1
+        }
+      ]
+    },
+    {
+      "name": "Text",
+      "visible": true,
+      "cells": [
+        {
+          "x": 2,
+          "y": 0,
+          "ch": "w",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 3,
+          "y": 0,
+          "ch": "i",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 4,
+          "y": 0,
+          "ch": "n",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 5,
+          "y": 0,
+          "ch": "d",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 6,
+          "y": 0,
+          "ch": "o",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 7,
+          "y": 0,
+          "ch": "w",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 9,
+          "y": 0,
+          "ch": "c",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 10,
+          "y": 0,
+          "ch": "o",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 11,
+          "y": 0,
+          "ch": "n",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 12,
+          "y": 0,
+          "ch": "t",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 13,
+          "y": 0,
+          "ch": "r",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 14,
+          "y": 0,
+          "ch": "o",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 15,
+          "y": 0,
+          "ch": "l",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 16,
+          "y": 0,
+          "ch": "s",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 18,
+          "y": 0,
+          "ch": "·",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 20,
+          "y": 0,
+          "ch": "c",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 21,
+          "y": 0,
+          "ch": "l",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 22,
+          "y": 0,
+          "ch": "o",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 23,
+          "y": 0,
+          "ch": "s",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 24,
+          "y": 0,
+          "ch": "e",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 26,
+          "y": 0,
+          "ch": "/",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 28,
+          "y": 0,
+          "ch": "m",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 29,
+          "y": 0,
+          "ch": "i",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 30,
+          "y": 0,
+          "ch": "n",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 31,
+          "y": 0,
+          "ch": "i",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 32,
+          "y": 0,
+          "ch": "m",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 33,
+          "y": 0,
+          "ch": "i",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 34,
+          "y": 0,
+          "ch": "z",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 35,
+          "y": 0,
+          "ch": "e",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 37,
+          "y": 0,
+          "ch": "/",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 39,
+          "y": 0,
+          "ch": "m",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 40,
+          "y": 0,
+          "ch": "a",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 41,
+          "y": 0,
+          "ch": "x",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 42,
+          "y": 0,
+          "ch": "i",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 43,
+          "y": 0,
+          "ch": "m",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 44,
+          "y": 0,
+          "ch": "i",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 45,
+          "y": 0,
+          "ch": "z",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 46,
+          "y": 0,
+          "ch": "e",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 48,
+          "y": 0,
+          "ch": "/",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 50,
+          "y": 0,
+          "ch": "r",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 51,
+          "y": 0,
+          "ch": "e",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 52,
+          "y": 0,
+          "ch": "s",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 53,
+          "y": 0,
+          "ch": "t",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 54,
+          "y": 0,
+          "ch": "o",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 55,
+          "y": 0,
+          "ch": "r",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 56,
+          "y": 0,
+          "ch": "e",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 58,
+          "y": 0,
+          "ch": "/",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 60,
+          "y": 0,
+          "ch": "g",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 61,
+          "y": 0,
+          "ch": "r",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 62,
+          "y": 0,
+          "ch": "i",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 63,
+          "y": 0,
+          "ch": "p",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 97,
+          "y": 0,
+          "ch": "2",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 98,
+          "y": 0,
+          "ch": "/",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 99,
+          "y": 0,
+          "ch": "4",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 3,
+          "y": 4,
+          "ch": "s",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 4,
+          "y": 4,
+          "ch": "t",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 5,
+          "y": 4,
+          "ch": "y",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 6,
+          "y": 4,
+          "ch": "l",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 7,
+          "y": 4,
+          "ch": "e",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 22,
+          "y": 4,
+          "ch": "c",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 23,
+          "y": 4,
+          "ch": "l",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 24,
+          "y": 4,
+          "ch": "o",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 25,
+          "y": 4,
+          "ch": "s",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 26,
+          "y": 4,
+          "ch": "e",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 36,
+          "y": 4,
+          "ch": "m",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 37,
+          "y": 4,
+          "ch": "i",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 38,
+          "y": 4,
+          "ch": "n",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 39,
+          "y": 4,
+          "ch": "i",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 40,
+          "y": 4,
+          "ch": "m",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 41,
+          "y": 4,
+          "ch": "i",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 42,
+          "y": 4,
+          "ch": "z",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 43,
+          "y": 4,
+          "ch": "e",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 52,
+          "y": 4,
+          "ch": "m",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 53,
+          "y": 4,
+          "ch": "a",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 54,
+          "y": 4,
+          "ch": "x",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 55,
+          "y": 4,
+          "ch": "i",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 56,
+          "y": 4,
+          "ch": "m",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 57,
+          "y": 4,
+          "ch": "i",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 58,
+          "y": 4,
+          "ch": "z",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 59,
+          "y": 4,
+          "ch": "e",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 68,
+          "y": 4,
+          "ch": "r",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 69,
+          "y": 4,
+          "ch": "e",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 70,
+          "y": 4,
+          "ch": "s",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 71,
+          "y": 4,
+          "ch": "t",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 72,
+          "y": 4,
+          "ch": "o",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 73,
+          "y": 4,
+          "ch": "r",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 74,
+          "y": 4,
+          "ch": "e",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 84,
+          "y": 4,
+          "ch": "d",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 85,
+          "y": 4,
+          "ch": "r",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 86,
+          "y": 4,
+          "ch": "a",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 87,
+          "y": 4,
+          "ch": "g",
+          "fg": "dark_foreground",
+          "bg": -1
+        },
+        {
+          "x": 3,
+          "y": 5,
+          "ch": "r",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 4,
+          "y": 5,
+          "ch": "o",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 5,
+          "y": 5,
+          "ch": "u",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 6,
+          "y": 5,
+          "ch": "n",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 7,
+          "y": 5,
+          "ch": "d",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 8,
+          "y": 5,
+          "ch": "e",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 9,
+          "y": 5,
+          "ch": "d",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 22,
+          "y": 5,
+          "ch": "x",
+          "fg": "red",
+          "bg": -1
+        },
+        {
+          "x": 36,
+          "y": 5,
+          "ch": "_",
+          "fg": "foreground",
+          "bg": -1
+        },
+        {
+          "x": 52,
+          "y": 5,
+          "ch": "□",
+          "fg": "foreground",
+          "bg": -1
+        },
+        {
+          "x": 68,
+          "y": 5,
+          "ch": "❐",
+          "fg": "foreground",
+          "bg": -1
+        },
+        {
+          "x": 84,
+          "y": 5,
+          "ch": "⠿",
+          "fg": "foreground",
+          "bg": -1
+        },
+        {
+          "x": 3,
+          "y": 6,
+          "ch": "b",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 4,
+          "y": 6,
+          "ch": "o",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 5,
+          "y": 6,
+          "ch": "x",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 6,
+          "y": 6,
+          "ch": "e",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 7,
+          "y": 6,
+          "ch": "d",
+          "fg": "blue",
+          "bg": -1
+        },
+        {
+          "x": 22,
+          "y": 6,
+          "ch": "[",
+          "fg": "red",
+          "bg": -1
+        },
+        {
+          "x": 23,
+          "y": 6,
+          "ch": "x",
+          "fg": "red",
+          "bg": -1
+        },
+        {
+          "x": 24,
+          "y": 6,
+          "ch": "]",
+          "fg": "red",
+          "bg": -1
+        },
+        {
+          "x": 36,
+          "y": 6,
+          "ch": "[",
+          "fg": "foreground",
+          "bg": -1
+        },
+        {
+          "x": 37,
+          "y": 6,
+          "ch": "_",
+          "fg": "foreground",
+          "bg": -1
+        },
+        {
+          "x": 38,
+          "y": 6,
+          "ch": "]",
+          "fg": "foreground",
+          "bg": -1
+        },
+        {
+          "x": 52,
+          "y": 6,
+          "ch": "[",
+          "fg": "foreground",
+          "bg": -1
+        },
+        {
+          "x": 53,
+          "y": 6,
+          "ch": "□",
+          "fg": "foreground",
+          "bg": -1
+        },
+        {
+          "x": 54,
+          "y": 6,
+          "ch": "]",
+          "fg": "foreground",
+          "bg": -1
+        },
+        {
+          "x": 68,
+          "y": 6,
+          "ch": "[",
+          "fg": "foreground",
+          "bg": -1
+        },
+        {
+          "x": 69,
+          "y": 6,
+          "ch": "❐",
+          "fg": "foreground",
+          "bg": -1
+        },
+        {
+          "x": 70,
+          "y": 6,
+          "ch": "]",
+          "fg": "foreground",
+          "bg": -1
+        },
+        {
+          "x": 84,
+          "y": 6,
+          "ch": "≡",
+          "fg": "foreground",
+          "bg": -1
+        },
+        {
+          "x": 3,
+          "y": 7,
+          "ch": "h",
+          "fg": "bright_foreground",
+          "bg": -1
+        },
+        {
+          "x": 4,
+          "y": 7,
+          "ch": "e",
+          "fg": "bright_foreground",
+          "bg": -1
+        },
+        {
+          "x": 5,
+          "y": 7,
+          "ch": "a",
+          "fg": "bright_foreground",
+          "bg": -1
+        },
+        {
+          "x": 6,
+          "y": 7,
+          "ch": "v",
+          "fg": "bright_foreground",
+          "bg": -1
+        },
+        {
+          "x": 7,
+          "y": 7,
+          "ch": "y",
+          "fg": "bright_foreground",
+          "bg": -1
+        },
+        {
+          "x": 22,
+          "y": 7,
+          "ch": "X",
+          "fg": "red",
+          "bg": -1
+        },
+        {
+          "x": 36,
+          "y": 7,
+          "ch": "_",
+          "fg": "bright_foreground",
+          "bg": -1
+        },
+        {
+          "x": 52,
+          "y": 7,
+          "ch": "□",
+          "fg": "bright_foreground",
+          "bg": -1
+        },
+        {
+          "x": 68,
+          "y": 7,
+          "ch": "❐",
+          "fg": "bright_foreground",
+          "bg": -1
+        },
+        {
+          "x": 84,
+          "y": 7,
+          "ch": "▦",
+          "fg": "bright_foreground",
+          "bg": -1
+        },
+        {
+          "x": 3,
+          "y": 8,
+          "ch": "r",
+          "fg": "bright_green",
+          "bg": -1
+        },
+        {
+          "x": 4,
+          "y": 8,
+          "ch": "e",
+          "fg": "bright_green",
+          "bg": -1
+        },
+        {
+          "x": 5,
+          "y": 8,
+          "ch": "t",
+          "fg": "bright_green",
+          "bg": -1
+        },
+        {
+          "x": 6,
+          "y": 8,
+          "ch": "r",
+          "fg": "bright_green",
+          "bg": -1
+        },
+        {
+          "x": 7,
+          "y": 8,
+          "ch": "o",
+          "fg": "bright_green",
+          "bg": -1
+        },
+        {
+          "x": 22,
+          "y": 8,
+          "ch": "[",
+          "fg": "bright_red",
+          "bg": -1
+        },
+        {
+          "x": 23,
+          "y": 8,
+          "ch": "X",
+          "fg": "bright_red",
+          "bg": -1
+        },
+        {
+          "x": 24,
+          "y": 8,
+          "ch": "]",
+          "fg": "bright_red",
+          "bg": -1
+        },
+        {
+          "x": 36,
+          "y": 8,
+          "ch": "[",
+          "fg": "bright_green",
+          "bg": -1
+        },
+        {
+          "x": 37,
+          "y": 8,
+          "ch": "-",
+          "fg": "bright_green",
+          "bg": -1
+        },
+        {
+          "x": 38,
+          "y": 8,
+          "ch": "]",
+          "fg": "bright_green",
+          "bg": -1
+        },
+        {
+          "x": 52,
+          "y": 8,
+          "ch": "[",
+          "fg": "bright_green",
+          "bg": -1
+        },
+        {
+          "x": 53,
+          "y": 8,
+          "ch": "#",
+          "fg": "bright_green",
+          "bg": -1
+        },
+        {
+          "x": 54,
+          "y": 8,
+          "ch": "]",
+          "fg": "bright_green",
+          "bg": -1
+        },
+        {
+          "x": 68,
+          "y": 8,
+          "ch": "[",
+          "fg": "bright_green",
+          "bg": -1
+        },
+        {
+          "x": 69,
+          "y": 8,
+          "ch": "%",
+          "fg": "bright_green",
+          "bg": -1
+        },
+        {
+          "x": 70,
+          "y": 8,
+          "ch": "]",
+          "fg": "bright_green",
+          "bg": -1
+        },
+        {
+          "x": 84,
+          "y": 8,
+          "ch": ":",
+          "fg": "bright_green",
+          "bg": -1
+        },
+        {
+          "x": 85,
+          "y": 8,
+          "ch": ":",
+          "fg": "bright_green",
+          "bg": -1
+        },
+        {
+          "x": 86,
+          "y": 8,
+          "ch": ":",
+          "fg": "bright_green",
+          "bg": -1
+        },
+        {
+          "x": 3,
+          "y": 9,
+          "ch": "s",
+          "fg": "bright_magenta",
+          "bg": -1
+        },
+        {
+          "x": 4,
+          "y": 9,
+          "ch": "i",
+          "fg": "bright_magenta",
+          "bg": -1
+        },
+        {
+          "x": 5,
+          "y": 9,
+          "ch": "l",
+          "fg": "bright_magenta",
+          "bg": -1
+        },
+        {
+          "x": 6,
+          "y": 9,
+          "ch": "l",
+          "fg": "bright_magenta",
+          "bg": -1
+        },
+        {
+          "x": 7,
+          "y": 9,
+          "ch": "y",
+          "fg": "bright_magenta",
+          "bg": -1
+        },
+        {
+          "x": 22,
+          "y": 9,
+          "ch": "(",
+          "fg": "bright_red",
+          "bg": -1
+        },
+        {
+          "x": 23,
+          "y": 9,
+          "ch": "x",
+          "fg": "bright_red",
+          "bg": -1
+        },
+        {
+          "x": 24,
+          "y": 9,
+          "ch": "_",
+          "fg": "bright_red",
+          "bg": -1
+        },
+        {
+          "x": 25,
+          "y": 9,
+          "ch": "x",
+          "fg": "bright_red",
+          "bg": -1
+        },
+        {
+          "x": 26,
+          "y": 9,
+          "ch": ")",
+          "fg": "bright_red",
+          "bg": -1
+        },
+        {
+          "x": 36,
+          "y": 9,
+          "ch": "(",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 38,
+          "y": 9,
+          "ch": "-",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 39,
+          "y": 9,
+          "ch": "_",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 40,
+          "y": 9,
+          "ch": "-",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 41,
+          "y": 9,
+          "ch": ")",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 52,
+          "y": 9,
+          "ch": "(",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 53,
+          "y": 9,
+          "ch": "o",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 54,
+          "y": 9,
+          "ch": "_",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 55,
+          "y": 9,
+          "ch": "o",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 56,
+          "y": 9,
+          "ch": ")",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 68,
+          "y": 9,
+          "ch": "(",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 69,
+          "y": 9,
+          "ch": ">",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 70,
+          "y": 9,
+          "ch": "_",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 71,
+          "y": 9,
+          "ch": "<",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 72,
+          "y": 9,
+          "ch": ")",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 84,
+          "y": 9,
+          "ch": "~",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 85,
+          "y": 9,
+          "ch": "*",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 86,
+          "y": 9,
+          "ch": "~",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 3,
+          "y": 10,
+          "ch": "r",
+          "fg": "bright_magenta",
+          "bg": -1
+        },
+        {
+          "x": 4,
+          "y": 10,
+          "ch": "o",
+          "fg": "bright_magenta",
+          "bg": -1
+        },
+        {
+          "x": 5,
+          "y": 10,
+          "ch": "m",
+          "fg": "bright_magenta",
+          "bg": -1
+        },
+        {
+          "x": 6,
+          "y": 10,
+          "ch": "a",
+          "fg": "bright_magenta",
+          "bg": -1
+        },
+        {
+          "x": 7,
+          "y": 10,
+          "ch": "n",
+          "fg": "bright_magenta",
+          "bg": -1
+        },
+        {
+          "x": 8,
+          "y": 10,
+          "ch": "t",
+          "fg": "bright_magenta",
+          "bg": -1
+        },
+        {
+          "x": 9,
+          "y": 10,
+          "ch": "i",
+          "fg": "bright_magenta",
+          "bg": -1
+        },
+        {
+          "x": 10,
+          "y": 10,
+          "ch": "c",
+          "fg": "bright_magenta",
+          "bg": -1
+        },
+        {
+          "x": 22,
+          "y": 10,
+          "ch": "♥",
+          "fg": "bright_foreground",
+          "bg": -1
+        },
+        {
+          "x": 36,
+          "y": 10,
+          "ch": "♡",
+          "fg": "bright_foreground",
+          "bg": -1
+        },
+        {
+          "x": 52,
+          "y": 10,
+          "ch": "✧",
+          "fg": "bright_foreground",
+          "bg": -1
+        },
+        {
+          "x": 68,
+          "y": 10,
+          "ch": "✦",
+          "fg": "bright_foreground",
+          "bg": -1
+        },
+        {
+          "x": 84,
+          "y": 10,
+          "ch": "❥",
+          "fg": "bright_foreground",
+          "bg": -1
+        },
+        {
+          "x": 3,
+          "y": 11,
+          "ch": "n",
+          "fg": "bright_magenta",
+          "bg": -1
+        },
+        {
+          "x": 4,
+          "y": 11,
+          "ch": "e",
+          "fg": "bright_magenta",
+          "bg": -1
+        },
+        {
+          "x": 5,
+          "y": 11,
+          "ch": "o",
+          "fg": "bright_magenta",
+          "bg": -1
+        },
+        {
+          "x": 6,
+          "y": 11,
+          "ch": "n",
+          "fg": "bright_magenta",
+          "bg": -1
+        },
+        {
+          "x": 22,
+          "y": 11,
+          "ch": "▐",
+          "fg": "bright_red",
+          "bg": -1
+        },
+        {
+          "x": 23,
+          "y": 11,
+          "ch": "X",
+          "fg": "bright_red",
+          "bg": -1
+        },
+        {
+          "x": 24,
+          "y": 11,
+          "ch": "▌",
+          "fg": "bright_red",
+          "bg": -1
+        },
+        {
+          "x": 36,
+          "y": 11,
+          "ch": "▁",
+          "fg": "bright_cyan",
+          "bg": -1
+        },
+        {
+          "x": 52,
+          "y": 11,
+          "ch": "▣",
+          "fg": "bright_cyan",
+          "bg": -1
+        },
+        {
+          "x": 68,
+          "y": 11,
+          "ch": "▢",
+          "fg": "bright_cyan",
+          "bg": -1
+        },
+        {
+          "x": 84,
+          "y": 11,
+          "ch": "◈",
+          "fg": "bright_cyan",
+          "bg": -1
+        },
+        {
+          "x": 3,
+          "y": 12,
+          "ch": "8",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 4,
+          "y": 12,
+          "ch": "b",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 5,
+          "y": 12,
+          "ch": "i",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 6,
+          "y": 12,
+          "ch": "t",
+          "fg": "bright_yellow",
+          "bg": -1
+        },
+        {
+          "x": 22,
+          "y": 12,
+          "ch": "[",
+          "fg": "red",
+          "bg": -1
+        },
+        {
+          "x": 23,
+          "y": 12,
+          "ch": "X",
+          "fg": "red",
+          "bg": -1
+        },
+        {
+          "x": 24,
+          "y": 12,
+          "ch": "]",
+          "fg": "red",
+          "bg": -1
+        },
+        {
+          "x": 36,
+          "y": 12,
+          "ch": "[",
+          "fg": "bright_cyan",
+          "bg": -1
+        },
+        {
+          "x": 37,
+          "y": 12,
+          "ch": "-",
+          "fg": "bright_cyan",
+          "bg": -1
+        },
+        {
+          "x": 38,
+          "y": 12,
+          "ch": "]",
+          "fg": "bright_cyan",
+          "bg": -1
+        },
+        {
+          "x": 52,
+          "y": 12,
+          "ch": "[",
+          "fg": "bright_cyan",
+          "bg": -1
+        },
+        {
+          "x": 53,
+          "y": 12,
+          "ch": "+",
+          "fg": "bright_cyan",
+          "bg": -1
+        },
+        {
+          "x": 54,
+          "y": 12,
+          "ch": "]",
+          "fg": "bright_cyan",
+          "bg": -1
+        },
+        {
+          "x": 68,
+          "y": 12,
+          "ch": "[",
+          "fg": "bright_cyan",
+          "bg": -1
+        },
+        {
+          "x": 69,
+          "y": 12,
+          "ch": "#",
+          "fg": "bright_cyan",
+          "bg": -1
+        },
+        {
+          "x": 70,
+          "y": 12,
+          "ch": "]",
+          "fg": "bright_cyan",
+          "bg": -1
+        },
+        {
+          "x": 84,
+          "y": 12,
+          "ch": "/",
+          "fg": "bright_cyan",
+          "bg": -1
+        },
+        {
+          "x": 85,
+          "y": 12,
+          "ch": "/",
+          "fg": "bright_cyan",
+          "bg": -1
+        },
+        {
+          "x": 86,
+          "y": 12,
+          "ch": "/",
+          "fg": "bright_cyan",
+          "bg": -1
+        }
+      ]
+    }
+  ],
+  "widgets": [],
+  "preview": {
+    "dark": true
+  },
+  "paletteTab": "outlines",
+  "activeLayer": 2
+}
