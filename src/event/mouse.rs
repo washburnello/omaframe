@@ -330,12 +330,13 @@ fn handle_browser_mouse(
     };
     match kind {
         MouseEventKind::Down(MouseButton::Left) => {
-            if let Some(action) = ui::hit_browser_action(&layout, col, row) {
+            if let Some(action) = ui::hit_browser_action(&layout, app, col, row) {
                 match action {
                     ui::BrowserAction::Stamp => app.browser_activate(),
+                    ui::BrowserAction::NewWidget => app.browser_new_widget(),
                     ui::BrowserAction::Duplicate => app.browser_duplicate(),
                     ui::BrowserAction::Rename => app.browser_rename(),
-                    ui::BrowserAction::Delete => app.browser_delete(),
+                    ui::BrowserAction::Delete => app.browser_delete_widget(),
                     ui::BrowserAction::Edit => app.browser_edit(),
                 }
                 return;
@@ -447,6 +448,56 @@ fn handle_widgets_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) 
     if app.style_edit_active() {
         return ui::over_widgets(areas, col, row);
     }
+    if app.builder.is_some() {
+        if let Some(hit) = ui::hit_builder(areas, app, col, row) {
+            match hit {
+                ui::BuilderHit::Name => {
+                    if let Some(b) = app.builder.as_mut() {
+                        b.edit = Some(crate::app::BuilderEdit {
+                            kind: crate::app::BuilderEditKind::Name,
+                            buffer: b.name.clone(),
+                            suggested: false,
+                            slot: None,
+                            rect: None,
+                        });
+                    }
+                }
+                ui::BuilderHit::Category => {
+                    if let Some(b) = app.builder.as_mut() {
+                        b.edit = Some(crate::app::BuilderEdit {
+                            kind: crate::app::BuilderEditKind::Category,
+                            buffer: b.category.clone(),
+                            suggested: true,
+                            slot: None,
+                            rect: None,
+                        });
+                    }
+                }
+                ui::BuilderHit::StylePrev => app.builder_cycle_style(-1),
+                ui::BuilderHit::StyleNext => app.builder_cycle_style(1),
+                ui::BuilderHit::ToggleRow => app.toggle_repeat_row(),
+                ui::BuilderHit::ToggleCol => app.toggle_repeat_col(),
+                ui::BuilderHit::AddSlot => app.add_text_slot_request(),
+                ui::BuilderHit::SlotAlign(idx) => app.builder_cycle_slot_align(idx, 1),
+                ui::BuilderHit::SlotDelete(idx) => app.builder_delete_slot(idx),
+                ui::BuilderHit::Slot(idx) => {
+                    let dbl = matches!(
+                        app.last_builder_slot,
+                        Some((prev, at)) if prev == idx && at.elapsed().as_millis() < 500
+                    );
+                    app.last_builder_slot = Some((idx, Instant::now()));
+                    if let Some(b) = app.builder.as_mut() {
+                        b.slot_sel = Some(idx);
+                    }
+                    if dbl {
+                        app.builder_rename_slot_request(idx);
+                    }
+                }
+            }
+            return true;
+        }
+        return ui::over_widgets(areas, col, row);
+    }
     // Template mode turns the box into the read-only slot panel.
     if app.template.is_some() {
         return ui::over_widgets(areas, col, row);
@@ -497,7 +548,7 @@ fn handle_widgets_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) 
         return true;
     }
     if let Some(kind) = ui::hit_widgets(areas, app, col, row) {
-        app.arm_widget(kind);
+        app.arm_widget(&kind);
         return true;
     }
     ui::over_widgets(areas, col, row)
@@ -730,7 +781,9 @@ fn handle_wheel(
             areas.layer_rows.height as usize,
         );
     } else if ui::over_widgets(areas, col, row) {
-        if app.template.is_some() {
+        if app.builder.is_some() {
+            app.scroll_builder(dir);
+        } else if app.template.is_some() {
             let visible = areas.widget_rows.height.saturating_sub(3) as usize;
             app.scroll_template_slots(dir, visible);
         } else if app.inspected_widget_id().is_some() {
@@ -778,7 +831,7 @@ mod tests {
         app.new_file_request();
         assert!(app.unsaved.is_some());
         let u = ui::unsaved_layout(term).expect("fits");
-        let areas = ui::compute_layout(term, app.doc.layers.len(), app.palette_tab);
+        let areas = ui::compute_layout_mode(term, app.doc.layers.len(), app.palette_tab, app.builder_active());
         handle_mouse(
             &mut app,
             &areas,
@@ -824,7 +877,7 @@ mod tests {
     fn canvas_mouse_stroke_round_trip() {
         let term = term_area(80, 24);
         let mut app = App::new(Document::new("t", 80, 24), None);
-        let areas = ui::compute_layout(term, app.doc.layers.len(), app.palette_tab);
+        let areas = ui::compute_layout_mode(term, app.doc.layers.len(), app.palette_tab, app.builder_active());
         let (x, y) = (areas.canvas.x + 3, areas.canvas.y + 4);
         assert_eq!(ui::hit_canvas(&areas, &app, x, y), Some((3, 4)));
         handle_mouse(&mut app, &areas, term, mouse(MouseEventKind::Down(MouseButton::Left), x, y));
@@ -848,7 +901,7 @@ mod tests {
         app.ch = "X".to_string();
         app.start_stroke(5, 5, false);
         app.end_stroke();
-        let areas = ui::compute_layout(term, app.doc.layers.len(), app.palette_tab);
+        let areas = ui::compute_layout_mode(term, app.doc.layers.len(), app.palette_tab, app.builder_active());
         let (x, y) = (areas.canvas.x + 5, areas.canvas.y + 5);
         let right = |app: &mut App, col: u16, row: u16| {
             handle_mouse(app, &areas, term, mouse(MouseEventKind::Down(MouseButton::Right), col, row));
@@ -886,14 +939,14 @@ mod tests {
     #[test]
     fn menu_click_routes_and_clips() {
         let mut app = App::new(Document::new("t", 80, 24), None);
-        let areas = ui::compute_layout(Rect::new(0, 0, 80, 24), 3, 3);
+        let areas = ui::compute_layout_mode(Rect::new(0, 0, 80, 24), 3, 3, false);
         let q = areas.menu_quit;
         assert_eq!(q.width, 4, "full Quit label: {q:?}");
         assert_eq!(ui::hit_menu(&areas, q.x + 1, q.y), Some(ui::MenuAction::Quit));
         menu_action(&mut app, ui::MenuAction::Quit);
         assert!(app.should_quit, "Quit button quits a clean doc");
         // Narrow bars clip the tail away entirely; New stays reachable.
-        let narrow = ui::compute_layout(Rect::new(0, 0, 60, 24), 3, 3);
+        let narrow = ui::compute_layout_mode(Rect::new(0, 0, 60, 24), 3, 3, false);
         assert_eq!(narrow.menu_quit.width, 0);
         assert_eq!(
             ui::hit_menu(&narrow, narrow.menu_new.x, narrow.menu_new.y),

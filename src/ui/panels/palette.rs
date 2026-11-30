@@ -402,7 +402,7 @@ pub(crate) fn render_palette(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &
 mod tests {
     use super::*;
 
-    use crate::ui::geometry::compute_layout;
+    use crate::ui::geometry::compute_layout_mode;
     use crate::ui::test_support::{
         harness, render_to_buf, render_to_buf_sized, screen_text,
     };
@@ -412,7 +412,7 @@ mod tests {
         let (mut app, t) = harness();
         app.set_palette_tab(2); // Symbols: row 1, left half.
         let buf = render_to_buf(&mut app, &t);
-        let areas = compute_layout(Rect::new(0, 0, 80, 24), 3, 2);
+        let areas = compute_layout_mode(Rect::new(0, 0, 80, 24), 3, 2, false);
         let row_text = |y: u16| -> String {
             (0..areas.palette_tabs.width)
                 .map(|x| buf[(areas.palette_tabs.x + x, y)].symbol().to_string())
@@ -451,7 +451,7 @@ mod tests {
     fn palette_bar_maps_render_to_hits() {
         let (mut app, t) = harness();
         app.set_palette_tab(3); // Glyphs overflows every grid height.
-        let areas = compute_layout(Rect::new(0, 0, 80, 40), 3, 3);
+        let areas = compute_layout_mode(Rect::new(0, 0, 80, 40), 3, 3, false);
         let gh = areas.palette_grid.height as usize;
         assert!(gh >= 3, "tall grid fits a bar");
         let cols = palette_grid_cols(&areas);
@@ -515,7 +515,7 @@ mod tests {
         app.palette_search = "zzz-no-such-glyph".to_string();
         app.palette_scroll = 0;
         assert!(app.palette_visible().is_empty());
-        let areas = compute_layout(Rect::new(0, 0, 80, 24), 3, 3);
+        let areas = compute_layout_mode(Rect::new(0, 0, 80, 24), 3, 3, false);
         assert_eq!(
             hit_palette_grid(&areas, &app, areas.palette_grid.x + 1, areas.palette_grid.y),
             None

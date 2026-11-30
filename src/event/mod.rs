@@ -24,7 +24,7 @@ pub(crate) fn dispatch(app: &mut App, term: Rect, ev: Event) -> Option<(u16, u16
         Event::Key(k) if k.kind != KeyEventKind::Release => {
             app.dismiss_error();
             let areas =
-                crate::ui::compute_layout(term, app.doc.layers.len(), app.palette_tab);
+                crate::ui::compute_layout_mode(term, app.doc.layers.len(), app.palette_tab, app.builder_active());
             app.inspector_visible = areas.widget_rows.height as usize;
             handle_key(app, k.code, k.modifiers)
         }
@@ -34,7 +34,7 @@ pub(crate) fn dispatch(app: &mut App, term: Rect, ev: Event) -> Option<(u16, u16
             if matches!(m.kind, MouseEventKind::Down(_)) {
                 app.dismiss_error();
             }
-            let areas = crate::ui::compute_layout(term, app.doc.layers.len(), app.palette_tab);
+            let areas = crate::ui::compute_layout_mode(term, app.doc.layers.len(), app.palette_tab, app.builder_active());
             handle_mouse(
                 app,
                 &areas,

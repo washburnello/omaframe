@@ -19,6 +19,9 @@ impl App {
     /// dialog when pathless (returns false in that case). In a style
     /// template it writes the style file instead of a document.
     pub fn save(&mut self) -> bool {
+        if self.builder.is_some() {
+            return self.save_builder();
+        }
         if self.template.is_some() {
             return self.save_template();
         }
@@ -109,6 +112,8 @@ impl App {
         self.pending_template = None;
         self.template_scroll = 0;
         self.template_hover = None;
+        self.builder = None;
+        self.pending_builder = None;
         self.sel = Sel::None;
         self.select_drag = None;
         self.marquee = None;
@@ -125,6 +130,10 @@ impl App {
     /// through here and resumes afterwards. In a style template it asks for
     /// a new style name instead.
     pub fn open_save_as_dialog(&mut self) {
+        if self.builder.is_some() {
+            self.builder_save_as_request();
+            return;
+        }
         if self.template.is_some() {
             self.template_save_as_request();
             return;
@@ -157,6 +166,8 @@ impl App {
                 self.pending_template = None;
                 self.template_scroll = 0;
                 self.template_hover = None;
+                self.builder = None;
+                self.pending_builder = None;
                 if let Some(parent) = abs.parent() {
                     let parent = parent.to_path_buf();
                     self.remember_dir(&parent);
@@ -200,7 +211,7 @@ impl App {
 
     /// Menu → Save: normal save, or a SaveAs dialog when pathless.
     pub fn menu_save(&mut self) {
-        if self.file_path.is_some() || self.template.is_some() {
+        if self.file_path.is_some() || self.template.is_some() || self.builder.is_some() {
             self.save();
         } else {
             self.open_save_as_dialog();
@@ -238,6 +249,11 @@ impl App {
                     self.open_style_template(&name);
                 }
             }
+            AfterSave::WidgetBuilder => {
+                if let Some(start) = self.pending_builder.take() {
+                    self.open_builder(start);
+                }
+            }
         }
     }
 
@@ -248,6 +264,14 @@ impl App {
         let Some(next) = self.unsaved else {
             return;
         };
+        if self.builder.is_some() {
+            if self.save_builder() {
+                self.unsaved = None;
+                self.after_save = None;
+                self.finish_after_save(next);
+            }
+            return;
+        }
         if self.template.is_some() {
             if self.save_template() {
                 self.unsaved = None;
@@ -303,6 +327,7 @@ impl App {
     pub fn unsaved_cancel(&mut self) {
         self.unsaved = None;
         self.pending_template = None;
+        self.pending_builder = None;
         self.set_status("cancelled");
     }
 

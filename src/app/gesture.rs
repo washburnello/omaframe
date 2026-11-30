@@ -429,7 +429,8 @@ impl App {
             Pick::Handle(_) => "Handle · drag to resize".to_string(),
             Pick::Widget { id, .. } => {
                 let w = self.doc.widget(*id)?;
-                format!("Widget {} {}×{} · drag", w.kind, w.rect.w, w.rect.h)
+                let label = omaframe::widgets::freeform::name_of(&w.kind).unwrap_or(&w.kind);
+                format!("Widget {label} {}×{} · drag", w.rect.w, w.rect.h)
             }
             Pick::LineTip { .. } => "Line tip · drag to reshape".to_string(),
             Pick::Box { rect, .. } => format!("Box {}×{} · drag", rect.w, rect.h),
@@ -638,12 +639,14 @@ impl App {
         let (rect, axes) = match self.sel.single()? {
             Ent::Box { rect, .. } => (*rect, ResizeAxes::default()),
             Ent::Widget { id, rect } => {
-                let kind = &self.doc.widget(*id)?.kind;
+                let w = self.doc.widget(*id)?;
+                let (_, _, stretch_x, stretch_y) =
+                    self.kind_geometry_in(&w.kind, &w.style_set);
                 (
                     *rect,
                     ResizeAxes {
-                        x: true,
-                        y: omaframe::widgets::resizes_vertically(kind),
+                        x: stretch_x,
+                        y: stretch_y,
                     },
                 )
             }
@@ -1738,13 +1741,13 @@ impl App {
                 grab,
                 ..
             } => {
-                let kind = self
+                let (kind, style_set) = self
                     .doc
                     .widget(id)
-                    .map(|w| w.kind.clone())
+                    .map(|w| (w.kind.clone(), w.style_set.clone()))
                     .unwrap_or_default();
                 let target = Self::drag_cursor(&start, corner, grab, (x, y));
-                let r = Self::widget_resize_rect(&start, &kind, corner, target, shift);
+                let r = self.widget_resize_rect(&start, &kind, &style_set, corner, target, shift);
                 self.select_drag = Some(SelectDrag::ResizeWidget {
                     id,
                     corner,
@@ -1867,7 +1870,7 @@ impl App {
             }
             SelectDrag::Stamp { kind } => {
                 let Some(a) = self.anchor else { return };
-                let r = Self::stamp_rect(a, (self.cursor.0, self.cursor.1), &kind);
+                let r = self.stamp_rect(a, (self.cursor.0, self.cursor.1), &kind);
                 self.commit_stamp(kind, r);
             }
         }

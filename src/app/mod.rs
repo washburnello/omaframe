@@ -3,6 +3,7 @@
 //! the overlay toggles. Submodules own everything else and are re-exported here.
 
 mod browser;
+mod builder;
 mod clipboard;
 mod dialogs;
 mod files;
@@ -28,8 +29,10 @@ use crate::keys::{CommandPalette, Options};
 #[allow(unused_imports)]
 pub use browser::{
     browser_lines, browser_scroll, browser_style_start, BrowserCell, BrowserFocus,
-    BrowserLine, WidgetBrowser,
+    BrowserItem, BrowserLine, WidgetBrowser,
 };
+#[allow(unused_imports)]
+pub use builder::{BuilderEdit, BuilderEditKind, BuilderStart, WidgetBuilder};
 #[allow(unused_imports)]
 pub use clipboard::{Clipboard, StyledChar, COPY_FLASH_MS, MAX_COPY_CELLS};
 #[allow(unused_imports)]
@@ -219,6 +222,12 @@ pub struct App {
     /// Style name parked behind an unsaved-work choice (see
     /// [`AfterSave::StyleTemplate`]).
     pub pending_template: Option<String>,
+    /// Live freeform-widget builder session (`None` outside the builder).
+    pub builder: Option<WidgetBuilder>,
+    /// Builder request parked behind an unsaved-work choice.
+    pub pending_builder: Option<BuilderStart>,
+    /// Last builder slot click, for double-click rename.
+    pub last_builder_slot: Option<(usize, Instant)>,
     /// Last widget-browser card click, for double-click arming.
     pub last_browser_click: Option<(usize, Instant)>,
     /// Inspector state for the single selected widget (see [`Inspector`]).
@@ -359,6 +368,9 @@ impl App {
             template_scroll: 0,
             template_hover: None,
             pending_template: None,
+            builder: None,
+            pending_builder: None,
+            last_builder_slot: None,
             last_browser_click: None,
             inspector: Inspector::default(),
             inspector_visible: 8,

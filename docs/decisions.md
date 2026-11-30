@@ -56,6 +56,17 @@ Current product decisions, grouped by topic. Each is enforced by the code.
 - Format v3 is the only writer. v1/v2 widgets migrate deterministically: bake the old shape, pick the layer whose cells match best, delete only cells that still match (hand edits stay as paint), read colours from the matched art, assign ids.
 - Rendering clamps dimensions at 256 cells and caps list walks; 1×1 and huge rects never panic, and list/table/tree/menu overflow shows an ellipsis.
 
+## Freeform widgets and the builder
+
+- Styles own widgets, not just skins: a style is a group of widgets, and that group may include **freeform** user widgets (`custom:<name>` in `widgets`) alongside the 24 built-in kinds. A name resolves inside the instance's `style_set`; the same name in two styles is two widgets.
+- Freeform widgets are drawn, not parametrized: art cells carry their own theme-name inks, and repeat rows/columns plus named text slots are the only stretch surface. They are not a second render DSL.
+- Stretch semantics: repeat lines expand **in place** (content after them shifts) and are shared evenly; shrinking drops repeat lines first. An axis without repeat lines is fixed, so its handles are locked. Minimum size = drawn size minus repeat lines (at least 1×1).
+- Text slots become ordinary Text props on the instance (one per slot), defaulting to the text drawn in the slot rect. Slot rects stretch with the repeat lines they cross; text renders on the first mapped row, clipped and aligned.
+- Building happens on the normal canvas with all drawing tools: a special `Art` + `Guides` document, guides excluded from the saved art, Save writes the style file instead of an `.oframe`, and leaving goes through the unsaved-work guard. Side-panel commands are the only builder chrome.
+- Save targets a writable library style; the built-in `omarchy` is never mutated, so the first save on it asks for a copy's name first (same rule as style templates). Name collisions need a second confirm; deleting a widget is two-step in the browser.
+- `save selection as widget` composes the selected cells (widget overlays flattened) and trims to the drawn art's bounding box; `edit widget` reopens the definition with slot/repeat coordinates converted to canvas coordinates.
+- Documents keep embedding the full styles they use, `widgets` included, so freeform art renders hermetically when the library file is gone.
+
 ## Files
 
 - `.oframe` only: the loader rejects every other extension before reading, and Save appends the extension when it is missing or wrong.

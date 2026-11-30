@@ -16,6 +16,7 @@
 //! still match and turns each record into an instance.
 
 mod cellbuf;
+pub mod freeform;
 mod kinds;
 mod migrate;
 pub mod schema;
@@ -32,6 +33,7 @@ use skin::Skin;
 
 pub(crate) use migrate::migrate_legacy;
 pub use cellbuf::{Cells, Piece, Prov, ProvMap};
+pub use freeform::{FreeformCell, FreeformDef, FreeformSize, FreeformSlot, SlotAlign};
 pub use schema::{
     default_props as schema_default_props, fields, normalize_props, ColType, DefaultValue, Field,
     FieldType, ListItem, RecordCol, Scalar,
@@ -645,6 +647,9 @@ pub fn cells_for_style(
     props: &BTreeMap<String, PropValue>,
     style: &Style,
 ) -> Vec<((i32, i32), Cell)> {
+    if let Some(def) = style.freeform(kind) {
+        return freeform::render(def, props, w, h);
+    }
     cells_with_prov(kind, w, h, props, style).0
 }
 
@@ -693,6 +698,21 @@ pub fn widget_cells_with(widget: &WidgetInstance, source: StyleSource<'_>) -> Ve
 
 /// [`widget_cells`] with an explicit style and the instance's role overrides.
 pub fn widget_cells_styled(widget: &WidgetInstance, style: &Style) -> Vec<((i32, i32), Cell)> {
+    if style.freeform(&widget.kind).is_some() {
+        let (w, h) = (widget.rect.w, widget.rect.h);
+        return cells_for_style(&widget.kind, w, h, &widget.props, style)
+            .into_iter()
+            .map(|((dx, dy), c)| {
+                (
+                    (
+                        widget.rect.x.saturating_add(dx),
+                        widget.rect.y.saturating_add(dy),
+                    ),
+                    c,
+                )
+            })
+            .collect();
+    }
     let Some(entry) = kind_for(&widget.kind) else {
         return Vec::new();
     };

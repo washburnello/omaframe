@@ -55,7 +55,15 @@ pub struct LayoutAreas {
 /// The bottom row is the status line; every panel is laid out above it.
 /// `tab` is kept for call-site stability; only the Glyphs tab varies the
 /// palette box (category stepper + current-character caption).
-pub fn compute_layout(area: Rect, n_layers: usize, tab: usize) -> LayoutAreas {
+/// [`compute_layout`] with the widget builder's right column: the palette
+/// keeps its minimum chrome and the builder panel takes the rest of the
+/// column, hiding the layers box while a widget is being built.
+pub fn compute_layout_mode(
+    area: Rect,
+    n_layers: usize,
+    tab: usize,
+    builder: bool,
+) -> LayoutAreas {
     if area.width < MIN_W || area.height < MIN_H {
         return LayoutAreas {
             too_small: true,
@@ -147,10 +155,15 @@ pub fn compute_layout(area: Rect, n_layers: usize, tab: usize) -> LayoutAreas {
     let glyphs = tab == GLYPH_TAB;
     let name_h: u16 = if glyphs { 1 } else { 0 };
     let min_palette_box_h = MIN_PALETTE_BOX_H + if glyphs { 2 } else { 0 } + name_h;
-    let layer_box_h = ((n_layers as u16 + 1 + 2)
-        .min(MAX_LAYERS_BOX_H)
-        .min(palette_outer.height.saturating_sub(min_palette_box_h)))
-    .min(palette_outer.height);
+    let builder_mode = builder && palette_outer.height >= min_palette_box_h + 9;
+    let layer_box_h = if builder_mode {
+        0
+    } else {
+        ((n_layers as u16 + 1 + 2)
+            .min(MAX_LAYERS_BOX_H)
+            .min(palette_outer.height.saturating_sub(min_palette_box_h)))
+        .min(palette_outer.height)
+    };
     let layers_outer = Rect::new(
         palette_outer.x,
         palette_outer.y + palette_outer.height.saturating_sub(layer_box_h),
@@ -159,9 +172,13 @@ pub fn compute_layout(area: Rect, n_layers: usize, tab: usize) -> LayoutAreas {
     );
     let layer_rows = inset1(layers_outer);
     let above_layers_h = palette_outer.height.saturating_sub(layers_outer.height);
-    let widgets_box_h = MAX_WIDGETS_BOX_H
-        .min(above_layers_h.saturating_sub(min_palette_box_h))
-        .min(above_layers_h);
+    let widgets_box_h = if builder_mode {
+        above_layers_h.saturating_sub(min_palette_box_h)
+    } else {
+        MAX_WIDGETS_BOX_H
+            .min(above_layers_h.saturating_sub(min_palette_box_h))
+            .min(above_layers_h)
+    };
     let widgets_outer = Rect::new(
         palette_outer.x,
         layers_outer.y.saturating_sub(widgets_box_h),
@@ -404,7 +421,7 @@ mod tests {
 
     #[test]
     fn layout_at_two_terminal_sizes() {
-        let a = compute_layout(Rect::new(0, 0, 80, 24), 3, 3);
+        let a = compute_layout_mode(Rect::new(0, 0, 80, 24), 3, 3, false);
         assert!(!a.too_small);
         // The bottom row is reserved for the status line.
         assert_eq!((a.status.y, a.status.height), (23, 1));
@@ -412,7 +429,7 @@ mod tests {
         assert_eq!(a.tools.height, 16);
         assert_eq!(a.colors.y, a.tools.y + 16 + 2);
         assert_eq!(a.colors.height, 3);
-        let tall = compute_layout(Rect::new(0, 0, 80, 30), 3, 3);
+        let tall = compute_layout_mode(Rect::new(0, 0, 80, 30), 3, 3, false);
         assert_eq!(tall.tools.height, 20);
         assert_eq!((tall.status.y, tall.status.height), (29, 1));
         assert!(tall.colors.height >= 3);
@@ -423,7 +440,7 @@ mod tests {
         assert_eq!(a.palette_grid.y, a.palette_search.y + 2);
         assert_eq!(a.palette_name.height, 1);
         // Many layers never overlap the palette chrome.
-        let many = compute_layout(Rect::new(0, 0, 80, 24), 50, 3);
+        let many = compute_layout_mode(Rect::new(0, 0, 80, 24), 50, 3, false);
         assert!(
             outer_of(many.layer_rows).y >= many.palette_tabs.y + many.palette_tabs.height,
             "layers overlap tabs: {many:?}"

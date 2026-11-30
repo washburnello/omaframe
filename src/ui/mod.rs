@@ -34,7 +34,7 @@ pub fn render(f: &mut Frame, app: &App, t: &theme::Theme) {
     // Clear first: panel gaps belong to no widget and must not smear on
     // resize.
     f.render_widget(Clear, area);
-    let areas = compute_layout(area, app.doc.layers.len(), app.palette_tab);
+    let areas = compute_layout_mode(area, app.doc.layers.len(), app.palette_tab, app.builder_active());
     if areas.too_small {
         let msg = format!(
             "terminal too small: need {}x{}, have {}x{} — enlarge to draw",

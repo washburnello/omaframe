@@ -689,9 +689,60 @@ Clean saves report only `saved style {name}`; text-only edits add
 
 `template::overrides(style)` diffs the edited style against the built-in
 `omarchy` style (style-wide roles, then per-kind glyphs and roles) and emits
-a `StyleDef` with only those entries. `style::overwrite_style` writes
+a `StyleDef` with only those entries; the style's freeform `widgets` map is
+carried through untouched. `style::overwrite_style` writes
 `~/.config/omaframe/styles/<name>.json` (replacing the file; SaveAs refuses
 an existing name) and the app rescans the library, bumping the style
 generation so every open document re-renders. The template document itself is
 never written.
 
+## 13. Freeform user widgets
+
+A freeform widget is drawn art plus stretch rules, owned by a style
+(`src/widgets/freeform.rs`). An instance's kind is `custom:<name>` and is
+resolved inside the instance's own `style_set`.
+
+### 13.1 Data and defaults
+
+`FreeformDef { category, size{w,h}, cells, repeat_rows, repeat_cols, slots }`.
+`cells` is `size.h` rows of `size.w` entries (`null` = blank); every cell
+carries a glyph and its theme name inks, so rendering never consults a skin or
+role map. Instances get one Text prop per slot, defaulting to the text drawn
+inside that slot's rect (first non-blank row, trimmed).
+
+### 13.2 Stretch algorithm
+
+For each axis independently, build target index -> source index:
+
+1. Split the drawn axis into **base** lines (not marked) and **repeat**
+   lines (marked, in index order).
+2. Target length `L`:
+   - `L <= base.len()`: take the first `L` base lines (repeat lines already
+     gone).
+   - otherwise: every base line once, plus `L - base.len()` copies of the
+     repeat lines, inserted **in place** at their source positions so content
+     after them shifts. Copies are shared evenly (earlier lines get the
+     remainder).
+3. No repeat lines on an axis: the axis is frozen at the drawn size (`L` is
+   ignored); instances get no handles on that axis.
+4. Minimum size per axis = base length, at least 1: the drawn size with every
+   repeat line removed.
+
+Cells are copied from the mapped source position. A slot's target rect is
+the contiguous run of target positions whose source lies inside the slot, so a
+slot crossing a repeat line stretches with it. The slot prop is drawn on the
+first target row of that rect (one line, `\n` starts a new line that is
+ignored), clipped by display width, with left/center/right padding; text
+cells keep the ink of the art they cover (blank cells use `foreground`).
+Interior spaces in the prop clear the covered art.
+
+### 13.3 Builder mode
+
+`new widget` / `save selection as widget` / `edit widget` open a special
+document: `Art` (active) plus `Guides`. The frame, repeat gutters and slot
+outlines are chrome/guides, never saved. Save reads the `Art` layer only,
+takes its non-blank bounding box as `size`, and converts repeat rows/columns
+and slots into bbox-relative indices. `style::put_widget` loads the target
+style's file, inserts (or replaces) the named widget, writes it back and the
+app rescans the library. Deleting a widget uses `style::remove_widget`
+(two-step in the browser). Name collisions prompt once for a second save.

@@ -11,6 +11,55 @@ pub enum BrowserFocus {
     Widgets,
 }
 
+/// One browsable widget in the selected style: a built-in kind or a freeform
+/// widget owned by that style.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserItem {
+    /// Kind key (`button`, `custom:card`).
+    pub kind: String,
+    /// Display label (the kind key or the freeform widget name).
+    pub label: String,
+    pub category: String,
+    pub size: (u32, u32),
+}
+
+impl BrowserItem {
+    pub fn is_freeform(&self) -> bool {
+        widgets::freeform::is_custom(&self.kind)
+    }
+
+    pub fn widget_name(&self) -> Option<&str> {
+        widgets::freeform::name_of(&self.kind)
+    }
+}
+
+/// The widgets one style offers, in panel order.
+pub fn style_items(app: &App, style: &str) -> Vec<BrowserItem> {
+    let mut items: Vec<BrowserItem> = widgets::kinds()
+        .iter()
+        .map(|k| BrowserItem {
+            kind: k.key.to_string(),
+            label: k.key.to_string(),
+            category: widgets::category(k.key).to_string(),
+            size: (k.default_w, k.default_h),
+        })
+        .collect();
+    let resolved = app.style_for_name(style);
+    let mut custom: Vec<BrowserItem> = resolved
+        .widgets
+        .iter()
+        .map(|(name, def)| BrowserItem {
+            kind: widgets::freeform::kind_for(name),
+            label: name.clone(),
+            category: def.category.clone(),
+            size: (def.size.w.max(1), def.size.h.max(1)),
+        })
+        .collect();
+    custom.sort_by(|a, b| (&a.category, &a.label).cmp(&(&b.category, &b.label)));
+    items.extend(custom);
+    items
+}
+
 /// Which column of the browser owns the keyboard.
 #[derive(Clone, Debug)]
 pub struct WidgetBrowser {
@@ -18,12 +67,16 @@ pub struct WidgetBrowser {
     pub styles: Vec<String>,
     pub style_sel: usize,
     pub focus: BrowserFocus,
-    /// Index into [`widgets::kinds`].
+    /// Index into [`WidgetBrowser::items`].
     pub kind_sel: usize,
+    /// Widgets of the selected style.
+    pub items: Vec<BrowserItem>,
+    /// Armed widget delete: `(style, widget)`.
+    pub pending_delete: Option<(String, String)>,
 }
 
 /// One hit region on a browser content line: a card name row or one preview
-/// row of a kind. `row` is the preview row inside the card (None = name).
+/// row of a widget. `row` is the preview row inside the card (None = name).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BrowserCell {
     pub item: Option<usize>,
@@ -37,7 +90,7 @@ pub struct BrowserLine {
     pub cells: Vec<BrowserCell>,
     pub header: bool,
     /// Category title for a header line.
-    pub label: Option<&'static str>,
+    pub label: Option<String>,
 }
 
 /// Full scrollable content: category headers, then card name rows and their
@@ -45,14 +98,13 @@ pub struct BrowserLine {
 /// default width (clipped only when the pane itself is narrower), so a
 /// preview is never shrunk to a fixed column. Pure (no theme), so render and
 /// hit-testing cannot disagree.
-pub fn browser_lines(width: usize) -> Vec<BrowserLine> {
-    let kinds = widgets::kinds();
+pub fn browser_lines(items: &[BrowserItem], width: usize) -> Vec<BrowserLine> {
     let width = width.max(1);
     let gap = 2;
     let mut lines = Vec::new();
     let mut i = 0;
-    while i < kinds.len() {
-        let category = widgets::category(kinds[i].key);
+    while i < items.len() {
+        let category = items[i].category.as_str();
         lines.push(BrowserLine {
             cells: vec![BrowserCell {
                 item: None,
@@ -61,10 +113,10 @@ pub fn browser_lines(width: usize) -> Vec<BrowserLine> {
                 row: None,
             }],
             header: true,
-            label: Some(category),
+            label: Some(category.to_string()),
         });
         let mut end = i;
-        while end < kinds.len() && widgets::category(kinds[end].key) == category {
+        while end < items.len() && items[end].category == category {
             end += 1;
         }
         let mut idx = i;
@@ -72,8 +124,7 @@ pub fn browser_lines(width: usize) -> Vec<BrowserLine> {
             let mut row: Vec<(usize, usize, usize)> = Vec::new();
             let mut x = 0;
             while idx < end {
-                let (dw, _) = widgets::default_size(kinds[idx].key);
-                let w = (dw as usize).min(width);
+                let w = (items[idx].size.0 as usize).min(width);
                 if !row.is_empty() && x + gap + w > width {
                     break;
                 }
@@ -100,14 +151,13 @@ pub fn browser_lines(width: usize) -> Vec<BrowserLine> {
             });
             let max_h = row
                 .iter()
-                .map(|(item, _, _)| widgets::default_size(kinds[*item].key).1 as usize)
+                .map(|(item, _, _)| items[*item].size.1 as usize)
                 .max()
                 .unwrap_or(1);
             for r in 0..max_h {
                 let mut cells = Vec::with_capacity(row.len());
                 for (item, x, w) in &row {
-                    let (_, dh) = widgets::default_size(kinds[*item].key);
-                    if r < dh as usize {
+                    if r < items[*item].size.1 as usize {
                         cells.push(BrowserCell {
                             item: Some(*item),
                             x: *x,
@@ -134,11 +184,10 @@ pub fn browser_style_start(sel: usize, height: usize) -> usize {
 }
 
 /// First visible content line, kept around the selected card.
-pub fn browser_scroll(kind_sel: usize, width: usize, height: usize) -> usize {
+pub fn browser_scroll(kind_sel: usize, lines: &[BrowserLine], height: usize) -> usize {
     if height == 0 {
         return 0;
     }
-    let lines = browser_lines(width);
     let first = lines
         .iter()
         .position(|l| l.cells.iter().any(|c| c.item == Some(kind_sel)))
@@ -152,6 +201,10 @@ impl App {
     /// Open the browser: rescan the library, list built-in first then A–Z,
     /// start on the current picker style.
     pub fn open_widget_browser(&mut self) {
+        if self.builder.is_some() {
+            self.set_status("widget builder · N adds a text slot · Ctrl-S saves");
+            return;
+        }
         if self.template.is_some() {
             self.set_status("style template · Ctrl-S saves the style · Ctrl-N leaves");
             return;
@@ -163,14 +216,20 @@ impl App {
             .iter()
             .position(|s| s == &self.widget_style)
             .unwrap_or(0);
+        let style = styles.get(style_sel).cloned().unwrap_or_default();
+        let items = style_items(self, &style);
         self.browser = Some(WidgetBrowser {
             styles,
             style_sel,
             focus: BrowserFocus::Styles,
             kind_sel: 0,
+            items,
+            pending_delete: None,
         });
         if self.styles.errors.is_empty() {
-            self.set_status("browse widgets · Tab switches columns · Enter stamps · Esc closes");
+            self.set_status(
+                "browse widgets · Tab switches columns · Enter stamps · N new widget · E edit · Esc closes",
+            );
         }
     }
 
@@ -183,9 +242,18 @@ impl App {
         b.styles.get(b.style_sel).map(String::as_str)
     }
 
-    pub fn browser_kind(&self) -> Option<&'static str> {
+    pub fn browser_item(&self) -> Option<&BrowserItem> {
         let b = self.browser.as_ref()?;
-        widgets::kinds().get(b.kind_sel).map(|k| k.key)
+        b.items.get(b.kind_sel)
+    }
+
+    fn rebuild_browser_items(&mut self) {
+        let style = self.browser_style_name().unwrap_or("").to_string();
+        let items = style_items(self, &style);
+        if let Some(b) = self.browser.as_mut() {
+            b.kind_sel = b.kind_sel.min(items.len().saturating_sub(1));
+            b.items = items;
+        }
     }
 
     pub fn browser_switch_focus(&mut self, dir: i32) {
@@ -216,6 +284,7 @@ impl App {
             name
         };
         self.widget_style = name;
+        self.rebuild_browser_items();
     }
 
     pub fn browser_move_style(&mut self, dir: i32) {
@@ -229,7 +298,7 @@ impl App {
     }
 
     pub fn browser_select_kind(&mut self, idx: usize) {
-        let len = widgets::kinds().len();
+        let len = self.browser.as_ref().map_or(0, |b| b.items.len());
         if idx >= len {
             return;
         }
@@ -258,10 +327,10 @@ impl App {
                 }
             }
             BrowserFocus::Widgets => {
-                let len = widgets::kinds().len() as i32;
+                let len = b.items.len() as i32;
                 let cur = b.kind_sel as i32;
                 let step = if dy != 0 { dy.signum() } else { dx.signum() };
-                let next = (cur + step).clamp(0, len - 1);
+                let next = (cur + step).clamp(0, (len - 1).max(0));
                 self.browser_select_kind(next as usize);
             }
         }
@@ -272,21 +341,21 @@ impl App {
         if self.browser.is_none() {
             return;
         }
-        let Some(kind) = self.browser_kind() else {
+        let Some(item) = self.browser_item().cloned() else {
             return;
         };
         let style = self.browser_style_name().unwrap_or("").to_string();
         self.widget_style = style.clone();
         self.embed_style_for(&style);
         self.close_widget_browser();
-        self.arm_widget(kind);
+        self.arm_widget(&item.kind);
         self.set_status(format!(
-            "widget '{kind}' in style '{}' · drag on canvas to stamp",
-            self.widget_style
+            "widget '{}' in style '{}' · drag on canvas to stamp",
+            item.label, self.widget_style
         ));
     }
 
-    /// Per-card double-click: select the kind and arm it.
+    /// Per-card double-click: select the widget and arm it.
     pub fn browser_double_click(&mut self, idx: usize) {
         self.browser_select_kind(idx);
         self.browser_activate();
@@ -309,13 +378,77 @@ impl App {
         self.delete_style_request(&name);
     }
 
-    /// `E` in the browser: close it and open the selected style's template.
+    /// `N`: new freeform widget in the browser's selected style.
+    pub fn browser_new_widget(&mut self) {
+        let style = self.browser_style_name().unwrap_or("").to_string();
+        if !style.is_empty() {
+            self.widget_style = style;
+        }
+        self.close_widget_browser();
+        self.new_widget_request();
+    }
+
+    /// `E`: edit the selected freeform widget, else open the style template.
     pub fn browser_edit(&mut self) {
-        let Some(name) = self.browser_style_name().map(str::to_string) else {
+        let Some(style) = self.browser_style_name().map(str::to_string) else {
             return;
         };
+        let freeform = self
+            .browser_item()
+            .filter(|i| i.is_freeform())
+            .and_then(|i| i.widget_name().map(str::to_string));
         self.close_widget_browser();
-        self.edit_style_request(&name);
+        match freeform {
+            Some(name) => {
+                self.widget_style = style.clone();
+                self.edit_widget_request(&style, &name);
+            }
+            None => self.edit_style_request(&style),
+        }
+    }
+
+    /// `X` on a freeform widget: two-step delete from its style. Built-in
+    /// kinds leave `X` for the style list.
+    pub fn browser_delete_widget(&mut self) {
+        let Some(style) = self.browser_style_name().map(str::to_string) else {
+            return;
+        };
+        let Some(name) = self
+            .browser_item()
+            .filter(|i| i.is_freeform())
+            .and_then(|i| i.widget_name().map(str::to_string))
+        else {
+            self.browser_delete();
+            return;
+        };
+        let armed = self.browser.as_ref().and_then(|b| b.pending_delete.as_ref()).is_some_and(
+            |(s, n)| s == &style && n == &name,
+        );
+        if !armed {
+            if let Some(b) = self.browser.as_mut() {
+                b.pending_delete = Some((style.clone(), name.clone()));
+            }
+            self.set_status(format!("delete widget '{name}' from '{style}' · press X again"));
+            return;
+        }
+        match omaframe::widgets::style::remove_widget(&style, &name) {
+            Ok(_) => {
+                self.reload_styles(false);
+                if let Some(b) = self.browser.as_mut() {
+                    b.pending_delete = None;
+                }
+                self.rebuild_browser_items();
+                self.set_status(format!("deleted widget '{name}' from '{style}'"));
+            }
+            Err(e) => self.set_error(format!("delete widget failed: {e}")),
+        }
+    }
+
+    /// True while the browser has a widget delete armed (action-row hint).
+    pub fn browser_delete_armed(&self) -> bool {
+        self.browser
+            .as_ref()
+            .is_some_and(|b| b.pending_delete.is_some())
     }
 
     /// Mouse wheel / keyboard paging inside the current pane.

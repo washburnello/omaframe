@@ -121,8 +121,9 @@ and leaves. (`/` still belongs to the palette search.)
 | `Tab` / `Shift-Tab` | switch columns |
 | `Enter` / double-click | arm the selected widget and close |
 | `Esc` | close |
-| `d` / `r` / `x` | duplicate / rename / delete the selected style |
-| `e` | edit the selected style's template on the canvas (`Ctrl-K` → `edit widget style` does the same) |
+| `n` | new freeform widget in the selected style (opens the builder) |
+| `d` / `r` / `x` | duplicate / rename / delete the selected style (on a freeform widget, `x` deletes that widget instead; press twice) |
+| `e` | edit the selected freeform widget in the builder; on a built-in kind, edit the style template (`Ctrl-K` → `edit widget style` does the same) |
 | `PageUp` / `PageDown` | page the focused pane |
 | click a style | select it (previews and the stamp style follow) |
 | wheel | scroll the pane under the pointer |
@@ -179,6 +180,31 @@ A save reports the majority result when slot positions disagree
 (sparkline levels, spinner frames) cannot be reconstructed from single cells
 and are left alone; edit the JSON for those.
 
+## Widget builder
+
+`Ctrl-K` → `new widget`, `Ctrl-K` → `save selection as widget` (needs a
+selection), or `e` on a freeform widget in the browser. The canvas draws the
+art with the normal tools; the right-hand box is the builder panel.
+
+| Key / action | Meaning |
+|---|---|
+| `r` | toggle a repeat row at the cursor |
+| `v` | toggle a repeat column at the cursor |
+| `n` | add a text slot over the current selection (prompts for a name) |
+| `Ctrl-S` / menu Save | write the widget into the target style |
+| `Ctrl-Shift-S` / SaveAs | write it under a new name |
+| `Ctrl-N` / `Ctrl-O` / `Ctrl-Q` | leave through the unsaved-work guard |
+| click `name` / `category` | inline edit (Enter commits, Esc cancels) |
+| click `◂` / `▸` | cycle the target style |
+| click the repeat row | left half toggles a repeat row, right half a column |
+| click `+ text slot` | add a slot over the selection |
+| click a slot / its align / its `x` | select (double-click renames) / cycle align / delete |
+| wheel over the panel | scroll the slot list |
+
+The first save while the target is the built-in `omarchy` asks for a copy's
+name (inline editor), duplicates the style, then writes the widget into the
+copy. Saving onto an existing widget name asks for a second `Ctrl-S`.
+
 ## Palette-only actions
 
 These have no bare key; use `Ctrl-K`, the rail, or the palette panel:
@@ -187,6 +213,9 @@ These have no bare key; use `Ctrl-K`, the rail, or the palette panel:
 - bold / italic text toggles
 - previous / next palette character
 - next / previous widget kind, stamp armed widget
+- new widget, save selection as widget, edit widget (freeform)
+- toggle repeat row / column, add / rename / delete text slot, cycle slot
+  align, save widget as
 - browse widgets, next / previous widget style
 - edit widget style, duplicate / rename / delete style, update widget styles
   from library

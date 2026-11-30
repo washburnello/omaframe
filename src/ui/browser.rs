@@ -14,7 +14,7 @@ use omaframe::theme;
 use omaframe::widgets;
 
 use crate::app::{
-    browser_lines, browser_scroll, browser_style_start, App, BrowserFocus,
+    browser_lines, browser_scroll, browser_style_start, App, BrowserFocus, BrowserItem,
     BrowserLine,
 };
 use crate::ui::frame::{
@@ -71,22 +71,39 @@ pub enum BrowserAction {
     Rename,
     Delete,
     Edit,
+    NewWidget,
 }
 
 /// Action-row items `(action, key, label)`. Render and hit-testing share it.
 pub const BROWSER_ACTIONS: &[(BrowserAction, &str, &str)] = &[
     (BrowserAction::Stamp, "Enter", "stamp"),
+    (BrowserAction::NewWidget, "N", "new widget"),
     (BrowserAction::Duplicate, "D", "duplicate"),
     (BrowserAction::Rename, "R", "rename"),
     (BrowserAction::Delete, "X", "delete"),
     (BrowserAction::Edit, "E", "edit"),
 ];
 
-fn action_rects(layout: &BrowserLayout) -> Vec<(BrowserAction, Rect)> {
+fn action_visible(app: &App, action: BrowserAction) -> bool {
+    let style = app.browser_style_name().unwrap_or("");
+    match action {
+        BrowserAction::NewWidget | BrowserAction::Stamp => true,
+        BrowserAction::Duplicate | BrowserAction::Rename => style != widgets::BUILTIN_STYLE,
+        BrowserAction::Delete => {
+            style != widgets::BUILTIN_STYLE
+        }
+        BrowserAction::Edit => true,
+    }
+}
+
+fn action_rects(layout: &BrowserLayout, app: &App) -> Vec<(BrowserAction, Rect)> {
     let mut out = Vec::new();
     let mut x = layout.actions.x;
     let end = layout.actions.x + layout.actions.width;
     for (action, key, label) in BROWSER_ACTIONS {
+        if !action_visible(app, *action) {
+            continue;
+        }
         let text = format!(" {key} {label}");
         let w = disp_w(&text) as u16;
         if x + w > end {
@@ -99,8 +116,13 @@ fn action_rects(layout: &BrowserLayout) -> Vec<(BrowserAction, Rect)> {
 }
 
 /// Click on the action row (keys shown like the file dialog's buttons).
-pub fn hit_browser_action(layout: &BrowserLayout, col: u16, row: u16) -> Option<BrowserAction> {
-    action_rects(layout)
+pub fn hit_browser_action(
+    layout: &BrowserLayout,
+    app: &App,
+    col: u16,
+    row: u16,
+) -> Option<BrowserAction> {
+    action_rects(layout, app)
         .into_iter()
         .find(|(_, r)| contains(*r, col, row))
         .map(|(a, _)| a)
@@ -125,8 +147,8 @@ pub fn hit_browser_widget(layout: &BrowserLayout, app: &App, col: u16, row: u16)
     }
     let width = layout.widgets.width as usize;
     let height = layout.widgets.height as usize;
-    let lines = browser_lines(width);
-    let scroll = browser_scroll(browser.kind_sel, width, height);
+    let lines = browser_lines(&browser.items, width);
+    let scroll = browser_scroll(browser.kind_sel, &lines, height);
     let idx = scroll + (row - layout.widgets.y) as usize;
     let local = col.saturating_sub(layout.widgets.x) as usize;
     lines
@@ -204,8 +226,8 @@ fn render_widgets(f: &mut Frame, layout: &BrowserLayout, app: &App, t: &theme::T
     };
     let width = layout.widgets.width as usize;
     let height = layout.widgets.height as usize;
-    let lines = browser_lines(width);
-    let scroll = browser_scroll(browser.kind_sel, width, height);
+    let lines = browser_lines(&browser.items, width);
+    let scroll = browser_scroll(browser.kind_sel, &lines, height);
     let style_name = app.browser_style_name().unwrap_or(widgets::BUILTIN_STYLE);
     let style = app.style_for_name(style_name);
     let mut out: Vec<Line> = Vec::with_capacity(height);
@@ -214,7 +236,14 @@ fn render_widgets(f: &mut Frame, layout: &BrowserLayout, app: &App, t: &theme::T
             out.push(Line::from(Span::styled(" ".repeat(width), Style::default())));
             continue;
         };
-        out.push(render_widget_line(line, width, browser.kind_sel, style, t));
+        out.push(render_widget_line(
+            line,
+            width,
+            browser.kind_sel,
+            &browser.items,
+            style,
+            t,
+        ));
     }
     f.render_widget(Paragraph::new(out), layout.widgets);
 }
@@ -223,12 +252,13 @@ fn render_widget_line(
     line: &BrowserLine,
     width: usize,
     selected: usize,
+    items: &[BrowserItem],
     style: &widgets::Style,
     t: &theme::Theme,
 ) -> Line<'static> {
     if line.header {
         let text = truncate_to(
-            &format!(" ~{}~", line.label.unwrap_or("")),
+            &format!(" ~{}~", line.label.as_deref().unwrap_or("")),
             width,
         );
         return Line::from(Span::styled(
@@ -246,13 +276,13 @@ fn render_widget_line(
         match cell.item {
             None => {}
             Some(item) => {
-                let Some(kind) = widgets::kinds().get(item) else {
+                let Some(entry) = items.get(item) else {
                     continue;
                 };
                 let is_selected = item == selected;
                 match cell.row {
                     None => {
-                        let text = fit_to(&format!(" {}", kind.key), cell.w);
+                        let text = fit_to(&format!(" {}", entry.label), cell.w);
                         let ink = if is_selected {
                             Style::default()
                                 .fg(tool_var(t, "background"))
@@ -265,7 +295,7 @@ fn render_widget_line(
                         used += cell.w;
                     }
                     Some(row) => {
-                        let preview = preview_line(kind.key, style, cell.w, row, t);
+                        let preview = preview_line(entry, style, cell.w, row, t);
                         used += cell.w;
                         spans.extend(preview);
                     }
@@ -281,20 +311,18 @@ fn render_widget_line(
 
 /// One row of a widget's default-size preview, clipped to `w`.
 fn preview_line(
-    kind: &str,
+    item: &BrowserItem,
     style: &widgets::Style,
     w: usize,
     row: usize,
     t: &theme::Theme,
 ) -> Vec<Span<'static>> {
-    let (_, h) = widgets::default_size(kind);
-    let cells = widgets::cells_for_style(
-        kind,
-        w as u32,
-        h,
-        &widgets::default_props(kind),
-        style,
-    );
+    let h = item.size.1;
+    let props = match style.freeform(&item.kind) {
+        Some(def) => def.default_props(),
+        None => widgets::default_props(&item.kind),
+    };
+    let cells = widgets::cells_for_style(&item.kind, w as u32, h, &props, style);
     let mut grid: Vec<Option<Cell>> = vec![None; w];
     for ((x, y), cell) in cells {
         if y == row as i32 && x >= 0 && (x as usize) < w {
@@ -337,11 +365,33 @@ fn render_actions(f: &mut Frame, layout: &BrowserLayout, app: &App, t: &theme::T
         return;
     };
     let armed = app.style_delete_armed(name);
+    let widget_armed = app.browser_delete_armed();
     let key = Style::default().fg(tool_var(t, "light_foreground"));
     let label = Style::default().fg(tool_var(t, "dark_foreground"));
     let mut spans: Vec<Span> = Vec::new();
     let mut used = 0usize;
     let width = layout.actions.width as usize;
+    if widget_armed {
+        if let Some((style, widget)) = app.browser.as_ref().and_then(|b| b.pending_delete.clone()) {
+            let text = truncate_to(
+                &format!(" press X again to delete '{widget}' from '{style}' · Esc cancels"),
+                width,
+            );
+            used = disp_w(&text);
+            spans.push(Span::styled(
+                text,
+                Style::default()
+                    .fg(tool_var(t, "red"))
+                    .add_modifier(Modifier::BOLD),
+            ));
+            let _ = used;
+            if used < width {
+                spans.push(Span::styled(" ".repeat(width - used), Style::default()));
+            }
+            f.render_widget(Paragraph::new(Line::from(spans)), layout.actions);
+        }
+        return;
+    }
     if armed {
         let text = truncate_to(
             &format!(" press X again to delete '{name}' · Esc cancels"),
@@ -356,9 +406,7 @@ fn render_actions(f: &mut Frame, layout: &BrowserLayout, app: &App, t: &theme::T
         ));
     } else {
         for (action, k, l) in BROWSER_ACTIONS {
-            if matches!(action, BrowserAction::Rename | BrowserAction::Delete)
-                && name == widgets::BUILTIN_STYLE
-            {
+            if !action_visible(app, *action) {
                 continue;
             }
             let key_text = format!(" {k}");

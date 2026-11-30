@@ -188,6 +188,7 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
     };
     let mut lines: Vec<Line> = Vec::with_capacity(ch as usize);
     let overlays = app.widget_overlays();
+    let builder_guides = app.builder_guides();
     for dy in 0..ch {
         let doc_y = app.viewport.1 + dy;
         let mut spans: Vec<Span> = Vec::new();
@@ -257,6 +258,43 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
             } else {
                 glyph
             };
+            // Builder guides: repeat gutters outside the art bbox, and the
+            // text-slot outlines (drawn only where the cell is otherwise
+            // empty).
+            if let Some(guides) = builder_guides.as_ref() {
+                let accent = Style::default().fg(t.accent).add_modifier(Modifier::BOLD);
+                let dim = Style::default().fg(tool_var(t, "dark_foreground"));
+                let row_hit = guides.rows.contains(&doc_y)
+                    && doc_x == guides.bbox.x.saturating_sub(2);
+                let col_hit = guides.cols.contains(&doc_x)
+                    && doc_y == guides.bbox.y.saturating_sub(2);
+                if row_hit && !composed.is_some() {
+                    glyph = "▐".to_string();
+                    st = accent;
+                } else if col_hit && !composed.is_some() {
+                    glyph = "▄".to_string();
+                    st = accent;
+                } else if composed.is_none() {
+                    for slot in &guides.slots {
+                        let on_v = (doc_x == slot.x || doc_x == slot.right())
+                            && doc_y >= slot.y
+                            && doc_y <= slot.bottom();
+                        let on_h = (doc_y == slot.y || doc_y == slot.bottom())
+                            && doc_x >= slot.x
+                            && doc_x <= slot.right();
+                        if on_v {
+                            glyph = "┊".to_string();
+                            st = dim;
+                            break;
+                        }
+                        if on_h {
+                            glyph = "┄".to_string();
+                            st = dim;
+                            break;
+                        }
+                    }
+                }
+            }
             if on_cursor {
                 st = cursor_style;
             }
@@ -328,7 +366,7 @@ mod tests {
 
     use crate::app::Tool;
     use crate::ui::frame::fit_to;
-    use crate::ui::geometry::compute_layout;
+    use crate::ui::geometry::compute_layout_mode;
     use crate::ui::test_support::{harness, render_to_buf, render_to_buf_sized, screen_text};
 
     #[test]
@@ -337,7 +375,7 @@ mod tests {
         app.viewport = (-8, -4);
         app.cursor = (12, 10);
         let buf = render_to_buf_sized(&mut app, &t, 100, 30);
-        let areas = compute_layout(Rect::new(0, 0, 100, 30), 3, 3);
+        let areas = compute_layout_mode(Rect::new(0, 0, 100, 30), 3, 3, false);
         let screen = screen_text(&buf);
         assert!(screen.contains("Origin:-8,-4"), "origin:\n{screen}");
         assert!(screen.contains("Cursor:12,10"), "cursor:\n{screen}");
@@ -376,7 +414,7 @@ mod tests {
             (2, 2, 7, 5)
         );
         let buf = render_to_buf(&mut app, &t);
-        let areas = compute_layout(Rect::new(0, 0, 80, 24), 3, 3);
+        let areas = compute_layout_mode(Rect::new(0, 0, 80, 24), 3, 3, false);
         let at = |x: i32, y: i32| (areas.canvas.x + x as u16, areas.canvas.y + y as u16);
         // Outside corner handle: accent diamond, not on the box's own cell.
         let (hx, hy) = at(1, 1);
@@ -414,7 +452,7 @@ mod tests {
         // A wide char on the canvas's last column ellipsizes rather than
         // bleeding into the border.
         let mut doc = Document::new("t", 80, 24);
-        let areas = compute_layout(Rect::new(0, 0, 80, 24), 3, 3);
+        let areas = compute_layout_mode(Rect::new(0, 0, 80, 24), 3, 3, false);
         doc.active_layer_mut().set(
             areas.canvas.width as i32 - 1,
             0,

@@ -277,12 +277,12 @@ pub(crate) fn render_tools(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &th
 mod tests {
     use super::*;
 
-    use crate::ui::geometry::compute_layout;
+    use crate::ui::geometry::compute_layout_mode;
 
     #[test]
     fn picker_rows_hit_tools_toggles_and_skip_dividers() {
         use crate::app::Toggle;
-        let a = compute_layout(Rect::new(0, 0, 80, 30), 3, 3);
+        let a = compute_layout_mode(Rect::new(0, 0, 80, 30), 3, 3, false);
         let at = |i: u16| hit_tool(&a, 0, a.tools.x + 1, a.tools.y + i);
         // pencil, erase, sep, box, line, sharp, round, hollow, sep, color,
         // fill, dropper, sep, text, bold, italic, sep, select, pan.

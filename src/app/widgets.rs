@@ -9,35 +9,60 @@ use super::*;
 /// One Widgets-panel list row: a category header or a stamp kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WidgetsRow {
-    Header(&'static str),
-    Kind(&'static str),
+    Header(String),
+    Kind(String),
 }
 
 impl App {
-    /// Active widget kinds in panel order.
+    /// Active built-in widget kinds in panel order.
     fn widget_kind_list() -> Vec<String> {
         widgets::kinds().iter().map(|k| k.key.to_string()).collect()
     }
 
-    /// Filtered Widgets-panel rows: category headers (Containers / Data /
-    /// Controls) over the kinds that match the search, in registry order.
+    /// Filtered Widgets-panel rows: category headers over the built-in kinds
+    /// and the current style's freeform widgets, in registry order. Freeform
+    /// widgets follow, grouped by their own category then name.
     pub fn widgets_rows(&self) -> Vec<WidgetsRow> {
         let query = self.widgets_search.trim().to_lowercase();
+        let style = self.current_style();
+        let mut entries: Vec<(String, String, String)> = widgets::kinds()
+            .iter()
+            .map(|k| {
+                (
+                    widgets::category(k.key).to_string(),
+                    k.key.to_string(),
+                    k.key.to_string(),
+                )
+            })
+            .collect();
+        let mut custom: Vec<(String, String)> = style
+            .widgets
+            .iter()
+            .map(|(name, def)| (def.category.clone(), name.clone()))
+            .collect();
+        custom.sort();
+        entries.extend(custom.into_iter().map(|(category, name)| {
+            (
+                category,
+                widgets::freeform::kind_for(&name),
+                name,
+            )
+        }));
         let mut rows = Vec::new();
-        let mut current = "";
-        for kind in widgets::kinds() {
-            let category = widgets::category(kind.key);
+        let mut current = String::new();
+        for (category, kind, label) in entries {
             let matches = query.is_empty()
-                || kind.key.to_lowercase().contains(&query)
+                || label.to_lowercase().contains(&query)
+                || kind.to_lowercase().contains(&query)
                 || category.to_lowercase().contains(&query);
             if !matches {
                 continue;
             }
             if category != current {
-                rows.push(WidgetsRow::Header(category));
+                rows.push(WidgetsRow::Header(category.clone()));
                 current = category;
             }
-            rows.push(WidgetsRow::Kind(kind.key));
+            rows.push(WidgetsRow::Kind(kind));
         }
         rows
     }
@@ -77,16 +102,37 @@ impl App {
         self.widgets_scroll = 0;
     }
 
-    /// Stamp rect for an anchor→cursor drag: a click falls back to the
-    /// catalog default size, and the result grows right/down to the kind's
-    /// minimum.
-    pub(super) fn stamp_rect(anchor: (i32, i32), cursor: (i32, i32), kind: &str) -> Rect {
-        let mut r = Rect::from_points(anchor.0, anchor.1, cursor.0, cursor.1);
-        if r.w <= 1 && r.h <= 1 {
-            let (w, h) = widgets::default_size(kind);
-            r = Rect::new(anchor.0, anchor.1, w, h);
+    /// Default and minimum `(w, h)` plus the stretchable axes for a kind under
+    /// one style (freeform sizes come from that style's definition).
+    pub(super) fn kind_geometry_in(
+        &self,
+        kind: &str,
+        style: &str,
+    ) -> ((u32, u32), (u32, u32), bool, bool) {
+        if let Some(def) = self.style_for_name(style).freeform(kind) {
+            return (def.default_size(), def.min_size(), def.stretches_x(), def.stretches_y());
         }
-        let (min_w, min_h) = widgets::min_size(kind);
+        (
+            widgets::default_size(kind),
+            widgets::min_size(kind),
+            true,
+            widgets::resizes_vertically(kind),
+        )
+    }
+
+    /// [`kind_geometry_in`] in the picker's style.
+    pub(super) fn kind_geometry(&self, kind: &str) -> ((u32, u32), (u32, u32), bool, bool) {
+        self.kind_geometry_in(kind, &self.widget_style)
+    }
+
+    /// Stamp rect for an anchor→cursor drag: a click falls back to the
+    /// widget's default size, and the result grows right/down to its minimum.
+    pub(super) fn stamp_rect(&self, anchor: (i32, i32), cursor: (i32, i32), kind: &str) -> Rect {
+        let mut r = Rect::from_points(anchor.0, anchor.1, cursor.0, cursor.1);
+        let ((def_w, def_h), (min_w, min_h), _, _) = self.kind_geometry(kind);
+        if r.w <= 1 && r.h <= 1 {
+            r = Rect::new(anchor.0, anchor.1, def_w, def_h);
+        }
         r.w = r.w.max(min_w);
         r.h = r.h.max(min_h);
         r
@@ -95,19 +141,24 @@ impl App {
     /// Arm a widget kind from the Widgets tab: the next canvas drag stamps
     /// it (click = default size). Shift keeps it armed for repeats.
     pub fn arm_widget(&mut self, kind: &str) {
+        if self.builder.is_some() {
+            self.set_status("widget builder · draw the art · Ctrl-S saves the widget");
+            return;
+        }
         if self.template.is_some() {
             self.set_status("style template · draw with the normal tools · Ctrl-S saves the style");
             return;
         }
-        if widgets::kind_for(kind).is_none() {
+        if widgets::kind_for(kind).is_none() && self.current_style().freeform(kind).is_none() {
             // Never leave a previous kind armed behind a failed lookup.
             self.pending_widget = None;
             self.set_status(format!("widget '{kind}' · unknown kind"));
             return;
         }
         self.pending_widget = Some(kind.to_string());
+        let label = widgets::freeform::name_of(kind).unwrap_or(kind);
         self.set_status(format!(
-            "widget '{kind}' · drag on canvas to stamp · Shift keeps it armed"
+            "widget '{label}' · drag on canvas to stamp · Shift keeps it armed"
         ));
     }
 
@@ -141,7 +192,7 @@ impl App {
         };
         let Some(a) = self.anchor else { return };
         self.cursor = (x, y);
-        let r = Self::stamp_rect(a, (x, y), &kind);
+        let r = self.stamp_rect(a, (x, y), &kind);
         self.scratch = self.preview_layer(&kind, &r);
     }
 
@@ -161,8 +212,12 @@ impl App {
     /// Props for a fresh instance: catalog defaults plus state defaults.
     /// No `fg`/`bg`: the style's roles decide a widget's colours, and
     /// per-instance changes go through the inspector's `roles` overrides.
+    /// Freeform widgets start with their slots' drawn text.
     fn stamp_props(&self, kind: &str) -> std::collections::BTreeMap<String, PropValue> {
-        widgets::default_props(kind)
+        match self.current_style().freeform(kind) {
+            Some(def) => def.default_props(),
+            None => widgets::default_props(kind),
+        }
     }
 
     /// Innermost container on `layer` fully enclosing `rect`.
@@ -190,7 +245,7 @@ impl App {
     /// Commit a finished stamp: one undo entry for the new object. An empty
     /// bake pushes nothing (no invisible entity, no undo entry).
     pub(super) fn commit_stamp(&mut self, kind: String, r: Rect) {
-        if widgets::kind_for(&kind).is_none() {
+        if widgets::kind_for(&kind).is_none() && self.current_style().freeform(&kind).is_none() {
             self.set_status(format!("widget '{kind}' · unknown kind"));
             return;
         }
@@ -221,15 +276,33 @@ impl App {
     }
 
     /// Resize rect for a widget handle drag. `shift` square-constrains
-    /// corners; single-row kinds lock the vertical span.
+    /// corners; axes the kind cannot stretch are pinned.
     pub(super) fn widget_resize_rect(
+        &self,
         start: &Rect,
         kind: &str,
+        style_name: &str,
         corner: Handle,
         cursor: (i32, i32),
         square: bool,
     ) -> Rect {
-        let (min_w, min_h) = widgets::min_size(kind);
+        let (_, (min_w, min_h), stretch_x, stretch_y) =
+            self.kind_geometry_in(kind, style_name);
+        let mut cursor = cursor;
+        if !stretch_x {
+            cursor.0 = if matches!(corner, Handle::W | Handle::NW | Handle::SW) {
+                start.x
+            } else {
+                start.right()
+            };
+        }
+        if !stretch_y {
+            cursor.1 = if matches!(corner, Handle::N | Handle::NW | Handle::NE) {
+                start.y
+            } else {
+                start.bottom()
+            };
+        }
         Self::resize_rect_fixed(
             start,
             corner,
@@ -237,7 +310,7 @@ impl App {
             square,
             min_w,
             min_h,
-            !widgets::resizes_vertically(kind),
+            !stretch_y,
         )
     }
 
@@ -344,7 +417,13 @@ impl App {
 
     /// Arm the next/previous widget kind (Space then stamps at the cursor).
     pub fn cycle_widget_kind(&mut self, dir: i32) {
-        let kinds = Self::widget_kind_list();
+        let mut kinds = Self::widget_kind_list();
+        kinds.extend(
+            self.current_style()
+                .widgets
+                .keys()
+                .map(|name| widgets::freeform::kind_for(name)),
+        );
         if kinds.is_empty() {
             return;
         }

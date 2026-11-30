@@ -25,7 +25,7 @@ Top-level object:
 | `grid` | `{w, h}` | yes | Grid size in cells. 1 cell = 1 terminal character. 500x200 is an advisory soft cap; larger files load. |
 | `layers` | array | yes | Bottom layer first. Default trio: `Background` + `Frames` (structure) + `Text` (labels). |
 | `widgets` | array | no | Live widget objects (`{id, kind, layer, x, y, w, h, props, roles?, parent?, style_set?}`). Art is rendered from the object; never store it in `layers`. See §6. |
-| `styles` | object | no | Embedded full definitions of the non-built-in widget styles the document uses (`name -> {name, version, roles, skins}`). Document truth: these render even when the user library differs. See §7. |
+| `styles` | object | no | Embedded full definitions of the non-built-in widget styles the document uses (`name -> {name, version, roles, skins, widgets}`). Document truth: these render even when the user library differs. See §7. |
 | `preview` | `{dark?}` | no | Dark/light canvas-background hint. Flips the background surface only; wireframe colors never change. |
 | `paletteTab` | string | no | Last-active Palette tab id (`"basic"`, `"blocks"`, `"symbols"`, `"nerds"`). Informational only. |
 | `activeLayer` | integer | no | Paint-target layer index (bottom-first). Absent means the top layer is active. |
@@ -436,4 +436,53 @@ format Save produces):
    `ON`, ramps like `spark.blocks` = `" ▁▂▃▄▅▆▇█"`); the template editor
    leaves ramps alone, so set those here.
 
+### 7.3 Freeform user widgets
+
+A style may also **own widgets**: drawn art with repeat rows/columns and
+named text slots. A freeform instance uses the kind `custom:<name>` and is
+resolved in the instance's own `style_set`, so the same name in two styles is
+two different widgets. The built-in `omarchy` has none.
+
+```jsonc
+"widgets": {
+  "card": {
+    "category": "Custom",
+    "size": { "w": 12, "h": 4 },
+    "cells": [
+      [{"ch":"┌"},{"ch":"─"}, /* … */ null, {"ch":"┐"}],
+      [{"ch":"│"}, null, /* … */ {"ch":"│"}],
+      [{"ch":"│"}, null, /* … */ {"ch":"│"}],
+      [{"ch":"└"},{"ch":"─"}, /* … */ {"ch":"┘"}]
+    ],
+    "repeat_rows": [2],
+    "repeat_cols": [6],
+    "slots": [
+      {"name": "title", "x": 1, "y": 0, "w": 10, "h": 1, "align": "center"},
+      {"name": "body",  "x": 1, "y": 1, "w": 10, "h": 1}
+    ]
+  }
+}
+```
+
+- `cells` is `size.h` rows of `size.w` entries; `null` is a blank cell.
+  Cell fields: `ch` (one spacing character), `fg` (theme name, default
+  `foreground`), `bg` (theme name, optional), `bold`, `italic`. Colours are
+  taken straight from the drawn cells; there are no roles.
+- `repeat_rows` / `repeat_cols` are 0-based lines inside `size` that tile
+  when the instance is stretched. A repeat line expands **in place** (content
+  after it shifts), extra space is shared evenly across repeat lines, and
+  shrinking removes repeat lines first. An axis with no repeat lines is fixed
+  at the drawn size and its instances cannot be resized on that axis. The
+  minimum size is the drawn size with every repeat line removed (at least 1×1).
+- `slots` each become a Text field on the instance (same name), defaulting to
+  the text drawn inside the rect. The prop is rendered on the slot's first
+  mapped row, clipped by display width and aligned; the rect stretches when
+  it crosses a repeat line.
+- Instances are stamped from the Widgets panel/browser under the widget's
+  `category`, or written by hand as `"kind": "custom:card"` with
+  `"style_set": "<style>"` (the style must be embedded in the document).
+- In the app, `Ctrl-K` → `new widget` (or `save selection as widget`) opens a
+  **widget builder**: draw the art on the normal canvas, mark repeat lines
+  (`r` / `v`), add slots (`n`) from a selection, then `Ctrl-S` writes it into
+  the target style. See `docs/tools-spec.md` for the stretch algorithm.
 

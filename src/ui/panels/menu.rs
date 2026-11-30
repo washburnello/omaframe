@@ -148,12 +148,12 @@ pub(crate) fn render_menu(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &the
 mod tests {
     use super::*;
 
-    use crate::ui::geometry::compute_layout;
+    use crate::ui::geometry::compute_layout_mode;
     use crate::ui::test_support::{harness, render_to_buf_sized};
 
     #[test]
     fn narrow_layout_clips_menu_and_still_renders() {
-        let a = compute_layout(Rect::new(0, 0, 60, 24), 3, 3);
+        let a = compute_layout_mode(Rect::new(0, 0, 60, 24), 3, 3, false);
         assert!(!a.too_small);
         let end = a.menu_top.x + a.menu_top.width;
         for r in [a.menu_new, a.menu_save, a.menu_saveas, a.menu_load] {
@@ -169,7 +169,7 @@ mod tests {
         let (mut app, t) = harness();
         let _ = render_to_buf_sized(&mut app, &t, 60, 24);
         // Wide bar: every label rect hit-maps back to its action.
-        let wide = compute_layout(Rect::new(0, 0, 80, 24), 3, 3);
+        let wide = compute_layout_mode(Rect::new(0, 0, 80, 24), 3, 3, false);
         assert_eq!(wide.menu_quit.width, 4);
         let at = |r: Rect| hit_menu(&wide, r.x + 1, r.y);
         assert_eq!(at(wide.menu_new), Some(MenuAction::New));

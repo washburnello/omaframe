@@ -91,6 +91,10 @@ impl App {
 
     /// Cycle the picker style (reloading the library first, like opening it).
     pub fn cycle_widget_style(&mut self, dir: i32) {
+        if self.builder.is_some() {
+            self.set_status("widget builder · the panel cycles the target style");
+            return;
+        }
         if self.template.is_some() {
             self.set_status("style template · Ctrl-S saves the style · Ctrl-N leaves");
             return;
@@ -283,7 +287,12 @@ impl App {
                         self.reload_styles(false);
                         self.widget_style = name.clone();
                         self.set_status(format!("duplicated style as '{name}' ({})", path.display()));
-                        if edit.then_edit {
+                        if self.builder.as_ref().is_some_and(|b| b.pending_style_save) {
+                            if let Some(b) = self.builder.as_mut() {
+                                b.style = name.clone();
+                            }
+                            self.save_builder();
+                        } else if edit.then_edit {
                             self.edit_style_request(&name);
                         }
                     }

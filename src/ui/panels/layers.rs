@@ -324,7 +324,7 @@ mod tests {
 
     use ratatui::layout::Rect;
 
-    use crate::ui::geometry::compute_layout;
+    use crate::ui::geometry::compute_layout_mode;
     use crate::ui::test_support::{harness, render_to_buf, screen_text};
 
     #[test]
@@ -332,7 +332,7 @@ mod tests {
         let (mut app, t) = harness();
         let n = app.doc.layers.len();
         let active = app.doc.active();
-        let a = compute_layout(Rect::new(0, 0, 80, 24), n, 3);
+        let a = compute_layout_mode(Rect::new(0, 0, 80, 24), n, 3, false);
         let y0 = a.layer_rows.y;
         let cw = layers_content_w(&a, n);
         let hit = |c: u16, r: u16| hit_layers(&a, n, cw, 0, c, r);

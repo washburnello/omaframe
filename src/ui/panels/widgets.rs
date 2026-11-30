@@ -68,7 +68,7 @@ pub fn widgets_content_w(areas: &LayoutAreas, app: &App) -> usize {
 }
 
 /// Map a click in the Widgets panel's kind list to its kind key.
-pub fn hit_widgets(areas: &LayoutAreas, app: &App, col: u16, row: u16) -> Option<&'static str> {
+pub fn hit_widgets(areas: &LayoutAreas, app: &App, col: u16, row: u16) -> Option<String> {
     let list = widgets_list_rect(areas);
     if !contains(list, col, row) {
         return None;
@@ -81,7 +81,7 @@ pub fn hit_widgets(areas: &LayoutAreas, app: &App, col: u16, row: u16) -> Option
     let scroll = clamp_scroll(app.widgets_scroll, rows.len(), widgets_list_visible(areas));
     let idx = scroll + (row - list.y) as usize;
     match rows.get(idx) {
-        Some(WidgetsRow::Kind(kind)) => Some(kind),
+        Some(WidgetsRow::Kind(kind)) => Some(kind.clone()),
         _ => None,
     }
 }
@@ -138,6 +138,10 @@ pub(crate) fn render_widgets_panel(
     app: &App,
     t: &theme::Theme,
 ) {
+    if app.builder.is_some() {
+        super::builder::render_builder(f, areas, app, t);
+        return;
+    }
     if app.template.is_some() {
         render_slots(f, areas, app, t);
         return;
@@ -322,8 +326,9 @@ fn render_list(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) 
                 lines.push(line);
             }
             WidgetsRow::Kind(kind) => {
-                let is_armed = armed == Some(*kind);
-                let name = truncate_ellipsis(&format!(" {}", kind), name_w);
+                let is_armed = armed == Some(kind.as_str());
+                let label = widgets::freeform::name_of(kind).unwrap_or(kind);
+                let name = truncate_ellipsis(&format!(" {label}"), name_w);
                 if is_armed {
                     let used = disp_w(&name);
                     let mut spans = vec![Span::styled(name, block_fill)];
@@ -367,7 +372,7 @@ fn render_list(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) 
     f.render_widget(Paragraph::new(lines), list);
 }
 
-/// One-row live preview of a kind at its default props in `style`, clipped
+/// One-row live preview of a widget at its default props in `style`, clipped
 /// to `w`.
 fn preview_spans(
     kind: &str,
@@ -375,7 +380,11 @@ fn preview_spans(
     style: &widgets::Style,
     t: &theme::Theme,
 ) -> Vec<Span<'static>> {
-    let cells = widgets::cells_for_style(kind, w, 1, &widgets::default_props(kind), style);
+    let props = match style.freeform(kind) {
+        Some(def) => def.default_props(),
+        None => widgets::default_props(kind),
+    };
+    let cells = widgets::cells_for_style(kind, w, 1, &props, style);
     let mut grid: Vec<Option<Cell>> = vec![None; w as usize];
     for ((x, y), cell) in cells {
         if y == 0 && x >= 0 && (x as u32) < w {
@@ -542,14 +551,14 @@ mod tests {
 
     use ratatui::layout::Rect as TRect;
 
-    use crate::ui::geometry::compute_layout;
+    use crate::ui::geometry::compute_layout_mode;
     use crate::ui::test_support::{harness, render_to_buf, screen_text};
 
     #[test]
     fn widgets_panel_arms_and_scrolls() {
         let (mut app, t) = harness();
         let buf = render_to_buf(&mut app, &t);
-        let areas = compute_layout(TRect::new(0, 0, 80, 24), 3, app.palette_tab);
+        let areas = compute_layout_mode(TRect::new(0, 0, 80, 24), 3, app.palette_tab, false);
         let screen = screen_text(&buf);
         assert!(screen.contains("╭─┐Widgets┌"), "frame:\n{screen}");
         assert!(screen.contains("~Containers~"), "headers:\n{screen}");
@@ -559,11 +568,11 @@ mod tests {
         assert_eq!(hit_widgets(&areas, &app, list.x + 2, list.y), None, "header");
         assert_eq!(
             hit_widgets(&areas, &app, list.x + 2, list.y + 1),
-            Some("window")
+            Some("window".to_string())
         );
         assert_eq!(
             hit_widgets(&areas, &app, list.x + cw as u16 - 1, list.y + 1),
-            Some("window"),
+            Some("window".to_string()),
             "trailing cell still hits its row"
         );
         // Search row focuses on click (the style picker owns the row above).

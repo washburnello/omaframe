@@ -1,0 +1,274 @@
+//! Widget builder panel: name/category/target style, repeat-line commands,
+//! slot list and a live stretched preview. Replaces the Widgets box (and the
+//! layers box) while a builder document is open.
+
+use ratatui::{
+    layout::Rect,
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::Paragraph,
+    Frame,
+};
+
+use omaframe::theme;
+use omaframe::widgets::freeform;
+
+use crate::app::{App, BuilderEditKind};
+use crate::ui::frame::{disp_w, panel_frame, tool_var, truncate_ellipsis, truncate_to};
+use crate::ui::geometry::{clamp_scroll, contains, outer_of, LayoutAreas};
+
+/// Fixed header rows before the slot list: name, category, style, repeats,
+/// add slot.
+pub const HEADER_ROWS: usize = 5;
+/// Preview block at the bottom: header + two rendered rows.
+pub const PREVIEW_ROWS: usize = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuilderHit {
+    Name,
+    Category,
+    StylePrev,
+    StyleNext,
+    ToggleRow,
+    ToggleCol,
+    AddSlot,
+    Slot(usize),
+    SlotAlign(usize),
+    SlotDelete(usize),
+}
+
+/// Slot list viewport: rows between the header and the preview block.
+fn slot_rect(areas: &LayoutAreas) -> Rect {
+    let h = areas.widget_rows.height as usize;
+    let top = HEADER_ROWS.min(h);
+    Rect::new(
+        areas.widget_rows.x,
+        areas.widget_rows.y + top as u16,
+        areas.widget_rows.width,
+        h.saturating_sub(top + PREVIEW_ROWS) as u16,
+    )
+}
+
+fn preview_rect(areas: &LayoutAreas) -> Rect {
+    let h = areas.widget_rows.height as usize;
+    let top = h.saturating_sub(PREVIEW_ROWS);
+    Rect::new(
+        areas.widget_rows.x,
+        areas.widget_rows.y + top as u16,
+        areas.widget_rows.width,
+        (h - top) as u16,
+    )
+}
+
+/// Map a click in the builder panel to its affordance.
+pub fn hit_builder(areas: &LayoutAreas, app: &App, col: u16, row: u16) -> Option<BuilderHit> {
+    let builder = app.builder.as_ref()?;
+    if !contains(areas.widget_rows, col, row) {
+        return None;
+    }
+    let w = areas.widget_rows.width as usize;
+    let off = col.saturating_sub(areas.widget_rows.x) as usize;
+    let line = (row - areas.widget_rows.y) as usize;
+    match line {
+        0 => return Some(BuilderHit::Name),
+        1 => return Some(BuilderHit::Category),
+        2 => {
+            return Some(if off == 0 {
+                BuilderHit::StylePrev
+            } else {
+                BuilderHit::StyleNext
+            })
+        }
+        3 => {
+            // Left half toggles a repeat row, right half a repeat column.
+            return Some(if off < w / 2 {
+                BuilderHit::ToggleRow
+            } else {
+                BuilderHit::ToggleCol
+            });
+        }
+        4 => return Some(BuilderHit::AddSlot),
+        _ => {}
+    }
+    let list = slot_rect(areas);
+    if !contains(list, col, row) {
+        return None;
+    }
+    let scroll = clamp_scroll(builder.scroll, builder.slots.len(), list.height as usize);
+    let idx = scroll + (row - list.y) as usize;
+    if idx >= builder.slots.len() {
+        return None;
+    }
+    if off + 1 == w {
+        Some(BuilderHit::SlotDelete(idx))
+    } else if off >= w.saturating_sub(8) {
+        Some(BuilderHit::SlotAlign(idx))
+    } else {
+        Some(BuilderHit::Slot(idx))
+    }
+}
+
+pub(crate) fn render_builder(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) {
+    let outer = outer_of(areas.widget_rows);
+    let w = areas.widget_rows.width as usize;
+    if outer.height < 3 || w == 0 {
+        return;
+    }
+    let Some(builder) = app.builder.as_ref() else {
+        return;
+    };
+    panel_frame(f, outer, "Widget", false, t);
+    let accent = Style::default()
+        .fg(tool_var(t, "accent"))
+        .add_modifier(Modifier::BOLD);
+    let body = Style::default().fg(tool_var(t, "foreground"));
+    let value = Style::default().fg(tool_var(t, "light_foreground"));
+    let dim = Style::default().fg(tool_var(t, "dark_foreground"));
+    let red = Style::default().fg(tool_var(t, "red"));
+    let edit_ink = Style::default()
+        .fg(tool_var(t, "background"))
+        .bg(tool_var(t, "accent"))
+        .add_modifier(Modifier::BOLD);
+    let editing = builder.edit.as_ref().map(|e| e.kind);
+    let edit_text = |buffer: &str| format!("{buffer}█");
+    let mut lines: Vec<Line> = Vec::new();
+    // 0: name.
+    let name_value = match editing {
+        Some(BuilderEditKind::Name | BuilderEditKind::SaveAs) => {
+            (edit_text(&builder.edit.as_ref().expect("checked").buffer), edit_ink)
+        }
+        _ => (builder.name.clone(), value),
+    };
+    lines.push(label_value("name", &name_value.0, name_value.1, w, body));
+    // 1: category.
+    let category = match editing {
+        Some(BuilderEditKind::Category) => (
+            edit_text(&builder.edit.as_ref().expect("checked").buffer),
+            edit_ink,
+        ),
+        _ => (builder.category.clone(), value),
+    };
+    lines.push(label_value("category", &category.0, category.1, w, body));
+    // 2: target style picker.
+    let style_row = format!("◂ {} ▸", builder.style);
+    let style_text = truncate_ellipsis(&style_row, w);
+    lines.push(Line::from(Span::styled(style_text, value)));
+    // 3: repeat commands.
+    let mut repeat = vec![
+        Span::styled(" R", accent),
+        Span::styled(" row ", body),
+        Span::styled(" V", accent),
+        Span::styled(" col ", body),
+        Span::styled("· ", dim),
+        Span::styled(
+            format!("r{} c{}", builder.repeat_rows.len(), builder.repeat_cols.len()),
+            dim,
+        ),
+    ];
+    let used: usize = repeat.iter().map(|s| disp_w(&s.content)).sum();
+    if used < w {
+        repeat.push(Span::styled(" ".repeat(w - used), Style::default()));
+    }
+    lines.push(Line::from(repeat));
+    // 4: add slot.
+    lines.push(Line::from(Span::styled(truncate_to(" + text slot", w), accent)));
+    // Slot list.
+    let list = slot_rect(areas);
+    let gh = list.height as usize;
+    let scroll = clamp_scroll(builder.scroll, builder.slots.len(), gh);
+    for r in 0..gh {
+        let Some(idx) = builder.slots.get(scroll + r).map(|_| scroll + r) else {
+            lines.push(Line::from(""));
+            continue;
+        };
+        let slot = &builder.slots[idx];
+        let renaming = editing == Some(BuilderEditKind::SlotRename) && builder.edit.as_ref().map(|e| e.slot) == Some(Some(idx));
+        let (name, ink) = if renaming {
+            (
+                edit_text(&builder.edit.as_ref().expect("checked").buffer),
+                edit_ink,
+            )
+        } else {
+            (slot.name.clone(), if builder.slot_sel == Some(idx) { accent } else { body })
+        };
+        let tail = format!("{} ", slot.align.label());
+        let mut spans = vec![Span::styled(
+            truncate_ellipsis(&format!(" {name}"), w.saturating_sub(disp_w(&tail) + 1)),
+            ink,
+        )];
+        let mut used: usize = spans.iter().map(|s| disp_w(&s.content)).sum();
+        let pad = w.saturating_sub(used + disp_w(&tail) + 1);
+        spans.push(Span::styled(" ".repeat(pad), Style::default()));
+        used += pad + disp_w(&tail);
+        spans.push(Span::styled(tail, dim));
+        if used < w {
+            spans.push(Span::styled("x", red));
+        }
+        lines.push(Line::from(spans));
+    }
+    // Preview: the current art stretched +6 cols / +2 rows.
+    let preview = preview_rect(areas);
+    if areas.widget_rows.height as usize > HEADER_ROWS + PREVIEW_ROWS && preview.height >= 2 {
+        lines.push(Line::from(Span::styled(truncate_to(" ~Preview~ +6 +2", w), dim)));
+        let def = app.builder_def();
+        let cells = def
+            .as_ref()
+            .map(|def| {
+                let (dw, dh) = def.default_size();
+                freeform::render(def, &def.default_props(), dw + 6, dh + 2)
+            })
+            .unwrap_or_default();
+        let height = (preview.height as usize).saturating_sub(1).min(2);
+        for row in 0..height {
+            let mut spans: Vec<Span> = Vec::new();
+            let mut col = 0usize;
+            let mut skip = 0usize;
+            while col < w {
+                if skip > 0 {
+                    skip -= 1;
+                    col += 1;
+                    continue;
+                }
+                let cell = cells
+                    .iter()
+                    .find(|((x, y), _)| *y == row as i32 && *x == col as i32)
+                    .map(|(_, c)| c);
+                match cell {
+                    Some(cell) => {
+                        let cw = cell.width().max(1);
+                        let mut ink = Style::default().fg(theme::resolve(cell.fg.clone(), t));
+                        if let Some(bg) = &cell.bg {
+                            ink = ink.bg(theme::resolve(bg, t));
+                        }
+                        if cell.bold {
+                            ink = ink.add_modifier(Modifier::BOLD);
+                        }
+                        if cell.italic {
+                            ink = ink.add_modifier(Modifier::ITALIC);
+                        }
+                        spans.push(Span::styled(cell.ch.clone(), ink));
+                        skip = cw.saturating_sub(1);
+                        col += 1;
+                    }
+                    None => {
+                        spans.push(Span::styled(" ", Style::default()));
+                        col += 1;
+                    }
+                }
+            }
+            lines.push(Line::from(spans));
+        }
+    }
+    f.render_widget(Paragraph::new(lines), areas.widget_rows);
+}
+
+fn label_value(label: &str, text: &str, ink: Style, w: usize, body: Style) -> Line<'static> {
+    let label = truncate_ellipsis(&format!(" {label}"), 10);
+    let mut spans = vec![Span::styled(label.clone(), body)];
+    let used = disp_w(&label);
+    let text = truncate_ellipsis(text, w.saturating_sub(used + 1));
+    let pad = w.saturating_sub(used + disp_w(&text));
+    spans.push(Span::styled(" ".repeat(pad), Style::default()));
+    spans.push(Span::styled(text, ink));
+    Line::from(spans)
+}

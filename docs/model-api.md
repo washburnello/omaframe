@@ -218,13 +218,18 @@ its parent). Their art is rendered at compose time from the kind registry in
   missing or mistyped field. Legacy aliases (`on` for radio, `ascii` for a
   style, `style` for a window border) are translated first.
 - **Skins and roles.** `widgets/skin.rs` holds `Skin { glyphs, roles }` and
-  `Style { name, skins: kind -> Skin, roles }`. The built-in `omarchy` style
+  `Style { name, skins, roles, widgets }`. The built-in `omarchy` style
   keeps the historic glyphs and colours them like a real TUI: muted borders,
   accent titles, accent selection bars. Renderers read every glyph from the
   skin and every colour from a role. Resolution is instance `roles` → kind
   skin → style roles → kind default roles → `foreground`; `props.fg` paints
   body text and `props.bg` paints the whole background. `cells_for_style` and
   `widget_cells_styled` take an explicit `Style`.
+- **Freeform widgets.** `widgets/freeform.rs` defines `FreeformDef`
+  (`category`, `size`, `cells`, `repeat_rows`, `repeat_cols`, `slots`) and
+  the stretch renderer. A style's `widgets` map owns them; an instance kind
+  `custom:<name>` resolves there, so its art and slot defaults never leave
+  the style. `render` uses the drawn cell inks directly (no roles).
 - **Styles.** `widgets/style.rs` defines `StyleDef` (override-only on-disk
   shape), `StyleLibrary` (`~/.config/omaframe/styles/*.json`, rescanned on
   startup and picker/browser open) and `StyleSource`. Each instance's

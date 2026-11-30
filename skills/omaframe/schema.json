@@ -162,6 +162,10 @@
                 }
               }
             }
+          },
+          "widgets": {
+            "type": "object",
+            "description": "Freeform user widgets owned by the style, keyed by widget name (`custom:<name>` instances). Each value is a FreeformDef: category, size {w,h}, cells rows, repeat_rows, repeat_cols and slots; see styles.schema.json for the full shape."
           }
         }
       }

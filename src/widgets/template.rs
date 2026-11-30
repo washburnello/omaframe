@@ -323,6 +323,7 @@ pub fn overrides(style: &Style) -> StyleDef {
         version: 1,
         roles,
         skins,
+        widgets: style.widgets.clone(),
     }
 }
 

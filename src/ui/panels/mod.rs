@@ -1,6 +1,7 @@
 //! One module per panel: its render and the hit-tests that map clicks back
 //! onto the same rects.
 
+mod builder;
 mod canvas;
 mod colors;
 mod inspector;
@@ -10,6 +11,7 @@ mod palette;
 mod tools;
 mod widgets;
 
+pub(crate) use builder::*;
 pub(crate) use canvas::*;
 pub(crate) use colors::*;
 pub(crate) use inspector::*;

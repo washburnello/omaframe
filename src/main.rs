@@ -120,7 +120,7 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
             let area = f.area();
             cur = (area.width, area.height);
             let areas =
-                ui::compute_layout(area, app.doc.layers.len(), app.palette_tab);
+                ui::compute_layout_mode(area, app.doc.layers.len(), app.palette_tab, app.builder_active());
             if app.tool != followed_tool {
                 followed_tool = app.tool;
                 ui::follow_active_tool(&mut app, areas.tools.height as usize);

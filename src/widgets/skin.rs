@@ -50,12 +50,14 @@ impl Skin {
     }
 }
 
-/// A named style: one skin per kind plus style-wide roles.
+/// A named style: one skin per kind, style-wide roles, and the freeform
+/// widgets the style owns.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Style {
     pub name: String,
     pub skins: BTreeMap<String, Skin>,
     pub roles: BTreeMap<String, String>,
+    pub widgets: BTreeMap<String, super::freeform::FreeformDef>,
 }
 
 impl Style {
@@ -65,6 +67,12 @@ impl Style {
 
     pub fn role(&self, role: &str) -> Option<&str> {
         self.roles.get(role).map(String::as_str)
+    }
+
+    /// Freeform widget named by a `custom:<name>` kind.
+    pub fn freeform(&self, kind: &str) -> Option<&super::freeform::FreeformDef> {
+        let name = super::freeform::name_of(kind)?;
+        self.widgets.get(name)
     }
 }
 
@@ -118,6 +126,7 @@ pub fn builtin_omarchy() -> Style {
         name: "omarchy".to_string(),
         skins,
         roles,
+        widgets: BTreeMap::new(),
     }
 }
 

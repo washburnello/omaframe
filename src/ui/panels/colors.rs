@@ -186,7 +186,7 @@ mod tests {
 
     use omaframe::model::Document;
 
-    use crate::ui::geometry::compute_layout;
+    use crate::ui::geometry::compute_layout_mode;
     use crate::ui::test_support::{render_to_buf, screen_text};
 
     #[test]
@@ -207,7 +207,7 @@ mod tests {
             .position(|r| matches!(r, ColorRow::Transparent))
             .expect("transparent row present");
         app.colors_scroll = transp;
-        let areas = compute_layout(Rect::new(0, 0, 80, 24), 3, 3);
+        let areas = compute_layout_mode(Rect::new(0, 0, 80, 24), 3, 3, false);
         app.bg = None;
         let buf = render_to_buf(&mut app, &t);
         assert_eq!(buf[(areas.colors.x, areas.colors.y)].symbol(), "○");

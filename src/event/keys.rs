@@ -149,9 +149,10 @@ fn handle_browser_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         KeyCode::PageUp => app.browser_wheel(-1),
         KeyCode::PageDown => app.browser_wheel(1),
         KeyCode::Enter => app.browser_activate(),
+        KeyCode::Char('n' | 'N') => app.browser_new_widget(),
         KeyCode::Char('d' | 'D') => app.browser_duplicate(),
         KeyCode::Char('r' | 'R') => app.browser_rename(),
-        KeyCode::Char('x' | 'X') => app.browser_delete(),
+        KeyCode::Char('x' | 'X') => app.browser_delete_widget(),
         KeyCode::Char('e' | 'E') => app.browser_edit(),
         _ => {}
     }
@@ -171,6 +172,38 @@ fn handle_style_edit_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bo
         KeyCode::Backspace => app.style_edit_pop(),
         KeyCode::Char(c) => app.style_edit_push(c),
         _ => {}
+    }
+    true
+}
+
+/// Widget-builder inline editor (name, category, slot name, save-as):
+/// plain keys feed the buffer, Enter commits, Esc cancels.
+fn handle_builder_edit_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
+    if mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) {
+        return false;
+    }
+    match code {
+        KeyCode::Esc => app.builder_edit_cancel(),
+        KeyCode::Enter => {
+            app.builder_edit_commit();
+        }
+        KeyCode::Backspace => app.builder_edit_pop(),
+        KeyCode::Char(c) => app.builder_edit_push(c),
+        _ => {}
+    }
+    true
+}
+
+/// Builder commands on bare keys (never while a Text session owns typing).
+fn handle_builder_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
+    if mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) {
+        return false;
+    }
+    match code {
+        KeyCode::Char('r') => app.toggle_repeat_row(),
+        KeyCode::Char('v') => app.toggle_repeat_col(),
+        KeyCode::Char('n') => app.add_text_slot_request(),
+        _ => return false,
     }
     true
 }
@@ -199,11 +232,20 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
     if app.style_edit_active() && handle_style_edit_key(app, code, mods) {
         return;
     }
+    if app.builder_edit_active() && handle_builder_edit_key(app, code, mods) {
+        return;
+    }
     app.sync_inspector();
     if app.widgets_search_focused && handle_widgets_search_key(app, code, mods) {
         return;
     }
     if app.inspector_owns_keys() && handle_inspector_key(app, code, mods) {
+        return;
+    }
+    if app.builder.is_some()
+        && !(app.tool == Tool::Text && app.is_text_session())
+        && handle_builder_key(app, code, mods)
+    {
         return;
     }
     // The one key map resolves bare keys before native pencil/text handling.

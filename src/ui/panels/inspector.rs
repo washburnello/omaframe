@@ -147,8 +147,10 @@ pub(crate) fn render_inspector(f: &mut Frame, areas: &LayoutAreas, app: &App, t:
         let mut used;
         match row {
             InspRow::Kind => {
+                let label =
+                    omaframe::widgets::freeform::name_of(&widget.kind).unwrap_or(&widget.kind);
                 let text = truncate_to(
-                    &format!(" {} · {}×{}", widget.kind, widget.rect.w, widget.rect.h),
+                    &format!(" {label} · {}×{}", widget.rect.w, widget.rect.h),
                     cw,
                 );
                 used = disp_w(&text);
@@ -240,6 +242,37 @@ pub(crate) fn render_inspector(f: &mut Frame, areas: &LayoutAreas, app: &App, t:
                         _ if display == "—" => dim_style,
                         _ => value_style,
                     };
+                    let display = truncate_ellipsis(&display, cw.saturating_sub(used + 1));
+                    pad_to(&mut spans, &mut used, cw.saturating_sub(disp_w(&display)));
+                    used += disp_w(&display);
+                    spans.push(Span::styled(display, style));
+                }
+            }
+            InspRow::Slot(name) => {
+                let label = truncate_ellipsis(&format!(" {name}"), 11);
+                used = disp_w(&label);
+                spans.push(Span::styled(
+                    label,
+                    if focused { accent_style } else { body },
+                ));
+                let editing = edit
+                    .is_some_and(|e| matches!(&e.target, EditTarget::Slot(n) if n == name));
+                if editing {
+                    let e = edit.expect("checked");
+                    used += 1;
+                    spans.push(Span::styled(" ".to_string(), Style::default()));
+                    let text =
+                        truncate_to(&edit_text(&e.buffer, e.cursor), cw.saturating_sub(used));
+                    used += disp_w(&text);
+                    spans.push(Span::styled(text, edit_style));
+                } else {
+                    let display = widget.text(name).unwrap_or("");
+                    let display = if display.is_empty() {
+                        "—".to_string()
+                    } else {
+                        display.to_string()
+                    };
+                    let style = if display == "—" { dim_style } else { value_style };
                     let display = truncate_ellipsis(&display, cw.saturating_sub(used + 1));
                     pad_to(&mut spans, &mut used, cw.saturating_sub(disp_w(&display)));
                     used += disp_w(&display);

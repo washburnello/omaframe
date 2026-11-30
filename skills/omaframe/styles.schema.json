@@ -75,6 +75,95 @@
           }
         }
       }
+    },
+    "widgets": {
+      "type": "object",
+      "description": "Freeform user widgets owned by this style, keyed by widget name. Instances use the kind `custom:<name>` and resolve it inside their own style_set, so the same name in two styles is two different widgets. A widget is drawn art (cells) plus marked repeat rows/columns and named text slots. The built-in `omarchy` style has none.",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[^:\\u0000-\\u001f]{1,40}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["size"],
+        "properties": {
+          "category": {
+            "type": "string",
+            "default": "Custom",
+            "description": "Widgets-panel and browser group header this widget lists under."
+          },
+          "size": {
+            "type": "object",
+            "description": "The drawn size in cells; `cells` is indexed by these coordinates.",
+            "required": ["w", "h"],
+            "additionalProperties": false,
+            "properties": {
+              "w": {"type": "integer", "minimum": 1, "maximum": 256},
+              "h": {"type": "integer", "minimum": 1, "maximum": 256}
+            }
+          },
+          "cells": {
+            "type": "array",
+            "description": "Rows of cells, top to bottom (`size.h` rows), each row `size.w` entries. `null` (or an object with an empty `ch`) is a blank cell. Colours are live theme variable names.",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "properties": {
+                  "ch": {
+                    "type": "string",
+                    "description": "One spacing character (wide characters allowed). Empty or space means transparent."
+                  },
+                  "fg": {
+                    "type": "string",
+                    "default": "foreground",
+                    "pattern": "^[a-z][a-z0-9_]*$"
+                  },
+                  "bg": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]*$"
+                  },
+                  "bold": {"type": "boolean", "default": false},
+                  "italic": {"type": "boolean", "default": false}
+                }
+              }
+            }
+          },
+          "repeat_rows": {
+            "type": "array",
+            "description": "Row indices (0-based, inside `size`) that tile when the instance is taller than the drawn size. Content after them shifts. Shrinking drops these rows first; an axis with no repeat lines is fixed at the drawn size.",
+            "items": {"type": "integer", "minimum": 0}
+          },
+          "repeat_cols": {
+            "type": "array",
+            "description": "Column indices that tile when the instance is wider than the drawn size (same rules as repeat_rows).",
+            "items": {"type": "integer", "minimum": 0}
+          },
+          "slots": {
+            "type": "array",
+            "description": "Named text slots. Each becomes a Text field in the instance's schema; its default is the text drawn inside the rect. Slot rects stretch when they cross repeat lines.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "x", "y", "w", "h"],
+              "properties": {
+                "name": {"type": "string", "minLength": 1, "maxLength": 40},
+                "x": {"type": "integer", "minimum": 0},
+                "y": {"type": "integer", "minimum": 0},
+                "w": {"type": "integer", "minimum": 1},
+                "h": {"type": "integer", "minimum": 1},
+                "align": {
+                  "type": "string",
+                  "enum": ["left", "center", "right"],
+                  "default": "left"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

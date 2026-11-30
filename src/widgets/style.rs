@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::freeform::FreeformDef;
 use super::skin::{Skin, Style};
 
 /// Name of the read-only built-in style.
@@ -32,6 +33,9 @@ pub struct StyleDef {
     pub roles: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skins: BTreeMap<String, Skin>,
+    /// Freeform user widgets owned by the style (`custom:<name>`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub widgets: BTreeMap<String, super::freeform::FreeformDef>,
 }
 
 fn style_version() -> u32 {
@@ -57,6 +61,9 @@ impl StyleDef {
                 }
             }
         }
+        for (name, def) in &self.widgets {
+            style.widgets.insert(name.clone(), def.clone());
+        }
         style
     }
 
@@ -77,6 +84,7 @@ impl StyleDef {
             version: style_version(),
             roles: style.roles.clone(),
             skins: style.skins.clone(),
+            widgets: style.widgets.clone(),
         }
     }
 }
@@ -286,6 +294,62 @@ pub fn rename_style(style: &Style, new_name: &str) -> Result<PathBuf, String> {
 /// Load one style definition from text (exports and agent tooling).
 pub fn parse_style(text: &str) -> Result<StyleDef, serde_json::Error> {
     serde_json::from_str(text)
+}
+
+/// Read the on-disk definition of a library style (overrides-only, as the
+/// file has it). `None` when the file is missing or unreadable.
+pub fn load_def(name: &str) -> Option<StyleDef> {
+    let dir = styles_dir()?;
+    let text = std::fs::read_to_string(dir.join(format!("{}.json", name.trim()))).ok()?;
+    parse_style(&text).ok()
+}
+
+/// Freeform widget names share the style file and the `custom:` kind: no
+/// control characters, no `:`, and bounded length.
+pub fn valid_widget_name(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty()
+        && name.chars().count() <= 40
+        && !name.chars().any(|c| c.is_control() || c == ':')
+}
+
+/// Store `def` as `name` in the library style `style`, preserving the rest of
+/// the file (roles, skins, the style's other widgets).
+pub fn put_widget(style: &str, name: &str, def: &FreeformDef) -> Result<PathBuf, String> {
+    if !valid_style_name(style) {
+        return Err(format!("'{style}' is not a library style"));
+    }
+    if !valid_widget_name(name) {
+        return Err(format!(
+            "'{name}' is not a valid widget name (no ':', at most 40 chars)"
+        ));
+    }
+    let mut def_style = match load_def(style) {
+        Some(def) => def,
+        None => {
+            let mut resolved = super::skin::default_style().clone();
+            resolved.name = style.to_string();
+            StyleDef::from_style(&resolved)
+        }
+    };
+    def_style.name = style.to_string();
+    def_style
+        .widgets
+        .insert(name.trim().to_string(), def.clone());
+    overwrite_style(&def_style)
+}
+
+/// Remove one freeform widget from a library style. Reports a miss so the
+/// caller can say there was nothing to delete.
+pub fn remove_widget(style: &str, name: &str) -> Result<PathBuf, String> {
+    let Some(mut def_style) = load_def(style) else {
+        return Err(format!("style '{style}' is not in the library"));
+    };
+    if def_style.widgets.remove(name.trim()).is_none() {
+        return Err(format!("widget '{name}' is not in style '{style}'"));
+    }
+    def_style.name = style.to_string();
+    overwrite_style(&def_style)
 }
 
 /// True when `path` lives in the style library directory.

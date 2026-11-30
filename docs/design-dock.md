@@ -98,9 +98,11 @@ Notes:
   §11 for its list and inspector contracts).
 - Layers box caps at 7 outer rows; overflow scrolls (topmost-first
   windowing), never squeezes the palette below its 8-row minimum chrome.
-- Widgets box caps at 7 outer rows in both modes: the style picker, search
-  row and divider are 3 chrome rows, leaving 2 list rows; the kind list and
-  the Inspector scroll inside it (see §11).
+- Widgets box caps at 7 outer rows in the list/inspector modes: the style
+  picker, search row and divider are 3 chrome rows, leaving 2 list rows; the
+  kind list and the Inspector scroll inside it (see §11). In the widget
+  builder it takes the rest of the right column above the palette's minimum
+  chrome and the layers box is hidden (§11.5).
 - Minimum terminal 60×17 (`MIN_W`/`MIN_H`): the last row is the status
   line, the body above it is the old 60×16. Below the minimum a one-line
   guard message replaces the whole layout, and the dialog renders nothing.
@@ -306,8 +308,12 @@ Style-template mode replaces this list with the slot panel (§11.4).
 - Row 2 is a `├─…─┤` divider (yellow ends, `selection` run), matching the
   palette column.
 - Then category headers ` ~Containers~`, ` ~Data~`, ` ~Controls~`
-  (`dark_foreground`), each followed by its kinds in registry order. A
-  header is not clickable; kind rows are.
+  (`dark_foreground`), each followed by its kinds in registry order, then the
+  selected style's freeform widgets grouped under their own categories
+  (usually `~Custom~`) after the built-in groups. A header is not clickable;
+  widget rows are.
+- A freeform widget row shows its name (no `custom:` prefix) and a one-row
+  preview rendered from its drawn art at the row width.
 - A kind row is ` {name}` in a 10-cell name column, one gap, then a live
   one-row mini preview rendered from the kind's default props **in the
   picker's style** and clipped to the remaining width. Preview cells keep
@@ -403,6 +409,50 @@ the slot panel. The built-in `omarchy` asks for a copy's name first.
     do nothing, and the panel never reports text edits (only slots and role
     inks are extractable).
 
+### 11.5 Widget builder mode
+
+`Ctrl-K` → `new widget`, `save selection as widget`, or `E` on a freeform
+widget in the browser opens the builder on a normal canvas. It is a special
+document mode like a style template: the document is never saved as an
+`.oframe`, Save writes the widget into a style, and New/Open/quit leave it
+through the usual unsaved-work guard.
+
+- Canvas: two layers, `Art` (active) and `Guides`. `Guides` carries the
+  drawing-frame outline only (`┌─┐`/`│`/`└┘` in `dark_foreground`). Only the
+  `Art` layer is read back on save, so the frame never becomes widget art.
+- Repeat guides: a marked repeat row shows `▐` in `accent` BOLD two cells
+  left of the art bbox; a marked repeat column shows `▄` two rows above it.
+  They are screen chrome, never cells.
+- Slot guides: each text slot's rect is dashed (`┄`/`┊`, `dark_foreground`)
+  only where the cell is otherwise empty, so the art stays readable.
+- File row: `File: widget: {name} → {style} (builder){*}`.
+- Right column: the palette keeps its minimum chrome; the builder box takes
+  the rest of the column (the layers box is hidden). Same 20-outer frame,
+  title `Widget`, inner rows:
+  - ` name {value}` and ` category {value}`; a click (or the palette
+    `rename text slot` style commands) opens the inline editor — buffer on an
+    `accent` block, `background` ink, caret `█`, Enter commits, Esc cancels.
+  - `◂ {style} ▸` target-style picker: `◂`/`▸` cycle the writable library
+    styles (built-in `omarchy` is never a target: saving on it asks for a
+    copy's name first).
+  - ` R row  V col · r{n} c{m}`: left half toggles a repeat row at the
+    cursor, right half a repeat column; keys `R`/`V` in `accent`, labels
+    `foreground`, counts `dark_foreground`.
+  - ` + text slot` (`accent`): prompts for a name over the current selection,
+    then appends the slot.
+  - Slot list: ` {name}` left, `{align}` right (`dark_foreground`), trailing
+    `x` in `red`. Click the name to select (double-click renames), the align
+    cell to cycle, the `x` to delete. The selected row's name is `accent`.
+    The wheel scrolls this list.
+  - ` ~Preview~ +6 +2` (`dark_foreground`) over the widget rendered at its
+    drawn size plus 6 columns and 2 rows, in the widget's own drawn colours.
+- Save (`Ctrl-S`, menu Save) writes `widgets[<name>]` into the target style
+  file and reports `saved widget <name> in <style>`; the library generation
+  is bumped so open documents re-render. A name collision asks once
+  (`Ctrl-S again overwrites`). `Ctrl-Shift-S` prompts for a new name.
+  The built-in style is duplicated first (inline style-name editor), then the
+  widget saves into the copy.
+
 ## 12. Widget browser
 
 A modal across styles, opened from the palette (`browse widgets`) or the
@@ -412,10 +462,13 @@ A modal across styles, opened from the palette (`browse widgets`) or the
   `min(28, h-2)`, at least 53×13, recedes (dark-foreground chrome, no
   panel title) with `Browse widgets` in the top border.
 - Inner rows below the border: content band, then a one-row action band
-  (`Enter stamp`, `D duplicate`, `R rename`, `X delete`, `E edit`; keys in
-  `light_foreground`, labels in `dark_foreground`). Rename/delete are
-  hidden for the built-in style; `E edit` on it asks for a copy's name
-  first.
+  (`Enter stamp`, `N new widget`, `D duplicate`, `R rename`, `X delete`,
+  `E edit`; keys in `light_foreground`, labels in `dark_foreground`).
+  Rename/delete are hidden for the built-in style; `E edit` on it asks for a
+  copy's name first. On a freeform widget `E` opens the widget builder and
+  `X` deletes that widget from the style (two-step: the action band turns red
+  with `press X again to delete '<widget>' from '<style>' · Esc cancels`);
+  on a built-in kind `X` still deletes the style.
 - Left column: 18 inner cells with an `│` divider in
   `lighter_background`. Styles: built-in `omarchy` first, then the library
   A–Z. The selected row is a full-bleed `accent` block; the window follows
@@ -423,17 +476,20 @@ A modal across styles, opened from the palette (`browse widgets`) or the
 - Right pane: the selected style's widgets, packed left-to-right at each
   kind's **default** width (clipped only if the pane is narrower) in a
   scrolling document. Category headers ` ~Containers~` / ` ~Data~` /
-  ` ~Controls~` separate the groups; each card is ` {kind}` over its
-  preview in that style. The selected card's name is an `accent` block.
+  ` ~Controls~` (then the style's own categories, e.g. `~Custom~`) separate
+  the groups; each card is ` {kind}` (freeform widgets show their bare name)
+  over its preview in that style. The selected card's name is an `accent`
+  block.
   Tall previews (window, table, dialog) are never cut mid-card by a fixed
   row height.
 - While a delete is armed the action band is a red BOLD
   `press X again to delete '{style}' · Esc cancels`.
 - Keyboard: `↑↓` move in the focused column, `←→` step widgets (or switch
   from the style column to the grid), `Tab`/`Shift-Tab` switch columns,
-  `Enter` arms the widget and closes, `Esc` closes, `d`/`r`/`x` act on the
-  selected style, `e` opens its template (see §11.4), `PageUp`/`PageDown`
-  scroll.
+  `Enter` arms the widget and closes, `Esc` closes, `n` opens a new widget
+  builder for the selected style, `d`/`r`/`x` act on the selected style,
+  `e` opens the selected freeform widget's builder or the style template
+  (see §11.4/§11.5), `PageUp`/`PageDown` scroll.
 - Mouse: click selects, double-click arms (or the action row's `stamp`),
   wheel scrolls the pane under the pointer.
 

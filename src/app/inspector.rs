@@ -28,6 +28,8 @@ pub enum InspRow {
         item: usize,
     },
     ListAdd(&'static Field),
+    /// Freeform widget text slot (its prop is a Text field named after it).
+    Slot(String),
     RolesHeader,
     Role(String),
 }
@@ -44,6 +46,7 @@ impl PartialEq for InspRow {
                 a.key == b.key && ai == bi
             }
             (Self::Role(a), Self::Role(b)) => a == b,
+            (Self::Slot(a), Self::Slot(b)) => a == b,
             _ => false,
         }
     }
@@ -58,6 +61,8 @@ pub enum EditTarget {
         item: usize,
         col: Option<String>,
     },
+    /// Freeform slot prop, keyed by the slot name.
+    Slot(String),
 }
 
 /// Live inline edit: buffer + cursor, and the widget snapshot the whole edit
@@ -87,8 +92,13 @@ pub struct Inspector {
 }
 
 /// Rows for one widget: kind header, schema fields in order (expanded lists
-/// inline their items and an add row), then the Colours section.
-pub fn rows_for(widget: &WidgetInstance, expanded: &BTreeSet<String>) -> Vec<InspRow> {
+/// inline their items and an add row), freeform slots, then the Colours
+/// section.
+pub fn rows_for(
+    widget: &WidgetInstance,
+    expanded: &BTreeSet<String>,
+    slots: Option<&[omaframe::widgets::FreeformSlot]>,
+) -> Vec<InspRow> {
     let mut rows = vec![InspRow::Kind, InspRow::Style];
     for field in widgets::fields(&widget.kind) {
         if let FieldType::List(_) = field.ty {
@@ -108,9 +118,14 @@ pub fn rows_for(widget: &WidgetInstance, expanded: &BTreeSet<String>) -> Vec<Ins
             rows.push(InspRow::Field(field));
         }
     }
-    rows.push(InspRow::RolesHeader);
-    for role in roles_for(widget) {
-        rows.push(InspRow::Role(role));
+    for slot in slots.unwrap_or(&[]) {
+        rows.push(InspRow::Slot(slot.name.clone()));
+    }
+    if !widgets::kind_roles(&widget.kind).is_empty() {
+        rows.push(InspRow::RolesHeader);
+        for role in roles_for(widget) {
+            rows.push(InspRow::Role(role));
+        }
     }
     rows
 }
@@ -328,6 +343,11 @@ fn write_target(widget: &mut WidgetInstance, target: &EditTarget, value: &str) {
                 _ => {}
             }
         }
+        EditTarget::Slot(name) => {
+            widget
+                .props
+                .insert(name.clone(), PropValue::Text(value.to_string()));
+        }
     }
 }
 
@@ -350,6 +370,7 @@ fn toggle_target(widget: &mut WidgetInstance, target: &EditTarget) {
             let next = rec.get(col).and_then(PropValue::as_bool).unwrap_or(false);
             rec.insert(col.to_string(), PropValue::Bool(!next));
         }
+        EditTarget::Slot(_) => {}
     }
 }
 
@@ -426,9 +447,15 @@ impl App {
     }
 
     pub fn inspector_rows(&self) -> Vec<InspRow> {
-        self.inspected_widget()
-            .map(|w| rows_for(w, &self.inspector.expanded))
-            .unwrap_or_default()
+        let Some(widget) = self.inspected_widget() else {
+            return Vec::new();
+        };
+        let slots = self
+            .style_source()
+            .for_widget(widget)
+            .freeform(&widget.kind)
+            .map(|def| def.slots.as_slice());
+        rows_for(widget, &self.inspector.expanded, slots)
     }
 
     /// Drop inspector state when the inspected widget changed (or vanished).
@@ -535,6 +562,7 @@ impl App {
                 FieldType::Text | FieldType::Enum(_) => Some(ColType::Text),
                 FieldType::List(_) => None,
             },
+            EditTarget::Slot(_) => Some(ColType::Text),
             EditTarget::Item { field, item, col } => {
                 let col = col.as_deref()?;
                 let row_type = self.inspected_widget().and_then(|widget| {
@@ -570,6 +598,7 @@ impl App {
             EditTarget::Item { field, item, col } => {
                 item_value(widget, field, *item, col.as_deref())
             }
+            EditTarget::Slot(name) => widget.text(name).unwrap_or("").to_string(),
         };
         let cursor = buffer.chars().count();
         let dirty_before = self.dirty;
@@ -738,6 +767,7 @@ impl App {
                         .and_then(PropValue::as_int),
                     None => list_slot(widget, field, *item).and_then(PropValue::as_int),
                 },
+                EditTarget::Slot(_) => None,
             })
             .unwrap_or(0);
         let next = current
@@ -1074,6 +1104,11 @@ impl App {
                     self.inspector_reset_role(role);
                 } else {
                     self.inspector_cycle_role(role, 1);
+                }
+            }
+            InspRow::Slot(name) => {
+                if !right {
+                    self.start_edit(EditTarget::Slot(name.clone()));
                 }
             }
             InspRow::Kind | InspRow::RolesHeader => {}
