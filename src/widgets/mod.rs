@@ -20,6 +20,7 @@ mod kinds;
 mod migrate;
 pub mod schema;
 pub mod skin;
+pub mod style;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -33,7 +34,8 @@ pub use schema::{
     default_props as schema_default_props, fields, normalize_props, ColType, DefaultValue, Field,
     FieldType, ListItem, RecordCol, Scalar,
 };
-pub use skin::{default_style, Style};
+pub use skin::{builtin_omarchy, default_style, Style};
+pub use style::{StyleDef, StyleLibrary, StyleSource, BUILTIN_STYLE};
 
 /// Maximum bake dimension (cells). Rendering clamps `w`/`h` here so a hostile
 /// or runaway resize can never allocate a `256×256`-plus cell vec.
@@ -541,6 +543,11 @@ pub fn kind_roles(kind: &str) -> Vec<&'static str> {
 /// Resolved theme name for one role: instance `roles` → `props.fg` for body
 /// text → kind skin → style roles → kind default → `foreground`.
 pub fn role_name(widget: &WidgetInstance, role: &str) -> String {
+    role_name_in(widget, default_style(), role)
+}
+
+/// [`role_name`] against an explicit resolved style.
+pub fn role_name_in(widget: &WidgetInstance, style: &Style, role: &str) -> String {
     if let Some(name) = widget.roles.get(role) {
         return name.clone();
     }
@@ -549,7 +556,6 @@ pub fn role_name(widget: &WidgetInstance, role: &str) -> String {
             return name.to_string();
         }
     }
-    let style = default_style();
     if let Some(name) = style.skin(&widget.kind).and_then(|skin| skin.role(role)) {
         return name.to_string();
     }
@@ -646,6 +652,11 @@ pub fn widget_cells(widget: &WidgetInstance) -> Vec<((i32, i32), Cell)> {
     widget_cells_styled(widget, default_style())
 }
 
+/// [`widget_cells`] resolved through a document style source.
+pub fn widget_cells_with(widget: &WidgetInstance, source: StyleSource<'_>) -> Vec<((i32, i32), Cell)> {
+    widget_cells_styled(widget, source.for_widget(widget))
+}
+
 /// [`widget_cells`] with an explicit style and the instance's role overrides.
 pub fn widget_cells_styled(widget: &WidgetInstance, style: &Style) -> Vec<((i32, i32), Cell)> {
     let Some(entry) = kind_for(&widget.kind) else {
@@ -682,25 +693,59 @@ pub fn widget_cells_styled(widget: &WidgetInstance, style: &Style) -> Vec<((i32,
 }
 
 /// Derived overlay per document layer: `overlays[i]` holds layer `i`'s
-/// widget art. Never persisted.
+/// widget art. Never persisted. Uses the document's embedded styles only, so
+/// exports are hermetic.
 pub fn render(doc: &Document) -> Vec<Layer> {
     render_with_preview(doc, &[])
 }
 
 /// [`render`] with widgets drawn at preview rects instead (live drag).
 pub fn render_with_preview(doc: &Document, preview: &[(u32, Rect)]) -> Vec<Layer> {
-    render_styled_with_preview(doc, default_style(), preview)
+    render_with_source(
+        doc,
+        StyleSource {
+            embedded: &doc.styles,
+            library: None,
+        },
+        preview,
+    )
 }
 
-/// [`render`] with an explicit style.
-pub fn render_styled(doc: &Document, style: &Style) -> Vec<Layer> {
-    render_styled_with_preview(doc, style, &[])
-}
-
-/// [`render_styled`] with live preview rects.
-pub fn render_styled_with_preview(
+/// [`render`] resolved through the app's style library as well as the
+/// document's embedded styles.
+pub fn render_with_library(
     doc: &Document,
-    style: &Style,
+    library: &StyleLibrary,
+    preview: &[(u32, Rect)],
+) -> Vec<Layer> {
+    render_with_source(
+        doc,
+        StyleSource {
+            embedded: &doc.styles,
+            library: Some(library),
+        },
+        preview,
+    )
+}
+
+/// [`render`] with an explicit style for every widget (legacy call shape).
+pub fn render_styled(doc: &Document, style: &Style) -> Vec<Layer> {
+    let mut layers = vec![Layer::new(); doc.layers.len()];
+    for widget in &doc.widgets {
+        let Some(target) = layers.get_mut(widget.layer) else {
+            continue;
+        };
+        for ((x, y), cell) in widget_cells_styled(widget, style) {
+            target.set(x, y, cell);
+        }
+    }
+    layers
+}
+
+/// Core overlay builder: one style per instance, live preview rects.
+pub fn render_with_source(
+    doc: &Document,
+    source: StyleSource<'_>,
     preview: &[(u32, Rect)],
 ) -> Vec<Layer> {
     let mut layers = vec![Layer::new(); doc.layers.len()];
@@ -716,7 +761,7 @@ pub fn render_styled_with_preview(
             rect,
             ..widget.clone()
         };
-        for ((x, y), cell) in widget_cells_styled(&preview_widget, style) {
+        for ((x, y), cell) in widget_cells_styled(&preview_widget, source.for_widget(widget)) {
             target.set(x, y, cell);
         }
     }
@@ -731,9 +776,29 @@ pub fn widget_art_at(
     y: i32,
     layer: Option<usize>,
 ) -> Option<&WidgetInstance> {
+    widget_art_at_with(
+        doc,
+        StyleSource {
+            embedded: &doc.styles,
+            library: None,
+        },
+        x,
+        y,
+        layer,
+    )
+}
+
+/// [`widget_art_at`] resolved through a style source.
+pub fn widget_art_at_with<'a>(
+    doc: &'a Document,
+    source: StyleSource<'_>,
+    x: i32,
+    y: i32,
+    layer: Option<usize>,
+) -> Option<&'a WidgetInstance> {
     doc.widgets.iter().rev().find(|w| {
         layer.is_none_or(|l| l == w.layer)
-            && cells_for(&w.kind, w.rect.w, w.rect.h, &w.props)
+            && cells_for_style(&w.kind, w.rect.w, w.rect.h, &w.props, source.for_widget(w))
                 .iter()
                 .any(|((dx, dy), _)| {
                     w.rect.x.saturating_add(*dx) == x && w.rect.y.saturating_add(*dy) == y
@@ -744,6 +809,22 @@ pub fn widget_art_at(
 /// One patch per touched layer that bakes `ids` (and every descendant) into
 /// plain paint. The instance list is untouched.
 pub fn flatten_patches(doc: &Document, ids: &[u32]) -> Vec<(usize, Layer)> {
+    flatten_patches_with(
+        doc,
+        ids,
+        StyleSource {
+            embedded: &doc.styles,
+            library: None,
+        },
+    )
+}
+
+/// [`flatten_patches`] resolved through a style source.
+pub fn flatten_patches_with(
+    doc: &Document,
+    ids: &[u32],
+    source: StyleSource<'_>,
+) -> Vec<(usize, Layer)> {
     let mut wanted: HashSet<u32> = HashSet::new();
     for id in ids {
         for family in doc.widget_family(*id) {
@@ -760,7 +841,7 @@ pub fn flatten_patches(doc: &Document, ids: &[u32]) -> Vec<(usize, Layer)> {
             }
         };
         let own = doc.layers.get(widget.layer).map(|nl| &nl.layer);
-        for ((x, y), cell) in widget_cells(widget) {
+        for ((x, y), cell) in widget_cells_styled(widget, source.for_widget(widget)) {
             // Paint wins over widget art on screen, so flattening keeps it.
             if own.and_then(|l| l.get(x, y)).is_some() {
                 continue;

@@ -2,6 +2,7 @@
 //! belong to a subsystem — constructor, status labels, cursor/viewport, pan and
 //! the overlay toggles. Submodules own everything else and are re-exported here.
 
+mod browser;
 mod clipboard;
 mod dialogs;
 mod files;
@@ -9,6 +10,7 @@ mod gesture;
 mod inspector;
 mod layers;
 mod palette;
+mod styles;
 mod text;
 mod tools;
 mod widgets;
@@ -18,9 +20,15 @@ use std::time::{Duration, Instant};
 
 use omaframe::draw;
 use omaframe::model::{Document, Ent, History, Layer, PaintColor, Rect, Sel};
+use omaframe::widgets::StyleLibrary;
 
 use crate::keys::{CommandPalette, Options};
 // Re-exported so every item keeps its `crate::app::…` path for sibling modules.
+#[allow(unused_imports)]
+pub use browser::{
+    browser_lines, browser_scroll, browser_style_start, BrowserCell, BrowserFocus,
+    BrowserLine, WidgetBrowser,
+};
 #[allow(unused_imports)]
 pub use clipboard::{Clipboard, StyledChar, COPY_FLASH_MS, MAX_COPY_CELLS};
 #[allow(unused_imports)]
@@ -41,6 +49,8 @@ pub use palette::{
 };
 #[allow(unused_imports)]
 pub use tools::{box_style_label, box_style_next, LayerHit, PickerRow, Tool, Toggle};
+#[allow(unused_imports)]
+pub use styles::{StyleEditKind, StyleNameEdit};
 #[allow(unused_imports)]
 pub use widgets::WidgetsRow;
 
@@ -76,8 +86,9 @@ pub struct ScrollDrag {
     pub tr0: usize,
 }
 
-/// Cache key: history generation plus the live widget previews.
-type OverlayKey = (u64, Vec<(u32, Rect)>);
+/// Cache key: history generation, live widget previews, and the style
+/// library generation (a reload can retint every widget).
+type OverlayKey = (u64, Vec<(u32, Rect)>, u64);
 
 /// Derived widget overlays, cached on the history generation and the live
 /// widget previews. Rendering only: never saved, never a source of truth.
@@ -91,13 +102,14 @@ impl OverlayCache {
     fn get(
         &self,
         generation: u64,
+        style_generation: u64,
         preview: &[(u32, Rect)],
         doc: &Document,
+        styles: &StyleLibrary,
     ) -> std::cell::Ref<'_, Vec<Layer>> {
-        let key = Some((generation, preview.to_vec()));
+        let key = Some((generation, preview.to_vec(), style_generation));
         if *self.key.borrow() != key {
-            *self.layers.borrow_mut() =
-                omaframe::widgets::render_with_preview(doc, preview);
+            *self.layers.borrow_mut() = omaframe::widgets::render_with_library(doc, styles, preview);
             *self.key.borrow_mut() = key;
         }
         self.layers.borrow()
@@ -183,6 +195,20 @@ pub struct App {
     /// Widgets-panel search (kind list view only).
     pub widgets_search: String,
     pub widgets_search_focused: bool,
+    /// Style new stamps and the panel previews use (library or built-in).
+    pub widget_style: String,
+    /// User style library, rescanned on startup and whenever the picker or
+    /// browser opens. `style_generation` keys the overlay cache.
+    pub styles: StyleLibrary,
+    pub style_generation: u64,
+    /// Inline duplicate/rename editor for a style (the picker row).
+    pub style_edit: Option<StyleNameEdit>,
+    /// Two-step style delete arm.
+    pub pending_delete_style: Option<(String, Instant)>,
+    /// Widget browser modal (cross-style previews).
+    pub browser: Option<WidgetBrowser>,
+    /// Last widget-browser card click, for double-click arming.
+    pub last_browser_click: Option<(usize, Instant)>,
     /// Inspector state for the single selected widget (see [`Inspector`]).
     pub inspector: Inspector,
     /// Last rendered inspector height in rows, so keyboard focus can keep
@@ -311,6 +337,13 @@ impl App {
             widgets_scroll: 0,
             widgets_search: String::new(),
             widgets_search_focused: false,
+            widget_style: omaframe::widgets::BUILTIN_STYLE.to_string(),
+            styles: StyleLibrary::load(),
+            style_generation: 1,
+            style_edit: None,
+            pending_delete_style: None,
+            browser: None,
+            last_browser_click: None,
             inspector: Inspector::default(),
             inspector_visible: 8,
             last_layer_click: None,
@@ -385,13 +418,22 @@ impl App {
         Some((self.status_msg.as_str(), self.status_kind == StatusKind::Error))
     }
 
-    /// Derived widget art per layer, cached on the history generation.
+    /// Derived widget art per layer, cached on the history generation and
+    /// the style-library generation.
     pub fn widget_overlays(&self) -> std::cell::Ref<'_, Vec<Layer>> {
         self.overlay_cache.get(
             self.history.generation(),
+            self.style_generation,
             &self.widget_preview,
             &self.doc,
+            &self.styles,
         )
+    }
+
+    /// Uncached overlays resolved through the style library (composition,
+    /// picks, copy and flatten).
+    pub fn styled_overlays(&self) -> Vec<Layer> {
+        omaframe::widgets::render_with_library(&self.doc, &self.styles, &[])
     }
 
     /// Hover hint for the status line, only while nothing else is showing
@@ -409,6 +451,7 @@ impl App {
             || self.options_open
             || self.command.is_some()
             || self.help_open
+            || self.browser.is_some()
     }
 
     /// True while a left-button canvas gesture is in flight. Hover previews

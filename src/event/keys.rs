@@ -129,9 +129,58 @@ fn handle_inspector_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> boo
     true
 }
 
+/// Widget browser: arrows move in the focused pane, Tab switches columns,
+/// Enter arms the widget, d/r/x act on the selected style, Esc closes.
+fn handle_browser_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
+    if mods.contains(KeyModifiers::CONTROL) {
+        if matches!(code, KeyCode::Char('q' | 'Q')) {
+            app.close_widget_browser();
+        }
+        return;
+    }
+    match code {
+        KeyCode::Esc => app.close_widget_browser(),
+        KeyCode::Tab => app.browser_switch_focus(1),
+        KeyCode::BackTab => app.browser_switch_focus(-1),
+        KeyCode::Up => app.browser_move(0, -1),
+        KeyCode::Down => app.browser_move(0, 1),
+        KeyCode::Left => app.browser_move(-1, 0),
+        KeyCode::Right => app.browser_move(1, 0),
+        KeyCode::PageUp => app.browser_wheel(-1),
+        KeyCode::PageDown => app.browser_wheel(1),
+        KeyCode::Enter => app.browser_activate(),
+        KeyCode::Char('d' | 'D') => app.browser_duplicate(),
+        KeyCode::Char('r' | 'R') => app.browser_rename(),
+        KeyCode::Char('x' | 'X') => app.browser_delete(),
+        _ => {}
+    }
+}
+
+/// Inline style duplicate/rename editor: type a name, Enter commits, Esc
+/// cancels. Modifier chords fall through to their normal bindings.
+fn handle_style_edit_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
+    if mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) {
+        return false;
+    }
+    match code {
+        KeyCode::Esc => app.cancel_style_edit(),
+        KeyCode::Enter => {
+            app.commit_style_edit();
+        }
+        KeyCode::Backspace => app.style_edit_pop(),
+        KeyCode::Char(c) => app.style_edit_push(c),
+        _ => {}
+    }
+    true
+}
+
 pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
     if app.file_dialog.is_some() || app.unsaved.is_some() {
         handle_dialog_key(app, code, mods);
+        return;
+    }
+    if app.browser.is_some() {
+        handle_browser_key(app, code, mods);
         return;
     }
     if app.command.is_some() {
@@ -144,6 +193,9 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
     }
     if app.help_open {
         handle_help_key(app, code);
+        return;
+    }
+    if app.style_edit_active() && handle_style_edit_key(app, code, mods) {
         return;
     }
     app.sync_inspector();

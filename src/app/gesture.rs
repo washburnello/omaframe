@@ -683,7 +683,7 @@ impl App {
                 let Some(w) = self.doc.widget(*id) else {
                     return Vec::new();
                 };
-                omaframe::widgets::widget_cells(w)
+                omaframe::widgets::widget_cells_with(w, self.style_source())
                     .into_iter()
                     .map(|(pos, c)| (w.layer, pos, c))
                     .collect()
@@ -1460,7 +1460,7 @@ impl App {
         }
         if let Some(composed) = self
             .doc
-            .compose_with(&omaframe::widgets::render(&self.doc), &self.scratch, x, y)
+            .compose_with(&self.styled_overlays(), &self.scratch, x, y)
         {
             dab.set(
                 x,
@@ -1500,7 +1500,7 @@ impl App {
             self.set_status("fill: outside the viewport");
             return;
         }
-        let overlays = omaframe::widgets::render(&self.doc);
+        let overlays = self.styled_overlays();
         let seed = self.doc.compose_with(&overlays, &self.scratch, x, y);
         let same_fg = seed.as_ref().map(|c| c.fg.clone());
         let same_ch = seed.as_ref().map(|c| c.ch.clone());
@@ -1573,7 +1573,7 @@ impl App {
     /// false over empty space (pots untouched).
     pub fn pick_at(&mut self, x: i32, y: i32) -> bool {
         let (x, y) = self.resolve_guard(x, y);
-        let overlays = omaframe::widgets::render(&self.doc);
+        let overlays = self.styled_overlays();
         match self.doc.cell_with(&overlays, x, y) {
             Some(c) => {
                 self.fg = c.fg;
@@ -1598,7 +1598,7 @@ impl App {
     /// untouched.
     pub fn pick_char_at(&mut self, x: i32, y: i32) -> bool {
         let (x, y) = self.resolve_guard(x, y);
-        let overlays = omaframe::widgets::render(&self.doc);
+        let overlays = self.styled_overlays();
         match self.doc.cell_with(&overlays, x, y) {
             Some(c) => {
                 self.ch = c.ch.clone();
@@ -1616,7 +1616,7 @@ impl App {
     /// and pencil char untouched).
     pub fn pick_fg_at(&mut self, x: i32, y: i32) -> bool {
         let (x, y) = self.resolve_guard(x, y);
-        let overlays = omaframe::widgets::render(&self.doc);
+        let overlays = self.styled_overlays();
         match self.doc.cell_with(&overlays, x, y) {
             Some(c) => {
                 self.fg = c.fg;
@@ -1639,7 +1639,7 @@ impl App {
     /// (transparent stays transparent; fg pot and pencil untouched).
     pub fn pick_bg_at(&mut self, x: i32, y: i32) -> bool {
         let (x, y) = self.resolve_guard(x, y);
-        let overlays = omaframe::widgets::render(&self.doc);
+        let overlays = self.styled_overlays();
         match self.doc.cell_with(&overlays, x, y) {
             Some(c) => {
                 self.bg = c.bg;

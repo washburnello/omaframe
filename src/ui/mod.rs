@@ -11,6 +11,7 @@ use omaframe::theme;
 
 use crate::app::App;
 
+mod browser;
 mod dialog;
 mod frame;
 mod geometry;
@@ -20,6 +21,7 @@ mod status;
 #[cfg(test)]
 mod test_support;
 
+pub(crate) use browser::*;
 pub(crate) use dialog::*;
 pub(crate) use geometry::*;
 pub(crate) use overlays::*;
@@ -56,6 +58,9 @@ pub fn render(f: &mut Frame, app: &App, t: &theme::Theme) {
     // even with no file dialog open.
     if app.file_dialog.is_some() || app.unsaved.is_some() {
         render_dialog(f, area, app, t);
+    }
+    if app.browser.is_some() {
+        render_browser(f, area, app, t);
     }
     // Keyboard overlays render on top of everything (they own the keyboard
     // while open, see `event::keys`).

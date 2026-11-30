@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "omaframe widget style",
+  "description": "A named group of widget skins. Lives at ~/.config/omaframe/styles/<name>.json (XDG_CONFIG_HOME-aware) and is also embedded, in the same shape, in an .oframe document's top-level `styles` map. Only overrides are required: any glyph, role or kind skin that is omitted falls back to the built-in `omarchy` style.",
+  "type": "object",
+  "required": ["name"],
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "description": "Style name and file stem (letters, digits, - and _). `omarchy` is reserved for the built-in style; a library file using it is ignored. Empty falls back to the file stem when loading a library file."
+    },
+    "version": {
+      "type": "integer",
+      "const": 1,
+      "default": 1,
+      "description": "Style file format version. Always 1; absent means 1."
+    },
+    "roles": {
+      "type": "object",
+      "description": "Style-wide role overrides: role name -> live theme variable name. Applied on top of the built-in style, then per-kind skin roles override these.",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]*$"
+      }
+    },
+    "skins": {
+      "type": "object",
+      "description": "Per-kind skin overrides. Keys are widget kinds; values merge into that kind's built-in skin (glyph slots and roles not listed keep the built-in value). Unknown kind keys are kept but unused.",
+      "propertyNames": {
+        "enum": [
+          "window",
+          "dialog",
+          "tabs",
+          "group",
+          "list",
+          "table",
+          "tree",
+          "menu",
+          "menubar",
+          "statusbar",
+          "keyhints",
+          "breadcrumb",
+          "input",
+          "button",
+          "checkbox",
+          "radio",
+          "toggle",
+          "dropdown",
+          "slider",
+          "progress",
+          "sparkline",
+          "spinner",
+          "scrollbar",
+          "divider"
+        ]
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "glyphs": {
+            "type": "object",
+            "description": "Glyph slot overrides: `<kind>.<part>` -> replacement string, e.g. `button.bracket_l`, `border.rounded.tl`, `check.on`, `progress.fill`. A slot may hold more than one character where the renderer expects a run (e.g. `spark.blocks`). Missing slots fall back to the built-in glyph.",
+            "additionalProperties": {"type": "string"}
+          },
+          "roles": {
+            "type": "object",
+            "description": "Role overrides for this kind: role name -> theme variable name.",
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*$"
+            }
+          }
+        }
+      }
+    }
+  }
+}

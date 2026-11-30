@@ -154,6 +154,29 @@ pub(crate) fn render_inspector(f: &mut Frame, areas: &LayoutAreas, app: &App, t:
                 used = disp_w(&text);
                 spans.push(Span::styled(text, title_style));
             }
+            InspRow::Style => {
+                let label = truncate_ellipsis(" style", 11);
+                used = disp_w(&label);
+                spans.push(Span::styled(
+                    label,
+                    if focused { accent_style } else { body },
+                ));
+                let value = truncate_ellipsis(
+                    &widget.style_set,
+                    cw.saturating_sub(used + 1),
+                );
+                pad_to(&mut spans, &mut used, cw.saturating_sub(disp_w(&value)));
+                used += disp_w(&value);
+                let overridden = widget.style_set != widgets::BUILTIN_STYLE;
+                spans.push(Span::styled(
+                    value,
+                    if overridden {
+                        accent_style
+                    } else {
+                        value_style
+                    },
+                ));
+            }
             InspRow::RolesHeader => {
                 let text = truncate_to(" ~Colours~", cw);
                 used = disp_w(&text);

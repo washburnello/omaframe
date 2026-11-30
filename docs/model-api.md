@@ -40,6 +40,7 @@ pub struct Document {
     pub layers: Vec<NamedLayer>, // >= 1
     active: usize,               // private; read with active()
     pub widgets: Vec<WidgetInstance>, // live objects in z-order (§6)
+    pub styles: BTreeMap<String, Style>, // embedded non-built-in style defs
     pub preview_dark: bool,      // background-surface hint, never cells
     pub palette_tab: String,     // last-active tab id, informative
 }
@@ -186,6 +187,7 @@ pub struct WidgetInstance {
     pub props: BTreeMap<String, PropValue>,  // kind fields + fg/bg
     pub roles: BTreeMap<String, String>,     // role -> theme-name overrides
     pub parent: Option<u32>,                 // container id; must precede it
+    pub style_set: String,                   // widget style name; "omarchy" default
 }
 
 pub enum PropValue {
@@ -221,10 +223,19 @@ its parent). Their art is rendered at compose time from the kind registry in
   accent titles, accent selection bars. Renderers read every glyph from the
   skin and every colour from a role. Resolution is instance `roles` → kind
   skin → style roles → kind default roles → `foreground`; `props.fg` paints
-  body text and `props.bg` paints the whole background. `cells_for_style`,
-  `widget_cells_styled`, `render_styled` and `render_styled_with_preview` take
-  an explicit `Style`; W-C loads more styles from
-  `~/.config/omaframe/styles/`.
+  body text and `props.bg` paints the whole background. `cells_for_style` and
+  `widget_cells_styled` take an explicit `Style`.
+- **Styles.** `widgets/style.rs` defines `StyleDef` (override-only on-disk
+  shape), `StyleLibrary` (`~/.config/omaframe/styles/*.json`, rescanned on
+  startup and picker/browser open) and `StyleSource`. Each instance's
+  `style_set` resolves **document `styles` map → library → built-in
+  `omarchy`**; missing/empty means `omarchy`. Stamping copies the picker
+  style's full definition into `doc.styles`; on save every non-built-in style
+  an instance uses is embedded under the top-level `styles` map. Exports
+  resolve embedded styles only. `widgets::render_with_library` is the app
+  path; `widgets::render` is the hermetic document path.
+- History entries also snapshot `styles_before` for the
+  `update widget styles from library` action (`History::commit_styles`).
 - A stamp creates one instance on the active layer and, when a container
   (`window`, `dialog`, `tabs`, `group`) on that layer fully contains its rect,
   sets `parent` to the innermost such container. One undo entry.
@@ -314,9 +325,13 @@ Field rules:
   overlapping wide anchors resolve last-wins in file order. Transparent and
   zero-width entries are dropped on load (they compose as absent).
 - `widgets` is optional (default `[]`). Each entry is `{id, kind, layer, x, y,
-  w, h, props?, roles?, parent?}`; `layer` is a layer name, ids must be unique,
-  `parent` must refer to an earlier entry, and `fg`/`bg` props must be theme
-  names. `props` are validated and defaulted against the kind's field schema
+  w, h, props?, roles?, parent?, style_set?}`; `layer` is a layer name, ids
+  must be unique, `parent` must refer to an earlier entry, and `fg`/`bg` props
+  must be theme names. `style_set` names a widget style (absent = `omarchy`);
+  it is unrelated to the kind's `style` prop. `styles` is an optional map of
+  full style definitions for the non-built-in styles the document uses; embedded
+  copies are document truth and take precedence over the user library.
+  `props` are validated and defaulted against the kind's field schema
   on load (missing → default, wrong type → default, ints clamp); list fields
   are JSON arrays of strings/ints or of records (objects). `roles` maps role
   names to theme names. `preview` and `paletteTab` are optional hints.

@@ -19,6 +19,9 @@ fn handle_canvas_press(app: &mut App, doc_pos: (i32, i32), shift: bool, alt: boo
     if app.is_renaming_layer() {
         app.commit_layer_rename();
     }
+    if app.style_edit_active() {
+        app.commit_style_edit();
+    }
     app.start_stroke_mods(doc_pos.0, doc_pos.1, shift, alt);
 }
 
@@ -189,6 +192,10 @@ pub(crate) fn handle_mouse(
     if app.command.is_some() || app.options_open || app.help_open || !app.options.mouse_enabled {
         return;
     }
+    if app.browser.is_some() {
+        handle_browser_mouse(app, term, kind, col, row);
+        return;
+    }
     if app.file_dialog.is_some() || app.unsaved.is_some() {
         handle_modal_mouse(app, term, kind, col, row);
         return;
@@ -300,8 +307,65 @@ fn handle_left_down(
     }
 }
 
-fn handle_canvas_click(
+/// Widget browser modal owns the mouse while open: action row, style list,
+/// widget cards (double-click arms), and wheel scrolling in either pane.
+fn handle_browser_mouse(
     app: &mut App,
+    term: Rect,
+    kind: MouseEventKind,
+    col: u16,
+    row: u16,
+) {
+    let Some(layout) = ui::browser_layout(term) else {
+        return;
+    };
+    match kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            if let Some(action) = ui::hit_browser_action(&layout, col, row) {
+                match action {
+                    ui::BrowserAction::Stamp => app.browser_activate(),
+                    ui::BrowserAction::Duplicate => app.browser_duplicate(),
+                    ui::BrowserAction::Rename => app.browser_rename(),
+                    ui::BrowserAction::Delete => app.browser_delete(),
+                }
+                return;
+            }
+            if let Some(idx) = ui::hit_browser_style(&layout, app, col, row) {
+                app.browser_select_style(idx);
+                return;
+            }
+            if let Some(idx) = ui::hit_browser_widget(&layout, app, col, row) {
+                let double = matches!(
+                    app.last_browser_click,
+                    Some((prev, at)) if prev == idx && at.elapsed().as_millis() < 500
+                );
+                app.last_browser_click = Some((idx, Instant::now()));
+                if double {
+                    app.browser_double_click(idx);
+                } else {
+                    app.browser_select_kind(idx);
+                }
+            }
+        }
+        MouseEventKind::ScrollDown => {
+            if ui::over_browser_widgets(&layout, col, row) {
+                app.browser_wheel(1);
+            } else if ui::browser_style_hit_area(&layout, col, row) {
+                app.browser_move_style(1);
+            }
+        }
+        MouseEventKind::ScrollUp => {
+            if ui::over_browser_widgets(&layout, col, row) {
+                app.browser_wheel(-1);
+            } else if ui::browser_style_hit_area(&layout, col, row) {
+                app.browser_move_style(-1);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_canvas_click(    app: &mut App,
     pos: (i32, i32),
     col: u16,
     row: u16,
@@ -366,6 +430,10 @@ fn handle_tools_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) ->
 }
 
 fn handle_widgets_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) -> bool {
+    // The inline style-name editor owns the panel while it is live.
+    if app.style_edit_active() {
+        return ui::over_widgets(areas, col, row);
+    }
     if app.inspected_widget_id().is_some() {
         let total = app.inspector_rows().len();
         let visible = areas.widget_rows.height as usize;
@@ -386,6 +454,14 @@ fn handle_widgets_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) 
             return true;
         }
         return ui::over_widgets(areas, col, row);
+    }
+    if let Some(hit) = ui::hit_style_picker(areas, col, row) {
+        match hit {
+            ui::StylePickHit::Prev => app.cycle_widget_style(-1),
+            ui::StylePickHit::Next => app.cycle_widget_style(1),
+            ui::StylePickHit::Browse => app.open_widget_browser(),
+        }
+        return true;
     }
     if ui::hit_widgets_search(areas, col, row) {
         app.focus_widgets_search();

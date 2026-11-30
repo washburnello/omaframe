@@ -116,6 +116,52 @@
             "type": "integer",
             "minimum": 1,
             "description": "id of the containing widget (window, dialog, tabs or group). The parent must precede this entry. Moving a parent moves descendants; deleting it deletes them."
+          },
+          "style_set": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "description": "Widget style name this instance draws with. Absent means the built-in `omarchy`. Unrelated to the kind's `style` prop (shape state such as bracket/rounded). Non-built-in styles must have an entry in the top-level `styles` map (or resolve from the user library when editing); exports use the embedded map only."
+          }
+        }
+      }
+    },
+    "styles": {
+      "type": "object",
+      "description": "Embedded full definitions of the non-built-in widget styles used by instances, keyed by style name. Document truth: these take precedence over the user library. Shape is described by styles.schema.json.",
+      "propertyNames": {"pattern": "^[A-Za-z0-9_-]+$"},
+      "additionalProperties": {
+        "type": "object",
+        "required": ["name"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {"type": "string"},
+          "version": {"type": "integer", "const": 1},
+          "roles": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*$"
+            }
+          },
+          "skins": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "glyphs": {
+                  "type": "object",
+                  "additionalProperties": {"type": "string"}
+                },
+                "roles": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]*$"
+                  }
+                }
+              }
+            }
           }
         }
       }

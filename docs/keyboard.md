@@ -92,6 +92,7 @@ list back.
 | `Tab` / `Shift-Tab` | next / previous record column (wraps); plain items move to the next row |
 | `Alt-Up` / `Alt-Down` | reorder the focused list item |
 | right-click | cycle an enum or colour backwards; reset a colour role override |
+| `style` row | left-click cycles the widget's style (undo entry); right-click cycles back |
 | list-item `x` | remove that item |
 | `+ add` row | append an item |
 
@@ -100,9 +101,52 @@ backwards on right-click. Every committed change is one undo entry.
 `Ctrl-Z` / `Ctrl-Y` discard a live edit before undoing/redoing; other
 `Ctrl` chords commit it first.
 
-The widget list's own search is at the top of the panel: click it or press
+The widget list's style picker is the top row: click `◂`/`▸` to cycle the
+style used for previews and new stamps, or click the name / `▦` to open the
+widget browser. Its search row is below the picker: click it or press
 `Ctrl-W`, type to filter by kind or category, `Enter` leaves, `Esc` clears
 and leaves. (`/` still belongs to the palette search.)
+
+## Widget browser
+
+`Ctrl-K` → `browse widgets`, or click `▦` in the style picker.
+
+| Key / click | Action |
+|---|---|
+| `↑` / `↓` | move in the focused column (one widget in the grid) |
+| `←` / `→` | step widget cards; from the style column, `→` enters the grid |
+| `Tab` / `Shift-Tab` | switch columns |
+| `Enter` / double-click | arm the selected widget and close |
+| `Esc` | close |
+| `d` / `r` / `x` | duplicate / rename / delete the selected style |
+| `PageUp` / `PageDown` | page the focused pane |
+| click a style | select it (previews and the stamp style follow) |
+| wheel | scroll the pane under the pointer |
+
+The built-in `omarchy` style cannot be renamed or deleted. Delete is a
+two-step action: the action row turns red until `x` is pressed again
+(timeout ~3 s).
+
+## Widget styles
+
+A style is a named group of widget skins: per-kind glyphs and colour roles,
+resolved on top of `omarchy`. Styles live in
+`~/.config/omaframe/styles/<name>.json`.
+
+| Action | How |
+|---|---|
+| cycle the stamp style | click `◂` / `▸` on the style picker |
+| open the browser | click the style name or `▦` |
+| duplicate the current style | `Ctrl-K` → `duplicate style` (inline name editor) |
+| rename a library style | `Ctrl-K` → `rename style` |
+| delete a library style | `Ctrl-K` → `delete style` (press twice) |
+| refresh embedded copies | `Ctrl-K` → `update widget styles from library` |
+
+The inline name editor uses the same keys as a layer rename: type, Backspace
+edits, `Enter` commits, `Esc` cancels. A document embeds every non-built-in
+style it uses, so it still renders when the library file is gone; the
+refresh action replaces those embedded copies with the library versions as
+one undo entry.
 
 ## Palette-only actions
 
@@ -112,6 +156,8 @@ These have no bare key; use `Ctrl-K`, the rail, or the palette panel:
 - bold / italic text toggles
 - previous / next palette character
 - next / previous widget kind, stamp armed widget
+- browse widgets, next / previous widget style
+- duplicate / rename / delete style, update widget styles from library
 - layer add / delete / rename / visibility
 - file and preview actions
 

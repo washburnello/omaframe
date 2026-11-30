@@ -24,7 +24,8 @@ Top-level object:
 | `name` | string | yes | Wireframe name, e.g. `"settings-panel"`. |
 | `grid` | `{w, h}` | yes | Grid size in cells. 1 cell = 1 terminal character. 500x200 is an advisory soft cap; larger files load. |
 | `layers` | array | yes | Bottom layer first. Default trio: `Background` + `Frames` (structure) + `Text` (labels). |
-| `widgets` | array | no | Live widget objects (`{id, kind, layer, x, y, w, h, props, roles?, parent?}`). Art is rendered from the object; never store it in `layers`. See §6. |
+| `widgets` | array | no | Live widget objects (`{id, kind, layer, x, y, w, h, props, roles?, parent?, style_set?}`). Art is rendered from the object; never store it in `layers`. See §6. |
+| `styles` | object | no | Embedded full definitions of the non-built-in widget styles the document uses (`name -> {name, version, roles, skins}`). Document truth: these render even when the user library differs. See §7. |
 | `preview` | `{dark?}` | no | Dark/light canvas-background hint. Flips the background surface only; wireframe colors never change. |
 | `paletteTab` | string | no | Last-active Palette tab id (`"basic"`, `"blocks"`, `"symbols"`, `"nerds"`). Informational only. |
 | `activeLayer` | integer | no | Paint-target layer index (bottom-first). Absent means the top layer is active. |
@@ -251,6 +252,8 @@ its art from `kind`, `rect`, `props` and `roles`.
   precedes it. A child always comes after its parent in the array (array order
   is z-order). Moving the parent moves the family in the editor;
   deleting/flattening it takes the family.
+- `style_set`: widget style name (absent = `omarchy`). Independent of the
+  kind's `style` prop, which is shape state (`bracket`, `rounded`, …). See §7.
 - Deprecated aliases map on load: `panel` → `window` (its `style` becomes
   `border`), `close` → `button` with `{label:"X", style:"compact"}`.
 
@@ -302,5 +305,84 @@ and the colours are read from the matched art. Migration also pins the
 historic `tabs`/`input` `style: "bracket"`, so old files keep their exact
 look while fresh stamps use the newer defaults above. `omaframe-export
 --open FILE --flatten` writes a version with every widget baked into paint.
+
+## 7. Widget styles
+
+A **style** is a named group of widget skins: per-kind glyph slots plus
+colour roles, with style-wide roles. The app ships one read-only style,
+`omarchy`. Users duplicate it and edit the copy; each widget instance names
+its style in `style_set`.
+
+Reference schema: `skills/omaframe/styles.schema.json`.
+
+Style files live in `~/.config/omaframe/styles/<name>.json`
+(`XDG_CONFIG_HOME`-aware) and hold **overrides only**: anything omitted
+falls back to `omarchy`.
+
+```json
+{
+  "name": "amber",
+  "version": 1,
+  "roles": { "border": "yellow", "selected_bg": "yellow" },
+  "skins": {
+    "window": {
+      "glyphs": {
+        "border.rounded.tl": "┏",
+        "border.rounded.tr": "┓",
+        "border.rounded.bl": "┗",
+        "border.rounded.br": "┛"
+      },
+      "roles": { "title": "yellow" }
+    },
+    "button": {
+      "glyphs": { "button.bracket_l": "(", "button.bracket_r": ")" }
+    }
+  }
+}
+```
+
+- `name` is the style name and the file stem (letters, digits, `-`, `_`);
+  `omarchy` is reserved. `version` is `1`.
+- `roles`: any of the style roles (`border`, `title`, `text`, `dim`,
+  `accent`, `selected_fg`, `selected_bg`, `ok`, `warn`, `err`, `separator`,
+  `fill`, `empty`, `thumb`, `track`, `cursor`, `placeholder`, `hotkey`,
+  `mode_fg`, `mode_bg`, `bar_bg`, `header`, `close`) to a live theme name.
+- `skins`: kind → `{glyphs: slot → string, roles: role → theme name}`. The
+  kit kinds are `window`, `dialog`, `tabs`, `group`, `list`, `table`, `tree`,
+  `menu`, `menubar`, `statusbar`, `keyhints`, `breadcrumb`, `input`,
+  `button`, `checkbox`, `radio`, `toggle`, `dropdown`, `slider`, `progress`,
+  `sparkline`, `spinner`, `scrollbar`, `divider`. Glyph slots are named
+  `<kind>.<part>` (e.g. `button.bracket_l`, `border.rounded.tl`,
+  `check.on`, `progress.fill`); an unknown slot is ignored, a missing one
+  falls back to the built-in glyph.
+
+Rendering resolution: document-embedded styles → user library → built-in
+`omarchy`. A `.oframe` file embeds the full definitions of every non-built-in
+style its widgets use in the top-level `styles` map:
+
+```jsonc
+{
+  "version": 3,
+  "styles": {
+    "amber": {
+      "name": "amber", "version": 1,
+      "roles": { "...": "..." },
+      "skins": { "window": { "glyphs": { "...": "..." }, "roles": {} } }
+    }
+  },
+  "widgets": [{ "id": 1, "kind": "window", "style_set": "amber", "...": "..." }]
+}
+```
+
+The embedded copy always wins over the library, so the document renders the
+same on another machine. When editing a file by hand, prefer changing the
+embedded `styles` entry; adding `style_set` without an embedded definition
+falls back to `omarchy` when the library lacks that name. `omaframe-export`
+also resolves embedded styles only (no library scan).
+
+Library actions in the app: duplicate (writes a full copy), rename, delete
+(two-step), and `update widget styles from library` (replaces embedded copies
+with the library versions, one undo entry). Bad files are skipped with a
+status-line error naming them; a file named `omarchy` loses to the built-in.
 
 

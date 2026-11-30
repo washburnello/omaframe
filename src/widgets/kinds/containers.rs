@@ -278,7 +278,7 @@ pub(crate) fn render_tabs(ctx: &RenderCtx, buf: &mut CellBuf) {
     let top = position != "bottom" || ctx.h == 1;
     let y = if top { 0 } else { ctx.h.saturating_sub(1) };
     if style == "bracket" {
-        let mut line = String::from("[ ");
+        let mut line = format!("{} ", ctx.glyph("tabs.bracket_l"));
         for (i, item) in items.iter().take(32).enumerate() {
             if i > 0 {
                 line.push(' ');
@@ -287,7 +287,7 @@ pub(crate) fn render_tabs(ctx: &RenderCtx, buf: &mut CellBuf) {
             }
             line.push_str(item.as_str().unwrap_or(""));
         }
-        line.push_str(" ]");
+        line.push_str(&format!(" {}", ctx.glyph("tabs.bracket_r")));
         let line = fit_line(&line, ctx.w);
         let (fg, bg) = ctx.paint("text");
         buf.text(0, y as i32, ctx.w, &line, fg, bg);

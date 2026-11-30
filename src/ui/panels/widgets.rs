@@ -1,6 +1,7 @@
-//! Widgets panel: the search row, category headers, kind rows with a live
-//! mini preview, and the panel scrollbar. With exactly one widget selected
-//! the same box becomes the Inspector (see `panels/inspector.rs`).
+//! Widgets panel: the style picker, the search row, category headers, kind
+//! rows with a live mini preview, and the panel scrollbar. With exactly one
+//! widget selected the same box becomes the Inspector (see
+//! `panels/inspector.rs`).
 
 use ratatui::{
     layout::Rect,
@@ -14,18 +15,26 @@ use omaframe::model::Cell;
 use omaframe::theme;
 use omaframe::widgets;
 
-use crate::app::{App, WidgetsRow};
+use crate::app::{App, StyleEditKind, WidgetsRow};
 use crate::ui::frame::{disp_w, paint_bar, panel_frame, tool_var, truncate_ellipsis, truncate_to};
 use crate::ui::geometry::{
     clamp_scroll, contains, hit_bar, outer_of, scrollbar_geom, BarHit, LayoutAreas,
 };
 
-/// Search row + divider above the scrollable kind list.
-const LIST_TOP: u16 = 2;
+/// Style picker row (0), search row (1), divider (2), then the kind list.
+const LIST_TOP: u16 = 3;
 /// Kind-name column, leading space included (previews take the rest).
 const NAME_W: usize = 10;
 
-/// Inner rect of the kind list, below the search row and divider.
+/// Which part of the style picker row a click hit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StylePickHit {
+    Prev,
+    Next,
+    Browse,
+}
+
+/// Inner rect of the kind list, below the picker, search row and divider.
 pub fn widgets_list_rect(areas: &LayoutAreas) -> Rect {
     Rect::new(
         areas.widget_rows.x,
@@ -81,11 +90,31 @@ pub fn hit_widgets(areas: &LayoutAreas, app: &App, col: u16, row: u16) -> Option
 pub fn hit_widgets_search(areas: &LayoutAreas, col: u16, row: u16) -> bool {
     let search = Rect::new(
         areas.widget_rows.x,
-        areas.widget_rows.y,
+        areas.widget_rows.y.saturating_add(1),
         areas.widget_rows.width,
         1,
     );
     contains(search, col, row)
+}
+
+/// Style-picker row click: `◂` steps back, `▸` steps forward, the name (and
+/// the right-hand grid affordance) opens the widget browser.
+pub fn hit_style_picker(areas: &LayoutAreas, col: u16, row: u16) -> Option<StylePickHit> {
+    let w = areas.widget_rows.width;
+    if w == 0 || row != areas.widget_rows.y {
+        return None;
+    }
+    let off = col.saturating_sub(areas.widget_rows.x);
+    if off >= w {
+        return None;
+    }
+    if off == 0 {
+        return Some(StylePickHit::Prev);
+    }
+    if w >= 4 && off + 3 == w {
+        return Some(StylePickHit::Next);
+    }
+    Some(StylePickHit::Browse)
 }
 
 /// Widgets-list scrollbar clicks.
@@ -119,6 +148,7 @@ pub(crate) fn render_widgets_panel(
         return;
     }
     panel_frame(f, outer, "Widgets", false, t);
+    render_style_picker(f, areas, app, t);
     render_search(f, areas, app, t);
     // Divider under the search row, same language as the palette column.
     let edge = Style::default().fg(tool_var(t, "yellow"));
@@ -133,12 +163,71 @@ pub(crate) fn render_widgets_panel(
         ])),
         Rect::new(
             outer.x,
-            areas.widget_rows.y.saturating_add(1),
+            areas.widget_rows.y.saturating_add(2),
             outer.width,
             1,
         ),
     );
     render_list(f, areas, app, t);
+}
+
+/// Top row: the current style with cycle arrows and the browser affordance.
+/// While a duplicate/rename is live the row becomes its inline editor.
+fn render_style_picker(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) {
+    let w = areas.widget_rows.width as usize;
+    if w < 4 {
+        return;
+    }
+    let name_style = Style::default().fg(tool_var(t, "foreground"));
+    let edit_style = Style::default()
+        .fg(tool_var(t, "background"))
+        .bg(tool_var(t, "accent"))
+        .add_modifier(Modifier::BOLD);
+    let mut spans: Vec<Span> = Vec::new();
+    if let Some(edit) = &app.style_edit {
+        let label = match edit.kind {
+            StyleEditKind::Duplicate => " dup ",
+            StyleEditKind::Rename => " ren ",
+        };
+        let label_style = Style::default().fg(tool_var(t, "dark_foreground"));
+        spans.push(Span::styled(label.to_string(), label_style));
+        let mut used = disp_w(label);
+        let room = w.saturating_sub(used + 2);
+        let buffer = truncate_ellipsis(&edit.buffer, room);
+        used += disp_w(&buffer);
+        spans.push(Span::styled(buffer, name_style));
+        if used < w {
+            spans.push(Span::styled("█", edit_style));
+            used += 1;
+        }
+        if used < w {
+            spans.push(Span::styled(" ".repeat(w - used), Style::default()));
+        }
+        f.render_widget(
+            Paragraph::new(Line::from(spans)),
+            Rect::new(areas.widget_rows.x, areas.widget_rows.y, w as u16, 1),
+        );
+        return;
+    }
+    let arrow = Style::default().fg(tool_var(t, "light_foreground"));
+    let browse = Style::default().fg(tool_var(t, "accent"));
+    spans.push(Span::styled("◂", arrow));
+    let name_room = w.saturating_sub(4);
+    let name = truncate_ellipsis(&format!(" {}", app.widget_style), name_room);
+    spans.push(Span::styled(name.clone(), name_style));
+    let cur = 1 + disp_w(&name);
+    if cur < w.saturating_sub(3) {
+        spans.push(Span::styled(
+            " ".repeat(w.saturating_sub(3) - cur),
+            Style::default(),
+        ));
+    }
+    spans.push(Span::styled("▸", arrow));
+    spans.push(Span::styled(" ▦", browse));
+    f.render_widget(
+        Paragraph::new(Line::from(spans)),
+        Rect::new(areas.widget_rows.x, areas.widget_rows.y, w as u16, 1),
+    );
 }
 
 /// Search row: magnifier + query/caret or placeholder, plus the match count.
@@ -178,7 +267,12 @@ fn render_search(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme
     }
     f.render_widget(
         Paragraph::new(line),
-        Rect::new(areas.widget_rows.x, areas.widget_rows.y, w as u16, 1),
+        Rect::new(
+            areas.widget_rows.x,
+            areas.widget_rows.y.saturating_add(1),
+            w as u16,
+            1,
+        ),
     );
 }
 
@@ -243,7 +337,12 @@ fn render_list(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) 
                 let mut current = used;
                 if preview_w > 0 {
                     line.spans.push(Span::styled(" ", Style::default()));
-                    line.spans.extend(preview_spans(kind, preview_w as u32, t));
+                    line.spans.extend(preview_spans(
+                        kind,
+                        preview_w as u32,
+                        app.current_style(),
+                        t,
+                    ));
                     current += 1 + preview_w;
                 }
                 if current < cw {
@@ -264,18 +363,31 @@ fn render_list(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) 
     f.render_widget(Paragraph::new(lines), list);
 }
 
-/// One-row live preview of a kind at its default props, clipped to `w`.
-fn preview_spans(kind: &str, w: u32, t: &theme::Theme) -> Vec<Span<'static>> {
-    let cells = widgets::cells_for(kind, w, 1, &widgets::default_props(kind));
+/// One-row live preview of a kind at its default props in `style`, clipped
+/// to `w`.
+fn preview_spans(
+    kind: &str,
+    w: u32,
+    style: &widgets::Style,
+    t: &theme::Theme,
+) -> Vec<Span<'static>> {
+    let cells = widgets::cells_for_style(kind, w, 1, &widgets::default_props(kind), style);
     let mut grid: Vec<Option<Cell>> = vec![None; w as usize];
     for ((x, y), cell) in cells {
         if y == 0 && x >= 0 && (x as u32) < w {
             grid[x as usize] = Some(cell);
         }
     }
-    grid.into_iter()
-        .map(|cell| match cell {
+    let mut spans = Vec::new();
+    let mut skip = 0usize;
+    for (x, cell) in grid.into_iter().enumerate() {
+        if skip > 0 {
+            skip -= 1;
+            continue;
+        }
+        match cell {
             Some(cell) => {
+                let cw = cell.width().max(1);
                 let mut style = Style::default().fg(theme::resolve(cell.fg, t));
                 if let Some(bg) = &cell.bg {
                     style = style.bg(theme::resolve(bg, t));
@@ -286,11 +398,15 @@ fn preview_spans(kind: &str, w: u32, t: &theme::Theme) -> Vec<Span<'static>> {
                 if cell.italic {
                     style = style.add_modifier(Modifier::ITALIC);
                 }
-                Span::styled(cell.ch, style)
+                spans.push(Span::styled(cell.ch, style));
+                if x + cw <= w as usize {
+                    skip = cw - 1;
+                }
             }
-            None => Span::styled(" ", Style::default()),
-        })
-        .collect()
+            None => spans.push(Span::styled(" ", Style::default())),
+        }
+    }
+    spans
 }
 
 #[cfg(test)]
@@ -323,8 +439,12 @@ mod tests {
             Some("window"),
             "trailing cell still hits its row"
         );
-        // Search row focuses on click.
-        assert!(hit_widgets_search(&areas, areas.widget_rows.x, areas.widget_rows.y));
+        // Search row focuses on click (the style picker owns the row above).
+        assert!(hit_widgets_search(
+            &areas,
+            areas.widget_rows.x,
+            areas.widget_rows.y + 1
+        ));
         // Armed row renders an accent block.
         app.arm_widget("window");
         let buf = render_to_buf(&mut app, &t);

@@ -78,6 +78,14 @@ pub enum Action {
     WidgetPrev,
     WidgetStamp,
     FlattenWidget,
+    // widget styles
+    BrowseWidgets,
+    NextWidgetStyle,
+    PrevWidgetStyle,
+    DuplicateStyle,
+    RenameStyle,
+    DeleteStyle,
+    UpdateStylesFromLibrary,
     // files
     New,
     Open,
@@ -157,6 +165,13 @@ pub fn action_label(a: Action) -> &'static str {
         Action::WidgetPrev => "previous widget kind",
         Action::WidgetStamp => "stamp armed widget",
         Action::FlattenWidget => "flatten widget",
+        Action::BrowseWidgets => "browse widgets",
+        Action::NextWidgetStyle => "next widget style",
+        Action::PrevWidgetStyle => "previous widget style",
+        Action::DuplicateStyle => "duplicate style",
+        Action::RenameStyle => "rename style",
+        Action::DeleteStyle => "delete style",
+        Action::UpdateStylesFromLibrary => "update widget styles from library",
         Action::New => "new file",
         Action::Open => "open file",
         Action::Save => "save",
@@ -228,6 +243,9 @@ pub fn catalog() -> Vec<Action> {
         Action::LayerAdd, Action::LayerDelete, Action::LayerRename,
         Action::WidgetNext, Action::WidgetPrev, Action::WidgetStamp,
         Action::FlattenWidget,
+        Action::BrowseWidgets, Action::NextWidgetStyle, Action::PrevWidgetStyle,
+        Action::DuplicateStyle, Action::RenameStyle, Action::DeleteStyle,
+        Action::UpdateStylesFromLibrary,
         Action::New, Action::Open, Action::Save, Action::SaveAs, Action::Export,
         Action::Quit, Action::TogglePreview, Action::OpenOptions, Action::OpenHelp,
     ]
@@ -523,6 +541,16 @@ pub fn apply(app: &mut App, action: Action) -> bool {
         Action::WidgetPrev => app.cycle_widget_kind(-1),
         Action::WidgetStamp => app.stamp_armed_widget_at_cursor(),
         Action::FlattenWidget => app.flatten_selected_widgets(),
+        Action::BrowseWidgets => app.open_widget_browser(),
+        Action::NextWidgetStyle => app.cycle_widget_style(1),
+        Action::PrevWidgetStyle => app.cycle_widget_style(-1),
+        Action::DuplicateStyle => app.duplicate_style_request(),
+        Action::RenameStyle => app.rename_style_request(),
+        Action::DeleteStyle => {
+            let name = app.widget_style.clone();
+            app.delete_style_request(&name);
+        }
+        Action::UpdateStylesFromLibrary => app.update_styles_from_library(),
         Action::New => app.new_file_request(),
         Action::Open => app.open_load_dialog(),
         Action::Save => app.menu_save(),

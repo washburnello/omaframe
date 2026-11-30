@@ -19,6 +19,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr;
 
+use crate::widgets::{Style, StyleDef};
+
 /// Undo depth cap. Older entries are dropped on push.
 pub const MAX_UNDO: usize = 50;
 
@@ -694,7 +696,9 @@ impl PropValue {
 ///
 /// `layer` is a runtime index into [`Document::layers`], persisted by layer
 /// name. `parent` groups a child under a container; a child always follows
-/// its parent in [`Document::widgets`] (which is the z-order).
+/// its parent in [`Document::widgets`] (which is the z-order). `style_set`
+/// names the widget style the object draws with (`omarchy` when unset); the
+/// kind's own `style` prop is unrelated and controls its shape.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct WidgetInstance {
     pub id: u32,
@@ -704,6 +708,7 @@ pub struct WidgetInstance {
     pub props: BTreeMap<String, PropValue>,
     pub roles: BTreeMap<String, String>,
     pub parent: Option<u32>,
+    pub style_set: String,
 }
 
 impl WidgetInstance {
@@ -722,6 +727,7 @@ impl WidgetInstance {
             props,
             roles: BTreeMap::new(),
             parent: None,
+            style_set: crate::widgets::BUILTIN_STYLE.to_string(),
         }
     }
 
@@ -781,6 +787,10 @@ pub struct Document {
     active: usize,
     /// Live widget objects in z-order (a child always follows its parent).
     pub widgets: Vec<WidgetInstance>,
+    /// Full style definitions embedded in (and loaded from) this document,
+    /// keyed by name. Non-built-in styles only; document truth beats the
+    /// user library.
+    pub styles: BTreeMap<String, Style>,
     /// Dark/light canvas-background hint (chrome only, never cells).
     pub preview_dark: bool,
     /// Last-active palette tab hint (default `"outlines"`).
@@ -803,6 +813,7 @@ impl Document {
             layers: vec![layer("Background"), layer("Frames"), layer("Text")],
             active: 1,
             widgets: Vec::new(),
+            styles: BTreeMap::new(),
             preview_dark: true,
             palette_tab: "outlines".to_string(),
         }
@@ -1053,6 +1064,8 @@ pub struct HistoryEntry {
     /// Layer stack and active index before the gesture (`None` = untouched).
     /// Structural ops swap the whole vec, so each is one entry.
     pub layers_before: Option<(Vec<NamedLayer>, usize)>,
+    /// Embedded style map before the change (`None` = untouched).
+    pub styles_before: Option<BTreeMap<String, Style>>,
 }
 
 /// Diff-stack undo/redo plus the live selection and the pending
@@ -1143,6 +1156,7 @@ impl History {
             selection,
             widgets_before,
             layers_before: None,
+            styles_before: None,
         });
         true
     }
@@ -1182,6 +1196,21 @@ impl History {
             selection,
             widgets_before,
             layers_before: Some((layers_before, active_before)),
+            styles_before: None,
+        });
+        self.redo.clear();
+        true
+    }
+
+    /// Document-level commit: the embedded style map was replaced. One
+    /// entry, no cell diff (used by "update widget styles from library").
+    pub fn commit_styles(&mut self, before: BTreeMap<String, Style>, selection: Sel) -> bool {
+        self.push_undo(HistoryEntry {
+            diffs: Vec::new(),
+            selection,
+            widgets_before: None,
+            layers_before: None,
+            styles_before: Some(before),
         });
         self.redo.clear();
         true
@@ -1242,11 +1271,15 @@ impl History {
         let widgets_swap = entry
             .widgets_before
             .map(|before| std::mem::replace(&mut doc.widgets, before));
+        let styles_swap = entry
+            .styles_before
+            .map(|before| std::mem::replace(&mut doc.styles, before));
         to.push(HistoryEntry {
             diffs: inverse,
             selection: self.selection.clone(),
             widgets_before: widgets_swap,
             layers_before: layers_swap,
+            styles_before: styles_swap,
         });
         if to.len() > MAX_UNDO {
             to.drain(..to.len() - MAX_UNDO);
@@ -1374,6 +1407,9 @@ struct FileWidget {
     roles: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parent: Option<u32>,
+    /// Widget style name; omitted when the built-in `omarchy` style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    style_set: Option<String>,
 }
 
 /// v1/v2 widget record: art lived in layer cells; `label`/`style` were the
@@ -1436,6 +1472,9 @@ struct FileDoc {
     layers: Vec<FileLayer>,
     #[serde(default)]
     widgets: Vec<FileWidgetWire>,
+    /// Embedded style definitions for non-built-in styles the document uses.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    styles: BTreeMap<String, StyleDef>,
     #[serde(default)]
     preview: FilePreview,
     #[serde(default = "default_palette_tab", rename = "paletteTab")]
@@ -1660,12 +1699,22 @@ fn file_doc_to_document(fd: FileDoc) -> Result<Document, ModelError> {
             &mut layers, active, &legacy, first,
         ));
     }
+    let mut styles = BTreeMap::new();
+    let builtin = crate::widgets::builtin_omarchy();
+    for (name, def) in &fd.styles {
+        let name = name.trim();
+        if name.is_empty() || name == crate::widgets::BUILTIN_STYLE {
+            continue;
+        }
+        styles.insert(name.to_string(), def.resolve_on(&builtin, name));
+    }
     Ok(Document {
         name: sanitize_doc_name(&fd.name),
         grid: (fd.grid.w, fd.grid.h),
         layers,
         active,
         widgets,
+        styles,
         preview_dark: fd.preview.dark,
         palette_tab: fd.palette_tab,
     })
@@ -1732,7 +1781,19 @@ fn file_widget_to_instance(
         props,
         roles: fw.roles.clone(),
         parent: fw.parent,
+        style_set: normalize_style_name(fw.style_set.as_deref().unwrap_or("")),
     })
+}
+
+/// `omarchy` (or absence) is the built-in style; other names are kept as
+/// written so a document can name a style it embeds or will load later.
+fn normalize_style_name(raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.is_empty() || raw == crate::widgets::BUILTIN_STYLE {
+        crate::widgets::BUILTIN_STYLE.to_string()
+    } else {
+        raw.to_string()
+    }
 }
 
 fn document_to_file_doc(doc: &Document) -> Result<FileDoc, ModelError> {
@@ -1808,7 +1869,23 @@ fn document_to_file_doc(doc: &Document) -> Result<FileDoc, ModelError> {
             props: w.props.clone(),
             roles: w.roles.clone(),
             parent: w.parent,
+            style_set: (w.style_set != crate::widgets::BUILTIN_STYLE)
+                .then(|| w.style_set.clone()),
         }));
+    }
+    // Embed every non-built-in style any instance uses, so the document
+    // renders the same on a machine without the user's style library.
+    let mut used = std::collections::BTreeSet::new();
+    for w in &doc.widgets {
+        if w.style_set != crate::widgets::BUILTIN_STYLE {
+            used.insert(w.style_set.as_str());
+        }
+    }
+    let mut styles = BTreeMap::new();
+    for name in used {
+        if let Some(style) = doc.styles.get(name) {
+            styles.insert(name.to_string(), StyleDef::from_style(style));
+        }
     }
     Ok(FileDoc {
         version: FILE_VERSION,
@@ -1819,6 +1896,7 @@ fn document_to_file_doc(doc: &Document) -> Result<FileDoc, ModelError> {
         },
         layers,
         widgets,
+        styles,
         preview: FilePreview {
             dark: doc.preview_dark,
         },

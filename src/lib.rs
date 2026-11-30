@@ -6,6 +6,7 @@
 //! event loop and terminal lifetime, which is not a library concern.
 
 pub mod model;
+pub mod config;
 pub mod draw;
 pub mod entity;
 pub mod theme;

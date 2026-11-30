@@ -98,8 +98,9 @@ Notes:
   §11 for its list and inspector contracts).
 - Layers box caps at 7 outer rows; overflow scrolls (topmost-first
   windowing), never squeezes the palette below its 8-row minimum chrome.
-- Widgets box caps at 7 outer rows in both modes: the kind list and the
-  Inspector share that height and scroll inside it (see §11).
+- Widgets box caps at 7 outer rows in both modes: the style picker, search
+  row and divider are 3 chrome rows, leaving 2 list rows; the kind list and
+  the Inspector scroll inside it (see §11).
 - Minimum terminal 60×17 (`MIN_W`/`MIN_H`): the last row is the status
   line, the body above it is the old 60×16. Below the minimum a one-line
   guard message replaces the whole layout, and the dialog renders nothing.
@@ -288,23 +289,30 @@ list (no multi-edit).
 
 - Same box as before: capped at 7 outer rows, 18 inner columns, sitting
   between palette and layers. The list itself scrolls inside it.
-- Row 0 is a search field (` search... {n}`, or ` {query}█ {n}` while
+- Row 0 is the style picker: `◂ {style} … ▸ ▦` (arrows in
+  `light_foreground`, name in `foreground`, browser affordance `▦` in
+  `accent`). Clicking `◂`/`▸` cycles the style (`◂` is the first cell, `▸`
+  the third-from-last); clicking the name or `▦` opens the widget browser.
+- While an inline duplicate/rename runs, row 0 becomes ` dup {buf}█` (or
+  ` ren {buf}█`), buffer on an `accent` block with `background` ink, caret
+  `█`. A click in the panel does not disturb it; Enter commits, Esc cancels.
+- Row 1 is a search field (` search... {n}`, or ` {query}█ {n}` while
   focused) in the palette search's interaction language: click to focus,
   `Ctrl-W` to focus, typist keys filter by kind name or category,
   Backspace edits, `Enter` leaves, `Esc` clears and leaves.
-- Row 1 is a `├─…─┤` divider (yellow ends, `selection` run), matching the
+- Row 2 is a `├─…─┤` divider (yellow ends, `selection` run), matching the
   palette column.
 - Then category headers ` ~Containers~`, ` ~Data~`, ` ~Controls~`
   (`dark_foreground`), each followed by its kinds in registry order. A
   header is not clickable; kind rows are.
 - A kind row is ` {name}` in a 10-cell name column, one gap, then a live
-  one-row mini preview rendered from the kind's default props and clipped
-  to the remaining width (5–6 cells at the default column width). Preview
-  cells keep their resolved live theme colours.
+  one-row mini preview rendered from the kind's default props **in the
+  picker's style** and clipped to the remaining width. Preview cells keep
+  their resolved live theme colours.
 - The armed kind is still a full-bleed `accent` block with the name and
-  preview in `background` ink. Arming/stamping is unchanged.
-- Scrollbar: the shared bar over the list sub-rect only (the search row
-  and divider keep their cells), `▲ ▼` and `┃` as in §5.
+  preview in `background` ink. Arming/stamping uses the picker's style.
+- Scrollbar: the shared bar over the list sub-rect only (the picker, search
+  row and divider keep their cells), `▲ ▼` and `┃` as in §5.
 
 ### 11.2 Inspector (one widget selected)
 
@@ -314,7 +322,10 @@ list (no multi-edit).
   the full inner height.
 - Title role: `Inspector` (the box is 20 outer / 18 inner; longer titles
   do not fit the `╭─┐Title┌…╮` budget). Row 0 carries the identity:
-  ` {kind} · {w}×{h}` in `accent` BOLD.
+  ` {kind} · {w}×{h}` in `accent` BOLD. Row 1 is the instance style
+  (` style` left, name right-aligned; a non-built-in style is `accent`,
+  `omarchy` is `light_foreground`): left-click cycles forward, right-click
+  backwards, one undo entry.
 - Then the kind's schema fields in declaration order, then a
   ` ~Colours~` header and one row per role that kind's renderer actually
   reads (a button gets `text`, `selected_fg`, `selected_bg` — not
@@ -352,7 +363,39 @@ list (no multi-edit).
 - Undo/redo chords discard a live edit first (the keyboard edit is not
   yet an entry); other Ctrl chords commit it so save/export sees it.
 
-## 12. Open questions / risks (for the manager)
+## 12. Widget browser
+
+A modal across styles, opened from the palette (`browse widgets`) or the
+`▦` affordance in the style picker.
+
+- Frame: same rules as the file dialog — centered, `min(75, w-4)` ×
+  `min(28, h-2)`, at least 53×13, recedes (dark-foreground chrome, no
+  panel title) with `Browse widgets` in the top border.
+- Inner rows below the border: content band, then a one-row action band
+  (`Enter stamp`, `D duplicate`, `R rename`, `X delete`; keys in
+  `light_foreground`, labels in `dark_foreground`). Rename/delete are
+  hidden for the built-in style.
+- Left column: 18 inner cells with an `│` divider in
+  `lighter_background`. Styles: built-in `omarchy` first, then the library
+  A–Z. The selected row is a full-bleed `accent` block; the window follows
+  the selection.
+- Right pane: the selected style's widgets, packed left-to-right at each
+  kind's **default** width (clipped only if the pane is narrower) in a
+  scrolling document. Category headers ` ~Containers~` / ` ~Data~` /
+  ` ~Controls~` separate the groups; each card is ` {kind}` over its
+  preview in that style. The selected card's name is an `accent` block.
+  Tall previews (window, table, dialog) are never cut mid-card by a fixed
+  row height.
+- While a delete is armed the action band is a red BOLD
+  `press X again to delete '{style}' · Esc cancels`.
+- Keyboard: `↑↓` move in the focused column, `←→` step widgets (or switch
+  from the style column to the grid), `Tab`/`Shift-Tab` switch columns,
+  `Enter` arms the widget and closes, `Esc` closes, `d`/`r`/`x` act on the
+  selected style, `PageUp`/`PageDown` scroll.
+- Mouse: click selects, double-click arms (or the action row's `stamp`),
+  wheel scrolls the pane under the pointer.
+
+## 13. Open questions / risks (for the manager)
 
 - Narrow terminals clip trailing menu items to zero width (by design, no
   spill) — clipped actions are undiscoverable; consider overflow affordance.

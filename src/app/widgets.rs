@@ -138,11 +138,12 @@ impl App {
     }
 
     /// Stamp paints: default props with the current pots, laid into a scratch
-    /// layer for the live preview.
+    /// layer for the live preview, in the picker's style.
     fn preview_layer(&self, kind: &str, r: &Rect) -> Layer {
         let mut layer = Layer::new();
+        let props = self.stamp_props(kind);
         for ((dx, dy), cell) in
-            widgets::cells_for(kind, r.w, r.h, &self.stamp_props(kind))
+            widgets::cells_for_style(kind, r.w, r.h, &props, self.current_style())
         {
             layer.set(r.x + dx, r.y + dy, cell);
         }
@@ -192,7 +193,8 @@ impl App {
             self.set_status(format!("widget '{kind}' · unknown kind"));
             return;
         }
-        if widgets::cells_for(&kind, r.w, r.h, &self.stamp_props(&kind)).is_empty() {
+        let props = self.stamp_props(&kind);
+        if widgets::cells_for_style(&kind, r.w, r.h, &props, self.current_style()).is_empty() {
             self.set_status(format!("widget '{kind}' · nothing to stamp"));
             return;
         }
@@ -200,9 +202,11 @@ impl App {
         let layer = self.doc.active();
         let parent = self.container_for(rect, layer);
         let id = self.doc.next_widget_id();
-        let props = self.stamp_props(&kind);
         let mut widget = WidgetInstance::new(id, kind.clone(), layer, rect, props);
         widget.parent = parent;
+        widget.style_set = self.widget_style.clone();
+        let style = self.widget_style.clone();
+        self.embed_style_for(&style);
         let widgets_before = Some(self.doc.widgets.clone());
         self.doc.widgets.push(widget);
         if self
@@ -283,7 +287,7 @@ impl App {
             self.set_status("flatten · no widget selected");
             return;
         }
-        let patches = widgets::flatten_patches(&self.doc, &ids);
+        let patches = widgets::flatten_patches_with(&self.doc, &ids, self.style_source());
         let mut remove = std::collections::HashSet::new();
         for id in &ids {
             for member in self.doc.widget_family(*id) {
@@ -320,7 +324,15 @@ impl App {
     /// Status hint while erasing over widget art: the eraser only touches the
     /// layer's own cells, so the widget survives by design.
     pub(super) fn erase_widget_hint(&mut self, x: i32, y: i32) {
-        if widgets::widget_art_at(&self.doc, x, y, Some(self.doc.active())).is_some() {
+        if widgets::widget_art_at_with(
+            &self.doc,
+            self.style_source(),
+            x,
+            y,
+            Some(self.doc.active()),
+        )
+        .is_some()
+        {
             self.set_status("widget · select and Delete, or flatten");
         }
     }
@@ -392,7 +404,7 @@ mod tests {
         assert_eq!(w.props.get("label").and_then(PropValue::as_str), Some("OK"));
         // Art is derived, never stored: the layer stays empty.
         assert_eq!(app.doc.cell(0, 0), None);
-        let overlays = omaframe::widgets::render(&app.doc);
+        let overlays = app.styled_overlays();
         assert_eq!(
             overlays[app.doc.active()].get(0, 0).map(|c| c.ch),
             Some("[".to_string())

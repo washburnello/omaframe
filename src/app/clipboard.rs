@@ -94,7 +94,7 @@ impl App {
         let h = (bbox.h as usize).min(MAX_COPY_CELLS / w.max(1));
         let x_end = bbox.x.saturating_add(w as i32);
         let y_end = bbox.y.saturating_add(h as i32);
-        let overlays = omaframe::widgets::render(&self.doc);
+        let overlays = self.styled_overlays();
         let mut lines = Vec::new();
         for y in bbox.y..y_end {
             let mut line = Vec::new();

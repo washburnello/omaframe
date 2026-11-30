@@ -431,9 +431,11 @@ One gesture pushes at most one entry, at release (or on commit keys).
 ## 11. Widgets
 
 A widget is a live object, not paint: `WidgetInstance { id, kind, layer,
-rect, props, roles, parent }`. Its art is rendered at compose time by the
-kind registry in `src/widgets/`; the model stores no widget cells. Paint on
-the object's layer wins over its art. Undo snapshots the whole widget list.
+rect, props, roles, parent, style_set }`. Its art is rendered at compose
+time by the kind registry in `src/widgets/`; the model stores no widget
+cells. Paint on the object's layer wins over its art. Undo snapshots the
+whole widget list. `style_set` names the widget style (default `omarchy`);
+the kind's own `style` prop is unrelated shape state.
 
 ### 11.1 Module layout
 
@@ -442,6 +444,7 @@ src/widgets/
   mod.rs        registry + public API (cells_for, render, flatten, aliases)
   schema.rs     Field/FieldType/ListItem, per-kind field tables, normalize_props
   skin.rs       Skin (glyph slots + role map), Style, built-in "omarchy"
+  style.rs      StyleDef (on-disk overrides), StyleLibrary, StyleSource resolver
   cellbuf.rs    CellBuf, display-width text/clip, fit_line, border glyphs
   kinds/        containers.rs, data.rs, controls.rs (the render fns)
   migrate.rs    legacy catalog + bake, v1/v2 record migration
@@ -487,10 +490,9 @@ A `Skin` is a kind's glyph slots (`border.<style>.*`, `close.*`,
 `check.*`, `radio.*`, `toggle.*`, `progress.*`, `list.*`, `table.*`,
 `tree.*`, `menu.*`, `scroll.*`, `slider.*`, `spinner.*`, `spark.*`, …) plus
 a role map. A `Style` is `{ name, skins: kind → Skin, roles }`;
-`cells_for_style`, `widget_cells_styled`, `render_styled` and
-`render_styled_with_preview` take one. The built-in `omarchy` style keeps the
-historic glyphs and colours them as a real TUI (muted borders, accent titles,
-accent selection bars).
+`cells_for_style` and `widget_cells_styled` take one. The built-in `omarchy`
+style keeps the historic glyphs and colours them as a real TUI (muted
+borders, accent titles, accent selection bars).
 
 Role resolution, highest first: instance `roles` → kind skin → style roles →
 kind default roles → `foreground`. `props.fg` paints body text and `props.bg`
@@ -498,14 +500,63 @@ paints the background. Roles: `border`, `title`, `text`, `dim`, `accent`,
 `selected_fg`, `selected_bg`, `ok`, `warn`, `err`, `separator`, `fill`,
 `empty`, `thumb`, `track`, `cursor`, `placeholder`, `hotkey`, `mode_fg`,
 `mode_bg`, `bar_bg`, `header`, `close`. Renderers take every glyph from the
-skin and every colour from a role; nothing is hardcoded, so W-C's
-`~/.config/omaframe/styles/` can retheme the whole kit.
+skin and every colour from a role; nothing is hardcoded.
 
-### 11.5 Inspector and Widgets panel
+### 11.5 Styles: files, library, resolution
+
+A style is a named group of widgets: per-kind skins plus style-wide roles.
+The built-in `omarchy` is read-only; users duplicate it and edit the copy.
+Style files live at `~/.config/omaframe/styles/<name>.json`
+(`XDG_CONFIG_HOME`-aware) and hold **overrides only** — anything missing
+resolves on top of `omarchy`:
+
+```json
+{
+  "name": "amber",
+  "version": 1,
+  "roles": { "border": "yellow", "selected_bg": "yellow" },
+  "skins": {
+    "window": {
+      "glyphs": { "border.rounded.tl": "┏", "border.rounded.tr": "┓" },
+      "roles": { "title": "yellow" }
+    }
+  }
+}
+```
+
+`StyleLibrary::load()` scans the directory (cheap; startup, picker open,
+browser open and every explicit library action), sorted by path. A bad file
+is skipped with a status-line error naming it; a `name` collision with
+`omarchy` loses to the built-in; duplicate names keep the first. Names are
+letters, digits, `-` and `_`.
+
+Resolution order is **document-embedded styles → user library → built-in
+`omarchy`**. `StyleSource { embedded, library }` implements it and
+`render_with_library`/`widget_cells_with`/`flatten_patches_with` take it. The
+app overlay cache key includes the style-library generation, so a reload
+retints every widget.
+
+Per instance, `style_set` names the style; missing or `omarchy` is the
+built-in. Stamping writes the picker's style and copies that style's full
+definition into `doc.styles`; the inspector's `style` row cycles it (one undo
+entry), also embedding the definition. On save every non-built-in style any
+instance uses is written to the top-level `styles` map (full glyphs/roles).
+On load those embedded copies render even if the library differs or is
+missing (document truth). `update widget styles from library` replaces the
+embedded copies with the library versions as one `commit_styles` entry.
+
+Exports (`omaframe-export`, clipboard text, compose) use
+`render(doc)`/`Document`-embedded styles only, so they are hermetic.
+
+### 11.6 Inspector and Widgets panel
 
 With exactly one widget selected (`Sel::single() == Ent::Widget`) the
 Widgets panel renders the inspector for it; any other selection shows the
-kind list. The row model is rebuilt from `fields(kind)` on every render,
+kind list. The list's top row is the style picker: `◂ {style} ▸ ▦` cycles
+the stamp/preview style (reloads the library) and opens the widget browser;
+new stamps carry `style_set = picker`. The row below is the kind search.
+The inspector's `style` row cycles the instance's style. The row model is
+rebuilt from `fields(kind)` on every render,
 so add/delete/reorder cannot desync it. It never shows `layer` (a widget
 cannot be reparented from the inspector in this phase).
 

@@ -837,15 +837,7 @@ impl App {
 
     /// Own config dir (`~/.config/omaframe`, `XDG_CONFIG_HOME`-aware).
     fn config_dir() -> Option<PathBuf> {
-        std::env::var("XDG_CONFIG_HOME")
-            .ok()
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var("HOME")
-                    .ok()
-                    .map(|h| PathBuf::from(h).join(".config"))
-            })
-            .map(|d| d.join("omaframe"))
+        omaframe::config::config_dir()
     }
 
     fn lastdir_file() -> Option<PathBuf> {

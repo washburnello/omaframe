@@ -19,6 +19,8 @@ use super::*;
 pub enum InspRow {
     /// Kind + size header (`button · 8×1`).
     Kind,
+    /// Instance style name (editable enum): the style this widget draws with.
+    Style,
     Field(&'static Field),
     ListHeader(&'static Field),
     ListItem {
@@ -34,6 +36,7 @@ impl PartialEq for InspRow {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Kind, Self::Kind) | (Self::RolesHeader, Self::RolesHeader) => true,
+            (Self::Style, Self::Style) => true,
             (Self::Field(a), Self::Field(b))
             | (Self::ListHeader(a), Self::ListHeader(b))
             | (Self::ListAdd(a), Self::ListAdd(b)) => a.key == b.key,
@@ -86,7 +89,7 @@ pub struct Inspector {
 /// Rows for one widget: kind header, schema fields in order (expanded lists
 /// inline their items and an add row), then the Colours section.
 pub fn rows_for(widget: &WidgetInstance, expanded: &BTreeSet<String>) -> Vec<InspRow> {
-    let mut rows = vec![InspRow::Kind];
+    let mut rows = vec![InspRow::Kind, InspRow::Style];
     for field in widgets::fields(&widget.kind) {
         if let FieldType::List(_) = field.ty {
             rows.push(InspRow::ListHeader(field));
@@ -492,7 +495,7 @@ impl App {
 
     /// One widget-props mutation as a single undo entry. `false` when the
     /// closure changed nothing.
-    fn widget_edit<F: FnOnce(&mut WidgetInstance)>(&mut self, id: u32, f: F) -> bool {
+    pub(super) fn widget_edit<F: FnOnce(&mut WidgetInstance)>(&mut self, id: u32, f: F) -> bool {
         let before = self.doc.widgets.clone();
         let Some(widget) = self.doc.widget_mut(id) else {
             return false;
@@ -976,7 +979,10 @@ impl App {
         let current = self
             .doc
             .widget(id)
-            .map(|w| widgets::role_name(w, role))
+            .map(|w| {
+                let style = self.style_source().for_widget(w);
+                widgets::role_name_in(w, style, role)
+            })
             .unwrap_or_else(|| "foreground".to_string());
         let idx = names
             .iter()
@@ -1062,6 +1068,12 @@ impl App {
                 }
             }
             InspRow::Kind | InspRow::RolesHeader => {}
+            InspRow::Style => {
+                let Some(id) = self.inspected_widget_id() else {
+                    return;
+                };
+                self.cycle_instance_style(id, if right { -1 } else { 1 });
+            }
         }
     }
 

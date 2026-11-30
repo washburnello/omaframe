@@ -28,7 +28,14 @@ fn render_fill_input(ctx: &RenderCtx, buf: &mut CellBuf) {
     };
     if ctx.w < 4 {
         let text = if value.is_empty() { placeholder } else { value };
-        let line = fit_line(&format!("[{text}]"), ctx.w);
+        let line = fit_line(
+            &format!(
+                "{}{text}{}",
+                ctx.glyph("input.box_l"),
+                ctx.glyph("input.box_r")
+            ),
+            ctx.w,
+        );
         line_text(buf, ctx, &line, "text", None);
         return;
     }
@@ -136,14 +143,49 @@ pub(crate) fn render_button(ctx: &RenderCtx, buf: &mut CellBuf) {
     let focused = ctx.flag("focused");
     let style = ctx.text("style");
     let (line, bg_role) = match style {
-        "rounded" => (format!("( {label} )"), None),
-        "block" => (format!("█ {label} █"), Some("selected_bg")),
-        "compact" => (format!("[{}]", label), None),
+        "rounded" => (
+            format!(
+                "{} {label} {}",
+                ctx.glyph("button.rounded_l"),
+                ctx.glyph("button.rounded_r")
+            ),
+            None,
+        ),
+        "block" => (
+            format!(
+                "{} {label} {}",
+                ctx.glyph("button.block"),
+                ctx.glyph("button.block")
+            ),
+            Some("selected_bg"),
+        ),
+        "compact" => (
+            format!(
+                "{}{label}{}",
+                ctx.glyph("button.bracket_l"),
+                ctx.glyph("button.bracket_r")
+            ),
+            None,
+        ),
         _ => {
             if focused {
-                (format!("[>{label}<]"), Some("selected_bg"))
+                (
+                    format!(
+                        "{}{label}{}",
+                        ctx.glyph("button.focus_l"),
+                        ctx.glyph("button.focus_r")
+                    ),
+                    Some("selected_bg"),
+                )
             } else {
-                (format!("[ {label} ]"), None)
+                (
+                    format!(
+                        "{} {label} {}",
+                        ctx.glyph("button.bracket_l"),
+                        ctx.glyph("button.bracket_r")
+                    ),
+                    None,
+                )
             }
         }
     };

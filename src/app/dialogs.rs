@@ -22,6 +22,7 @@ impl App {
             self.open_save_as_dialog();
             return false;
         };
+        self.sync_embedded_styles();
         match omaframe::model::save_file(&self.doc, &path) {
             Ok(()) => {
                 self.mark_saved(&path);
@@ -166,6 +167,7 @@ impl App {
     /// Save under a new path (dialog SaveAs confirm) and bind it.
     pub fn save_as_path(&mut self, path: PathBuf) -> bool {
         let abs = self.absolutize(&path);
+        self.sync_embedded_styles();
         match omaframe::model::save_file(&self.doc, &abs) {
             Ok(()) => {
                 self.file_path = Some(abs.clone());
