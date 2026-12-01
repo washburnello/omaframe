@@ -8,6 +8,7 @@
 pub mod model;
 pub mod config;
 pub mod draw;
+pub mod render;
 pub mod entity;
 pub mod theme;
 pub mod clipboard;

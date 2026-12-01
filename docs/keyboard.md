@@ -64,16 +64,38 @@ Update styles. Rows that cannot do anything right now are dimmed. Hover
 highlights a row, a click runs it, and a click outside (or `Esc`) closes the
 dropdown.
 
-`Settings` opens the options overlay: click a row to toggle it, right-click
-cycles it back, the ` close ` row (or `Esc`) closes it. Changes save
-immediately.
+`Settings` (a gear glyph on narrow bars) shows active while its panel is
+open and toggles it; the panel's ` close ` word or `Esc` closes it too. See
+"Settings panel" below.
 
 The menu bar adapts to its width. On wide terminals all labels and both
 `Settings` and `Quit` words show; on narrower bars the separators tighten,
 `Settings` becomes a gear glyph and `Quit` becomes a close glyph, and the
 trailing file actions clip before the tails do.
 
+## Settings panel
+
+`Settings` replaces the canvas box with the settings panel; menu, side panels
+and status line keep working. Rows are mouse-only: click flips a toggle,
+cycles a choice forward or runs an action, right-click cycles a choice back,
+the wheel scrolls the rows (and steps a number row under the pointer), and
+hovering a row puts its hint on the status line.
+
+A numeric row is a field while it is open:
+
+| Key | Action |
+|---|---|
+| digits | type the value (the first digit replaces it) |
+| `Backspace` | edit the value |
+| `Left` / `Right` | step the value within its range |
+| `Enter` | confirm |
+| `Esc` | cancel the edit (or close the panel when no field is open) |
+
+Everything else on the panel is a click; keys belong to a side-panel field
+whenever one holds the keyboard, and `Esc` only closes the panel when none
+does.
+
 ## See also
 
-- `docs/design-dock.md` — the menu bar and dropdown contract.
+- `docs/design-dock.md` — the menu bar, dropdown and Settings panel contract.
 - `docs/tools-spec.md` — what each tool does when you drag it.

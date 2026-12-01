@@ -75,9 +75,11 @@ impl NamedLayer {
 }
 ```
 
-The app paints, composes and exports **frame 0** in this phase; a hold at
-index 0 resolves to an empty canvas. Frames (§5.1) exist in the type and the
-file so later phases need no format change.
+One frame index drives every read: `App.frame` (always 0 — the frame tools
+paint into — until the timeline lands) is passed to compose, the node render
+walk, exports, picks and the clipboard. A hold at index 0 resolves to an empty
+canvas. Frames (§5.1) exist in the type and the file so the timeline phase
+needs no format change.
 
 Validation: `fg` is a theme variable name (`[a-z][a-z0-9_]*`); `bg` is the
 same or transparent (`None`, written as `null`); `ch` is at most one spacing
@@ -127,22 +129,33 @@ or NUL. Consequences:
 
 ```rust
 impl Document {
-    pub fn compose(&self, scratch: &Layer, x: i32, y: i32) -> Option<Cell>;
-    pub fn compose_with(&self, overlays: &[Layer], scratch: &Layer, x, y) -> Option<Cell>;
-    pub fn cell(&self, x: i32, y: i32) -> Option<Cell>; // committed only
-    pub fn cell_with(&self, overlays: &[Layer], x: i32, y: i32) -> Option<Cell>;
+    pub fn compose(&self, scratch: &Layer, x: i32, y: i32) -> Option<Cell>;        // frame 0
+    pub fn compose_at(&self, frame: u32, scratch: &Layer, x, y) -> Option<Cell>;
+    pub fn compose_with(&self, overlays: &[Layer], scratch: &Layer, x, y) -> Option<Cell>; // frame 0
+    pub fn compose_with_at(&self, frame: u32, overlays: &[Layer], scratch: &Layer, x, y) -> Option<Cell>;
+    /// The winning cell plus the layer it came from (scratch = active layer).
+    pub fn compose_layer_with_at(&self, frame: u32, overlays, scratch, x, y) -> Option<(usize, Cell)>;
+    pub fn cell(&self, x: i32, y: i32) -> Option<Cell>;                    // committed, frame 0
+    pub fn cell_at(&self, frame: u32, x: i32, y: i32) -> Option<Cell>;
+    pub fn cell_with(&self, overlays: &[Layer], x: i32, y: i32) -> Option<Cell>;      // frame 0
+    pub fn cell_with_at(&self, frame: u32, overlays: &[Layer], x, y) -> Option<Cell>;
+    pub fn is_continuation(&self, x, y) -> bool;                           // frame 0
+    pub fn is_continuation_with_at(&self, frame: u32, overlays, x, y) -> bool;
 }
 ```
 
 Order: `layers[0]` bottom → top layer → `scratch` topmost. Invisible layers
 are skipped. The first non-transparent cell from the top wins. There are no
-blend modes. Every layer read goes through its frame-0 cel (`cel(0)`).
+blend modes. Every layer read goes through its cel for the frame asked for
+(`cel(frame)`, which resolves holds).
 
-Widget art is a derived overlay: `widgets::render(doc)` builds one `Layer`
-per document layer, and `*_with` inserts it under that layer's own cells and
-above the layer beneath (hand paint wins over a widget). The TUI caches the
-overlay on the history generation plus a live resize preview; exporters build
-it per call. Widget art is never stored in cels.
+Node art is a derived overlay: `render::render_frame(doc, frame, source,
+preview, anim)` (§6) builds one `Layer` per document layer, and the `*_with`
+readers insert it under that layer's own cells and above the layer beneath —
+hand paint wins over a shape or a widget. The TUI caches the overlay on the
+history generation, the frame, the live resize previews, the style-library
+generation and the animation phase; exporters, the clipboard, flatten and
+picks build it per call. Node art is never stored in cels.
 
 ## 5. Undo
 
@@ -324,8 +337,9 @@ registry in `src/widgets/` and is never written into cels.
   `omarchy`**; missing/empty means `omarchy`. Stamping copies the picker
   style's full definition into `doc.styles`; on save every non-built-in style
   an instance uses is embedded under the top-level `styles` map. Exports
-  resolve embedded styles only. `widgets::render_with_library` is the app
-  path; `widgets::render` is the hermetic document path.
+  resolve embedded styles only. `render::render_frame` with the app's
+  `StyleSource` (embedded + library) is the canvas path; `render::overlays`
+  is the hermetic embedded-only path exporters and the CLI use.
 - History entries also snapshot `styles_before` for the
   `update widget styles from library` action (`History::commit_styles`).
 - A stamp creates one widget node on the active layer and, when a container
@@ -351,9 +365,34 @@ registry in `src/widgets/` and is never written into cels.
 - Rendering clamps `w`/`h` at `MAX_BAKE_DIM` (256) and caps list walks, so a
   hostile rect or list cannot allocate or loop without bound; 1×1 and huge
   rects render without panicking.
-- Shapes are typed, loaded and saved, but no tool creates them yet and none
-  render: a `box`/`oval`/`line` node in a file contributes no cells until the
-  shape phase.
+### 6.1 Render walk
+
+`render::render_frame` is the one walk every reader shares (canvas, export,
+clipboard copy, picks, content bounds). Per layer it draws the layer's nodes
+in z-order into the layer's overlay:
+
+- `Folder` draws nothing; it only carries children.
+- `Box` → `draw::draw_box(rect, style)`: `style` is `light` (default),
+  `heavy`, `double`, `rounded` or `ascii`; an unknown name is `light`.
+- `Oval` → `draw::draw_ellipse(rect)`: the slope-picked light ring, no
+  corners. The stored `style` is kept for a styled oval glyph set later.
+- `Line` → `draw::draw_line` between its two ends. `route: orthogonal` turns
+  along the longer axis first (so the bend is independent of end order); a
+  `straight` route between ends that differ on both axes falls back to that
+  elbow, because the light glyph set has no 45° characters. `arrow: true`
+  puts a head on the far end (`b`) pointing along the last leg (`▲ ▼ ◄ ►`,
+  `▼` for a zero-length line).
+- `Widget` → the kit art at its rect, with every property track sampled at
+  the frame: `hold` keeps the previous keyframe, `linear` ramps integer
+  values and holds everything else.
+
+A derived junction pass then joins the layer's shape cells (§9 of
+`tools-spec.md`). Layer cels are not part of the walk: callers compose them on
+top, so paint always wins, and a cel cell never feeds the junction pass.
+
+Shapes are still authored by hand in the file (no tool creates them yet —
+shape tools are a later phase), but they render and export like any other
+node. Zero-size bodies, duplicate ids and id 0 are loud load errors.
 
 ## 7. Unicode width
 
@@ -470,18 +509,26 @@ no autosave. The `.oframe` extension is enforced before reading.
 ## 9. Export
 
 The canvas is infinite: the export frame is `Document.grid` expanded to the
-content bounds (stored cells plus rendered widget art), never shrunk below it.
-Exports compose frame 0 only.
+content bounds (stored cells plus rendered node art), never shrunk below it.
+Every exporter takes the frame index it reads:
 
-- `.txt` (`export_txt`): for each row in the frame, compose each column
-  (`None` → space), emit nothing for a wide char's continuation guard, trim
-  trailing spaces, and drop fully empty trailing rows. No ANSI.
-- `.md` (`export_md`): `# name` plus a fenced `text` block of the same text.
-- `.ansi` (`export_ansi`): the same text with SGR escapes. Theme variables
-  concretize to `38;2`/`48;2` against the selected theme (defaults, live, or
-  `--theme PATH`). Clipboards prefer `wl-copy` and fall back to OSC52.
-- `export_selection(doc, rect)` uses the same row rules and does not clip to
-  the grid.
+- `.txt` (`export_txt(doc, frame)`): for each row in the frame, compose each
+  column (`None` → space), emit nothing for a wide char's continuation guard,
+  trim trailing spaces, and drop fully empty trailing rows. No ANSI.
+- `.md` (`export_md(doc, frame)`): `# name` plus a fenced `text` block of the
+  same text.
+- `.ansi` (`export_ansi(doc, frame, theme)`,
+  `export_ansi_in_rect(doc, frame, rect, theme)`): the same text with SGR
+  escapes. Theme variables concretize to `38;2`/`48;2` against the selected
+  theme (defaults, live, or `--theme PATH`). Clipboards prefer `wl-copy` and
+  fall back to OSC52.
+- `export_selection(doc, frame, rect)` uses the same row rules and does not
+  clip to the grid.
+- `content_bounds(doc, frame)` and `export_frame(doc, frame)` walk the same
+  frame.
+
+The CLI exports frame 0. Onion skinning (the persisted `onion_skin` option)
+is view-only: it never changes an export, a copy, a flatten or a pick.
 
 `EXPORT_MAX_CELLS` bounds a single export walk. The CLI checks it up front
 and fails loudly; the in-app exporters clamp.

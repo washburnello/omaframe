@@ -45,10 +45,10 @@ pub fn ensure_export_area(rect: &Rect) -> Result<(), super::ModelError> {
     Ok(())
 }
 
-fn export_rows(doc: &Document, x0: i32, y0: i32, w: u32, h: u32) -> Vec<String> {
+fn export_rows(doc: &Document, frame: u32, x0: i32, y0: i32, w: u32, h: u32) -> Vec<String> {
     // The canvas is infinite: cells outside content are spaces, and
     // `export_extent` bounds the walk and keeps extreme coords panic-free.
-    let overlays = crate::widgets::render(doc);
+    let overlays = crate::render::overlays(doc, frame);
     let (x_end, y_end) = export_extent(x0, y0, w, h);
     let mut lines = Vec::new();
     for y in y0..y_end {
@@ -56,10 +56,10 @@ fn export_rows(doc: &Document, x0: i32, y0: i32, w: u32, h: u32) -> Vec<String> 
         for x in x0..x_end {
             // Continuation guards emit nothing: the wide anchor already
             // occupies both terminal columns.
-            if doc.is_continuation_with(&overlays, x, y) {
+            if doc.is_continuation_with_at(frame, &overlays, x, y) {
                 continue;
             }
-            match doc.cell_with(&overlays, x, y) {
+            match doc.cell_with_at(frame, &overlays, x, y) {
                 Some(c) => line.push_str(&c.ch),
                 None => line.push(' '),
             }
@@ -97,8 +97,8 @@ fn trim_empty_rows(lines: &mut Vec<String>) {
 /// The canvas is infinite: [`Document::grid`] is only the new-file hint and
 /// the minimum export frame, never a boundary. Export expands the frame to
 /// fit content but never shrinks it below the grid.
-pub fn content_bounds(doc: &Document) -> Option<Rect> {
-    let overlays = crate::widgets::render(doc);
+pub fn content_bounds(doc: &Document, frame: u32) -> Option<Rect> {
+    let overlays = crate::render::overlays(doc, frame);
     let mut min_x = i32::MAX;
     let mut min_y = i32::MAX;
     let mut max_x = i32::MIN;
@@ -116,7 +116,7 @@ pub fn content_bounds(doc: &Document) -> Option<Rect> {
         if !nl.visible {
             continue;
         }
-        for e in nl.cel(0).entries() {
+        for e in nl.cel(frame).entries() {
             scan(e);
         }
         if let Some(overlay) = overlays.get(idx) {
@@ -138,12 +138,12 @@ pub fn content_bounds(doc: &Document) -> Option<Rect> {
 /// `(x0, y0, w, h)` with `w/h >= 1` whenever the grid is non-empty. Checked
 /// by [`ensure_export_area`] on CLI paths; the exporters clamp beyond
 /// [`EXPORT_MAX_CELLS`].
-pub fn export_frame(doc: &Document) -> (i32, i32, u32, u32) {
+pub fn export_frame(doc: &Document, frame: u32) -> (i32, i32, u32, u32) {
     let gw = doc.grid.0.min(i32::MAX as u32) as i64;
     let gh = doc.grid.1.min(i32::MAX as u32) as i64;
     let (mut x0, mut y0) = (0i64, 0i64);
     let (mut x1, mut y1) = (gw, gh);
-    if let Some(b) = content_bounds(doc) {
+    if let Some(b) = content_bounds(doc, frame) {
         x0 = x0.min(b.x as i64);
         y0 = y0.min(b.y as i64);
         x1 = x1.max(b.x as i64 + b.w as i64);
@@ -162,15 +162,15 @@ pub fn export_frame(doc: &Document) -> (i32, i32, u32, u32) {
 /// Plain-text export (`.txt`): characters only. Per row, `None` cells are
 /// spaces, trailing spaces are trimmed, fully empty trailing rows are
 /// skipped.
-pub fn export_txt(doc: &Document) -> String {
-    let (x0, y0, w, h) = export_frame(doc);
-    join_lines(export_rows(doc, x0, y0, w, h))
+pub fn export_txt(doc: &Document, frame: u32) -> String {
+    let (x0, y0, w, h) = export_frame(doc, frame);
+    join_lines(export_rows(doc, frame, x0, y0, w, h))
 }
 
 /// Plain-text export of one rect, unbounded like the infinite canvas (no
 /// grid clip); same row rules as [`export_txt`].
-pub fn export_selection(doc: &Document, rect: &Rect) -> String {
-    join_lines(export_rows(doc, rect.x, rect.y, rect.w, rect.h))
+pub fn export_selection(doc: &Document, frame: u32, rect: &Rect) -> String {
+    join_lines(export_rows(doc, frame, rect.x, rect.y, rect.w, rect.h))
 }
 
 /// Append `38;2;r;g;b` to `buf` without an intermediate `String`.
@@ -211,11 +211,11 @@ pub fn push_cell_escape(
 
 /// `.md` export: `# name` title plus a fenced `text` block. The name is
 /// sanitized so neither newlines nor backticks can break out of the fence.
-pub fn export_md(doc: &Document) -> String {
+pub fn export_md(doc: &Document, frame: u32) -> String {
     format!(
         "# {}\n```text\n{}```\n",
         sanitize_doc_name(&doc.name),
-        export_txt(doc)
+        export_txt(doc, frame)
     )
 }
 
@@ -223,15 +223,16 @@ pub fn export_md(doc: &Document) -> String {
 /// escapes. Every theme variable concretizes to `38;2`/`48;2` against
 /// `theme` (export is a snapshot in time). Lines reset with `\x1b[0m` after
 /// their last colored cell.
-pub fn export_ansi(doc: &Document, theme: &crate::theme::Theme) -> String {
-    let (fx, fy, fw, fh) = export_frame(doc);
-    export_ansi_in_rect(doc, &Rect::new(fx, fy, fw, fh), theme)
+pub fn export_ansi(doc: &Document, frame: u32, theme: &crate::theme::Theme) -> String {
+    let (fx, fy, fw, fh) = export_frame(doc, frame);
+    export_ansi_in_rect(doc, frame, &Rect::new(fx, fy, fw, fh), theme)
 }
 
 /// [`export_ansi`] clipped to `rect`, unbounded like the infinite canvas.
 /// Empty rects export empty.
 pub fn export_ansi_in_rect(
     doc: &Document,
+    frame: u32,
     rect: &Rect,
     theme: &crate::theme::Theme,
 ) -> String {
@@ -239,7 +240,7 @@ pub fn export_ansi_in_rect(
         return String::new();
     }
     let (x_end, y_end) = export_extent(rect.x, rect.y, rect.w, rect.h);
-    let overlays = crate::widgets::render(doc);
+    let overlays = crate::render::overlays(doc, frame);
     let mut lines = Vec::new();
     // One reused row buffer: no `String` per cell and no SGR `String` per
     // color run — escapes go straight into the line buffer.
@@ -249,10 +250,10 @@ pub fn export_ansi_in_rect(
         for x in rect.x..x_end {
             // Continuation guards emit nothing: the wide anchor already
             // occupies both terminal columns.
-            if doc.is_continuation_with(&overlays, x, y) {
+            if doc.is_continuation_with_at(frame, &overlays, x, y) {
                 continue;
             }
-            row.push(doc.cell_with(&overlays, x, y));
+            row.push(doc.cell_with_at(frame, &overlays, x, y));
         }
         // Trim trailing absent and erased cells before any escape is
         // emitted, so no row ends in a color reset.

@@ -10,6 +10,21 @@ use super::*;
 pub const DELETE_ARM_TIMEOUT_MS: u128 = 3000;
 
 impl App {
+    /// Toggle onion skinning. View-only: it never touches the document, an
+    /// export, the clipboard, flatten or a pick. Persisted as `onion_skin` in
+    /// the options file, so the Settings row and this button share one state.
+    pub fn toggle_onion(&mut self) {
+        self.options.onion_skin = !self.options.onion_skin;
+        if !cfg!(test) {
+            self.options.save();
+        }
+        self.set_status(if self.options.onion_skin {
+            "onion skin on · other layers dimmed"
+        } else {
+            "onion skin off"
+        });
+    }
+
     pub fn set_active_layer(&mut self, idx: usize) {
         // Entities carry their own layer, so the selection survives a paint
         // target change.

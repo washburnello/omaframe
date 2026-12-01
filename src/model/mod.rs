@@ -858,28 +858,39 @@ impl Document {
         self.active == idx
     }
 
-    /// Topmost visible non-transparent cell in the committed stack.
-    fn committed(&self, x: i32, y: i32) -> Option<Cell> {
+    /// Topmost visible non-transparent cell on `frame` in the committed stack.
+    fn committed_at(&self, frame: u32, x: i32, y: i32) -> Option<Cell> {
         for nl in self.layers.iter().rev() {
             if !nl.visible {
                 continue;
             }
-            if let Some(c) = nl.cel(0).get(x, y) {
+            if let Some(c) = nl.cel(frame).get(x, y) {
                 return Some(c);
             }
         }
         None
     }
 
-    /// Topmost visible cell including a derived widget overlay per layer.
+    /// [`Document::committed_at`] on frame 0 (the frame tools paint into).
+    fn committed(&self, x: i32, y: i32) -> Option<Cell> {
+        self.committed_at(0, x, y)
+    }
+
+    /// Topmost visible cell on `frame` including the derived node overlays.
     /// The overlay sits UNDER that layer's stored cells and ABOVE the layer
-    /// beneath, so hand paint always wins over a widget.
-    pub fn committed_with(&self, overlays: &[Layer], x: i32, y: i32) -> Option<Cell> {
+    /// beneath, so hand paint always wins over a shape or widget.
+    fn committed_with_at(
+        &self,
+        frame: u32,
+        overlays: &[Layer],
+        x: i32,
+        y: i32,
+    ) -> Option<Cell> {
         for (idx, nl) in self.layers.iter().enumerate().rev() {
             if !nl.visible {
                 continue;
             }
-            if let Some(c) = nl.cel(0).get(x, y) {
+            if let Some(c) = nl.cel(frame).get(x, y) {
                 return Some(c);
             }
             if let Some(c) = overlays.get(idx).and_then(|l| l.get(x, y)) {
@@ -889,18 +900,24 @@ impl Document {
         None
     }
 
-    /// Topmost visible non-transparent cell at `(x, y)`, with `scratch`
-    /// rendering above the top layer.
-    pub fn compose(&self, scratch: &Layer, x: i32, y: i32) -> Option<Cell> {
+    /// [`Document::committed_with_at`] on frame 0.
+    fn committed_with(&self, overlays: &[Layer], x: i32, y: i32) -> Option<Cell> {
+        self.committed_with_at(0, overlays, x, y)
+    }
+
+    /// Topmost visible cell on `frame` at `(x, y)`, with `scratch` rendering
+    /// above the top layer.
+    pub fn compose_at(&self, frame: u32, scratch: &Layer, x: i32, y: i32) -> Option<Cell> {
         if let Some(c) = scratch.get(x, y) {
             return Some(c);
         }
-        self.committed(x, y)
+        self.committed_at(frame, x, y)
     }
 
-    /// [`Document::compose`] with the derived widget overlays included.
-    pub fn compose_with(
+    /// [`Document::compose_at`] with the derived node overlays included.
+    pub fn compose_with_at(
         &self,
+        frame: u32,
         overlays: &[Layer],
         scratch: &Layer,
         x: i32,
@@ -909,32 +926,98 @@ impl Document {
         if let Some(c) = scratch.get(x, y) {
             return Some(c);
         }
-        self.committed_with(overlays, x, y)
+        self.committed_with_at(frame, overlays, x, y)
     }
 
-    /// Committed cell without scratch: what exporters and the eyedropper
-    /// read when no gesture is in flight.
+    /// Layer-qualified form of [`Document::compose_with_at`]: the layer the
+    /// winning cell came from. A scratch cell counts as the active layer's
+    /// live paint. Onion skinning reads the index to dim the rest.
+    pub fn compose_layer_with_at(
+        &self,
+        frame: u32,
+        overlays: &[Layer],
+        scratch: &Layer,
+        x: i32,
+        y: i32,
+    ) -> Option<(usize, Cell)> {
+        if let Some(c) = scratch.get(x, y) {
+            return Some((self.active(), c));
+        }
+        for (idx, nl) in self.layers.iter().enumerate().rev() {
+            if !nl.visible {
+                continue;
+            }
+            if let Some(c) = nl.cel(frame).get(x, y) {
+                return Some((idx, c));
+            }
+            if let Some(c) = overlays.get(idx).and_then(|l| l.get(x, y)) {
+                return Some((idx, c));
+            }
+        }
+        None
+    }
+
+    /// Topmost visible non-transparent cell at `(x, y)` on frame 0, with
+    /// `scratch` rendering above the top layer.
+    pub fn compose(&self, scratch: &Layer, x: i32, y: i32) -> Option<Cell> {
+        self.compose_at(0, scratch, x, y)
+    }
+
+    /// [`Document::compose`] with the derived node overlays included.
+    pub fn compose_with(
+        &self,
+        overlays: &[Layer],
+        scratch: &Layer,
+        x: i32,
+        y: i32,
+    ) -> Option<Cell> {
+        self.compose_with_at(0, overlays, scratch, x, y)
+    }
+
+    /// Committed cell on frame 0 without scratch: what exporters and the
+    /// eyedropper read when no gesture is in flight.
     pub fn cell(&self, x: i32, y: i32) -> Option<Cell> {
         self.committed(x, y)
     }
 
-    /// [`Document::cell`] with the derived widget overlays included.
+    /// Committed cell on `frame` without scratch.
+    pub fn cell_at(&self, frame: u32, x: i32, y: i32) -> Option<Cell> {
+        self.committed_at(frame, x, y)
+    }
+
+    /// [`Document::cell_at`] with the derived node overlays included.
+    pub fn cell_with_at(&self, frame: u32, overlays: &[Layer], x: i32, y: i32) -> Option<Cell> {
+        self.committed_with_at(frame, overlays, x, y)
+    }
+
+    /// [`Document::cell`] with the derived node overlays included.
     pub fn cell_with(&self, overlays: &[Layer], x: i32, y: i32) -> Option<Cell> {
         self.committed_with(overlays, x, y)
     }
 
     /// True when `(x, y)` is the continuation guard of a wide char anchored
-    /// at `(x - 1, y)` in the committed view.
+    /// at `(x - 1, y)` in the committed view of frame 0.
     pub fn is_continuation(&self, x: i32, y: i32) -> bool {
         x.checked_sub(1)
             .is_some_and(|px| matches!(self.committed(px, y), Some(c) if c.width() >= 2))
     }
 
-    /// Overlay-aware form of [`Document::is_continuation`].
-    pub fn is_continuation_with(&self, overlays: &[Layer], x: i32, y: i32) -> bool {
+    /// Overlay-aware form of [`Document::is_continuation`] on `frame`.
+    pub fn is_continuation_with_at(
+        &self,
+        frame: u32,
+        overlays: &[Layer],
+        x: i32,
+        y: i32,
+    ) -> bool {
         x.checked_sub(1).is_some_and(|px| {
-            matches!(self.committed_with(overlays, px, y), Some(c) if c.width() >= 2)
+            matches!(self.committed_with_at(frame, overlays, px, y), Some(c) if c.width() >= 2)
         })
+    }
+
+    /// Overlay-aware form of [`Document::is_continuation`] on frame 0.
+    pub fn is_continuation_with(&self, overlays: &[Layer], x: i32, y: i32) -> bool {
+        self.is_continuation_with_at(0, overlays, x, y)
     }
 
     /// Node with stable id `id`.
@@ -1314,7 +1397,7 @@ mod tests {
 
         let back = load_json(&saved).expect("load");
         assert_eq!(doc, back);
-        assert_eq!(export_txt(&doc), export_txt(&back));
+        assert_eq!(export_txt(&doc, 0), export_txt(&back, 0));
         let styled = back.cell(1, 2).expect("styled cell");
         assert!(styled.bold && styled.italic);
         assert_eq!(saved, save_json(&back).expect("resave"));
@@ -1406,7 +1489,7 @@ mod tests {
         assert_eq!(doc.cursor_step_x(0, 1, -1), 0);
 
         // Export skips the guard rather than padding a space.
-        let txt = export_txt(&doc);
+        let txt = export_txt(&doc, 0);
         assert_eq!(txt.lines().nth(1), Some("   漢"));
     }
 
@@ -1416,21 +1499,21 @@ mod tests {
         let expected = include_str!("../../testdata/demo.txt");
         assert_eq!(doc.grid, (40, 12));
         assert_eq!(doc.layers.len(), 2);
-        assert_eq!(export_txt(&doc), expected);
+        assert_eq!(export_txt(&doc, 0), expected);
         let back = load_json(&save_json(&doc).expect("save")).expect("reload");
-        assert_eq!(export_txt(&back), expected);
+        assert_eq!(export_txt(&back, 0), expected);
     }
 
     #[test]
     fn content_bounds_and_expanded_export_frame() {
         let mut doc = Document::new("t", 80, 24);
-        assert_eq!(content_bounds(&doc), None);
+        assert_eq!(content_bounds(&doc, 0), None);
         doc.active_layer_mut().set(2, 3, cell("x", 7, -1));
-        assert_eq!(content_bounds(&doc), Some(Rect::new(2, 3, 1, 1)));
+        assert_eq!(content_bounds(&doc, 0), Some(Rect::new(2, 3, 1, 1)));
         // Content beyond and before the grid expands the export frame.
         doc.active_layer_mut().set(100, 50, cell("y", 7, -1));
         doc.active_layer_mut().set(-4, -2, cell("z", 7, -1));
-        let txt = export_txt(&doc);
+        let txt = export_txt(&doc, 0);
         let lines: Vec<&str> = txt.lines().collect();
         assert_eq!(lines.len(), 53, "rows -2..=50");
         assert!(lines[0].starts_with('z'));
@@ -1439,23 +1522,23 @@ mod tests {
         for nl in &mut doc.layers {
             nl.visible = false;
         }
-        assert_eq!(content_bounds(&doc), None);
+        assert_eq!(content_bounds(&doc, 0), None);
     }
 
     #[test]
     fn ansi_export_strips_back_to_txt() {
         let doc = load_json(include_str!("../../testdata/demo.oframe")).expect("demo");
-        let ansi = export_ansi(&doc, &crate::theme::defaults());
+        let ansi = export_ansi(&doc, 0, &crate::theme::defaults());
         assert!(ansi.contains("\x1b["), "expected SGR codes");
-        assert_eq!(strip_sgr(&ansi), export_txt(&doc));
+        assert_eq!(strip_sgr(&ansi), export_txt(&doc, 0));
         // Selection export strips to the plain selection.
         let rect = Rect::new(6, 0, 8, 1);
         assert_eq!(
-            strip_sgr(&export_ansi_in_rect(&doc, &rect, &crate::theme::defaults())),
-            export_selection(&doc, &rect)
+            strip_sgr(&export_ansi_in_rect(&doc, 0, &rect, &crate::theme::defaults())),
+            export_selection(&doc, 0, &rect)
         );
         assert_eq!(
-            export_ansi_in_rect(&doc, &Rect::new(0, 0, 0, 5), &crate::theme::defaults()),
+            export_ansi_in_rect(&doc, 0, &Rect::new(0, 0, 0, 5), &crate::theme::defaults()),
             ""
         );
     }

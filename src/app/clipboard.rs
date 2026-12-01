@@ -81,7 +81,7 @@ impl App {
                 }
             }
         } else {
-            match omaframe::model::content_bounds(&self.doc) {
+            match omaframe::model::content_bounds(&self.doc, self.frame) {
                 Some(b) => b,
                 None => {
                     self.set_status("nothing to copy");
@@ -101,7 +101,7 @@ impl App {
             for x in bbox.x..x_end {
                 let picked = lookup.get(&(x, y)).cloned().or_else(|| {
                     (!from_selection)
-                        .then(|| self.doc.cell_with(&overlays, x, y))
+                        .then(|| self.doc.cell_with_at(self.frame, &overlays, x, y))
                         .flatten()
                 });
                 line.push(picked.map(|c| StyledChar {
@@ -381,8 +381,8 @@ impl App {
     /// the Edit menu export.
     pub fn export_clipboard_text(&mut self) {
         let txt = match self.sel.bbox() {
-            Some(r) => omaframe::model::export_selection(&self.doc, &r),
-            None => omaframe::model::export_txt(&self.doc),
+            Some(r) => omaframe::model::export_selection(&self.doc, self.frame, &r),
+            None => omaframe::model::export_txt(&self.doc, self.frame),
         };
         match omaframe::clipboard::copy_text(&txt) {
             Ok(method) => self.set_status(format!("exported ({method})")),

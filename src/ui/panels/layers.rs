@@ -60,6 +60,25 @@ pub fn hit_layers(
     Some(LayerHit::Body(idx))
 }
 
+/// Title-bar onion-skin button, left of the reorder arrows. One cell plus
+/// the cell to its right, like the arrows.
+pub fn hit_layer_onion(areas: &LayoutAreas, col: u16, row: u16) -> bool {
+    if areas.layer_rows.height == 0 {
+        return false;
+    }
+    let top_y = areas.layer_rows.y.saturating_sub(1);
+    if row != top_y {
+        return false;
+    }
+    let left = areas.layer_rows.x.saturating_sub(1);
+    let total = areas.layer_rows.width.saturating_add(2);
+    if total < 20 {
+        return false;
+    }
+    let onion_x = left + total - 8;
+    col == onion_x || col == onion_x.saturating_add(1)
+}
+
 /// Title-bar reorder arrows: `Some(1)` moves the active layer up the stack,
 /// `Some(-1)` down. Each glyph's hit includes the cell to its right.
 pub fn hit_layer_reorder(areas: &LayoutAreas, col: u16, row: u16) -> Option<i32> {
@@ -108,27 +127,36 @@ pub fn layers_content_w(areas: &LayoutAreas, _n_layers: usize) -> usize {
     (areas.layer_rows.width as usize).saturating_sub(1)
 }
 
-/// Layers title with the reorder arrows: `╭─┐Layers┌───┐↑ ↓┌─╮`. Each arrow's
-/// following cell is painted so the wide right half is not a hole. Narrow
-/// frames fall back to the plain title.
-fn layers_top(w: usize, t: &theme::Theme) -> Line<'static> {
+/// Layers title with the onion button and the reorder arrows:
+/// `╭─┐Layers┌───┐◧ ↑ ↓┌─╮`. The onion button is `accent` while skinning is
+/// on and dim (`dark_foreground`) while off; each button's following cell is
+/// painted so its right half is not a hole. Narrow frames fall back to the
+/// plain title.
+fn layers_top(w: usize, t: &theme::Theme, onion: bool) -> Line<'static> {
     let total = w + 2;
     if total < 20 {
         return tools_top(w, "Layers", t);
     }
     let edge = Style::default().fg(tool_var(t, "yellow"));
     let title_style = Style::default().fg(tool_var(t, "light_foreground"));
-    let arrow = Style::default()
-        .fg(tool_var(t, "foreground"))
-        .bg(tool_var(t, "background"));
+    let button = |fg: Style| fg.bg(tool_var(t, "background"));
+    let arrow = button(Style::default().fg(tool_var(t, "foreground")));
+    let onion_ink = if onion {
+        Style::default().fg(t.accent)
+    } else {
+        Style::default().fg(tool_var(t, "dark_foreground"))
+    };
+    let onion_style = button(onion_ink);
     let edge_bg = edge.bg(tool_var(t, "background"));
     let title = "Layers";
-    let close_at = total - 7;
+    let close_at = total - 9;
     let fill_n = close_at.saturating_sub(3 + title.len() + 1);
     Line::from(vec![
         Span::styled("╭─┐", edge),
         Span::styled(title, title_style),
         Span::styled(format!("┌{}┐", "─".repeat(fill_n)), edge),
+        Span::styled("\u{F24D}", onion_style),
+        Span::styled(" ", onion_style),
         Span::styled("\u{F062}", arrow),
         Span::styled(" ", arrow),
         Span::styled("\u{F063}", arrow),
@@ -149,7 +177,7 @@ pub(crate) fn render_layers_panel(f: &mut Frame, areas: &LayoutAreas, app: &App,
     draw_box(
         f,
         outer,
-        layers_top(w, t),
+        layers_top(w, t, app.options.onion_skin),
         Style::default().fg(tool_var(t, "yellow")),
         tools_bottom(w, t),
     );

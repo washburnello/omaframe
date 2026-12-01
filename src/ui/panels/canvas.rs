@@ -129,12 +129,13 @@ fn canvas_bottom(w: usize, size: Option<(u32, u32)>, t: &theme::Theme) -> Line<'
 
 fn is_guard(
     doc: &omaframe::model::Document,
+    frame: u32,
     overlays: &[omaframe::model::Layer],
     scratch: &omaframe::model::Layer,
     x: i32,
     y: i32,
 ) -> bool {
-    if doc.is_continuation_with(overlays, x, y) {
+    if doc.is_continuation_with_at(frame, overlays, x, y) {
         return true;
     }
     // Scratch-side wide anchors (pencil typing CJK before commit).
@@ -146,6 +147,44 @@ fn is_guard(
         }
     }
     false
+}
+
+/// One canvas cell's paint source: the glyph plus whether onion skinning
+/// dims it (a layer that is not the active one, or a ghost frame).
+struct Source {
+    cell: model::Cell,
+    dim: bool,
+}
+
+/// Where the canvas paints `(x, y)`: the current frame first, then the onion
+/// ghosts under it. `None` outside every frame's content; a ghost's wide
+/// character is skipped by the caller's emitted-glyph guard.
+fn cell_source(
+    app: &App,
+    overlays: &[model::Layer],
+    ghosts: &[(u32, Vec<model::Layer>)],
+    blank: &model::Layer,
+    x: i32,
+    y: i32,
+) -> Option<Source> {
+    if let Some((layer, cell)) =
+        app.doc
+            .compose_layer_with_at(app.frame, overlays, &app.scratch, x, y)
+    {
+        return Some(Source {
+            cell,
+            dim: app.options.onion_skin && layer != app.doc.active(),
+        });
+    }
+    for (frame, ghost) in ghosts {
+        if let Some((_, cell)) = app
+            .doc
+            .compose_layer_with_at(*frame, ghost, blank, x, y)
+        {
+            return Some(Source { cell, dim: true });
+        }
+    }
+    None
 }
 
 pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) {
@@ -188,13 +227,24 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
     };
     let mut lines: Vec<Line> = Vec::with_capacity(ch as usize);
     let overlays = app.widget_overlays();
+    let ghosts = app.onion_ghosts();
+    let blank = model::Layer::new();
+    // Onion skinning re-inks every cell outside the active layer (and every
+    // ghost frame) to this dim role, keeping the glyph.
+    let dim_ink = PaintColor::theme("dark_foreground");
     let builder_guides = app.builder_guides();
     for dy in 0..ch {
         let doc_y = app.viewport.1 + dy;
         let mut spans: Vec<Span> = Vec::new();
+        // The previous column emitted a wide glyph, so this one is its guard.
+        let mut wide_skip = false;
         for dx in 0..cw {
             let doc_x = app.viewport.0 + dx;
-            if is_guard(&app.doc, &overlays, &app.scratch, doc_x, doc_y) {
+            if wide_skip {
+                wide_skip = false;
+                continue;
+            }
+            if is_guard(&app.doc, app.frame, &overlays, &app.scratch, doc_x, doc_y) {
                 // The wide anchor normally occupies both terminal columns.
                 // When that anchor is clipped off the left edge there is no
                 // emitted span to cover this column, so render a blank to
@@ -220,24 +270,30 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
                 .scratch
                 .get_raw(doc_x, doc_y)
                 .is_some_and(|c| c.is_transparent());
-            let composed = app.doc.compose_with(&overlays, &app.scratch, doc_x, doc_y);
-            let mut st = match &composed {
-                Some(c) => theme::cell_style(&c.fg, c.bg.as_ref(), t, app.preview_dark),
+            let source = cell_source(app, &overlays, &ghosts, &blank, doc_x, doc_y);
+            let mut st = match &source {
+                Some(src) if src.dim => {
+                    theme::cell_style(&dim_ink, None, t, app.preview_dark)
+                }
+                Some(src) => {
+                    theme::cell_style(&src.cell.fg, src.cell.bg.as_ref(), t, app.preview_dark)
+                }
                 None => empty_style,
             };
             // Text-tool attributes (Bold/Italic toggles) ride on the cell.
-            if let Some(c) = &composed {
-                if c.bold {
+            if let Some(src) = &source {
+                if src.cell.bold {
                     st = st.add_modifier(Modifier::BOLD);
                 }
-                if c.italic {
+                if src.cell.italic {
                     st = st.add_modifier(Modifier::ITALIC);
                 }
             }
-            // Guides show through only where the cell is empty; vertical
-            // wins the crossing.
-            let glyph = match &composed {
-                Some(c) => c.ch.clone(),
+            // Guides show through only where the cell is empty and the
+            // origin guides are on; vertical wins the crossing.
+            let mut glyph = match &source {
+                Some(src) => src.cell.ch.clone(),
+                None if !app.options.origin_guides => " ".to_string(),
                 None => {
                     if dx as i64 == v_rule && v_rule >= 0 && v_rule < cw as i64 {
                         st = ruler_style;
@@ -250,14 +306,6 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
                     }
                 }
             };
-            // Right-edge wide char (`dx == cw-1`): a width-2 glyph would
-            // clip into the panel border / wrap the row, so ellipsize it
-            // to a single-cell `…` (styles preserved).
-            let mut glyph = if dx == cw - 1 && model::is_wide(&glyph) {
-                "…".to_string()
-            } else {
-                glyph
-            };
             // Builder guides: repeat gutters outside the art bbox, and the
             // text-slot outlines (drawn only where the cell is otherwise
             // empty).
@@ -268,13 +316,13 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
                     && doc_x == guides.bbox.x.saturating_sub(2);
                 let col_hit = guides.cols.contains(&doc_x)
                     && doc_y == guides.bbox.y.saturating_sub(2);
-                if row_hit && !composed.is_some() {
+                if row_hit && source.is_none() {
                     glyph = "▐".to_string();
                     st = accent;
-                } else if col_hit && !composed.is_some() {
+                } else if col_hit && source.is_none() {
                     glyph = "▄".to_string();
                     st = accent;
-                } else if composed.is_none() {
+                } else if source.is_none() {
                     for slot in &guides.slots {
                         let on_v = (doc_x == slot.x || doc_x == slot.right())
                             && doc_y >= slot.y
@@ -335,12 +383,22 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
                     Style::default().fg(t.accent).add_modifier(Modifier::BOLD)
                 };
             }
+            // A width-2 glyph occupies the next column too: skip its guard
+            // span, or ellipsize it at the right edge so it cannot clip into
+            // the panel border / wrap the row (styles preserved).
+            if model::is_wide(&glyph) {
+                if dx == cw - 1 {
+                    glyph = "…".to_string();
+                } else {
+                    wide_skip = true;
+                }
+            }
             spans.push(Span::styled(glyph, st));
         }
         lines.push(Line::from(spans));
     }
     f.render_widget(Paragraph::new(lines), areas.canvas);
-    let size = model::content_bounds(&app.doc).map(|b| (b.w, b.h));
+    let size = model::content_bounds(&app.doc, app.frame).map(|b| (b.w, b.h));
     draw_box(
         f,
         outer,
@@ -476,4 +534,3 @@ mod tests {
         assert_eq!(hit_canvas(&areas, &app, sx, sy), Some((2, 5)));
     }
 }
-

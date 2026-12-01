@@ -4,7 +4,7 @@
 with real terminal characters, real ANSI colors, and real terminal
 constraints (fixed cell grid, monospace, Nerd Font glyphs).
 
-Omarchy-first. Mouse-only for now, with the Edit menu and Settings overlay
+Omarchy-first. Mouse-only for now, with the Edit menu and the Settings panel
 carrying the actions; text fields keep normal field editing.
 
 > Fork of [lewish/asciiflow](https://github.com/lewish/asciiflow),

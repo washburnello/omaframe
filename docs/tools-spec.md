@@ -3,6 +3,8 @@
 How the shipped tools rasterize, snap and commit. The tool list is
 `Tool` in `src/app.rs`; rasterizers live in `src/draw.rs`, entity
 detection in `src/entity.rs`, and per-tool gesture state in `src/app.rs`.
+Shape nodes draw through the same rasterizers in `src/render.rs` (§9.1): a
+file can carry boxes, ovals and lines before any tool creates them.
 
 ## 0. Cross-tool contract
 
@@ -402,6 +404,30 @@ Limits and scope:
   moved cells are not protected: normalization re-glyphs carried junctions
   around both the vacated and landed perimeters (§7.6).
 
+### 9.1 Derived node junctions
+
+Shape nodes (boxes, ovals, lines) meet each other in the render walk, not in
+the document: `render::render_frame` derives the junction glyphs per layer
+after drawing that layer's nodes, so nothing here is ever stored. The same
+`connect` / `connection_glyph` tables as §9 are used.
+
+- **Scope.** Only cells whose topmost contributor is a shape node take part.
+  A cell a widget painted over, and every painted cel, is never re-glyphed;
+  layer cels are composed on top afterwards and paint wins.
+- **Crossings.** Two lines crossing on the same cell normalize to `┼` (a T
+  join when one ends there: `┬ ┴ ├ ┤`).
+- **Lines are shapes.** A line end that touches (is adjacent to, or lands on)
+  a box/oval/line perimeter binds on that perimeter cell: the perimeter gains
+  the arm facing the line and becomes `├ ┤ ┬ ┴` (or part of `┼`). A line end
+  that merely points at another line's middle binds the same way.
+- **Borders merge.** Light borders that abut merge exactly like the pencil's
+  snap: perpendicular light glyphs that touch join; two parallel runs one
+  cell apart stay doubled.
+- **Never rewritten.** Heavy, double, rounded and ASCII glyphs and arrowheads
+  are outside the light set, so they keep their shape. Attachments are
+  geometric: a line's ends are plain coordinates, so "attached" simply means
+  the end cell touches the perimeter on that frame.
+
 ## 10. Undo commit points
 
 One gesture pushes at most one entry, at release (or on commit keys).
@@ -441,7 +467,7 @@ object's layer wins over its art. Undo snapshots the whole node list.
 
 ```
 src/widgets/
-  mod.rs        registry + public API (cells_for, render, flatten, aliases)
+  mod.rs        registry + public API (cells_for, widget cells, flatten, aliases)
   schema.rs     Field/FieldType/ListItem, per-kind field tables, normalize_props
   skin.rs       Skin (glyph slots + role map), Style, built-in "omarchy"
   style.rs      StyleDef (on-disk overrides), StyleLibrary, StyleSource resolver
@@ -450,8 +476,9 @@ src/widgets/
   migrate.rs    legacy catalog + bake, v1/v2 record migration
 ```
 
-Public paths (`omaframe::widgets::render`, `cells_for`, `default_props`,
-`min_size`, …) are re-exported from `mod.rs`, so callers did not move.
+Public paths (`omaframe::widgets::widget_cells_with`, `cells_for`,
+`default_props`, `min_size`, …) are re-exported from `mod.rs`. The per-layer
+overlay walk itself lives in `omaframe::render` (§9.1).
 
 ### 11.2 The kit
 
@@ -532,9 +559,9 @@ letters, digits, `-` and `_`.
 
 Resolution order is **document-embedded styles → user library → built-in
 `omarchy`**. `StyleSource { embedded, library }` implements it and
-`render_with_library`/`widget_cells_with`/`flatten_patches_with` take it. The
-app overlay cache key includes the style-library generation, so a reload
-retints every widget.
+`render::render_frame`, `widget_cells_with` and `flatten_patches_with` take
+it. The app overlay cache key includes the style-library generation, so a
+reload retints every widget.
 
 Per instance, `style_set` names the style; missing or `omarchy` is the
 built-in. Stamping writes the picker's style, pins no `fg`/`bg` props (the

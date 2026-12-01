@@ -99,10 +99,10 @@ pub struct ScrollDrag {
     pub tr0: usize,
 }
 
-/// Cache key: history generation, live widget previews, the style library
-/// generation (a reload can retint every widget) and the animation phase
-/// (`None` while nothing moves, so a static document never rebuilds).
-type OverlayKey = (u64, Vec<(u32, Rect)>, u64, Option<u64>);
+/// Cache key: history generation, frame, live widget previews, the style
+/// library generation (a reload can retint every widget) and the animation
+/// phase (`None` while nothing moves, so a static document never rebuilds).
+type OverlayKey = (u64, u32, Vec<(u32, Rect)>, u64, Option<u64>);
 
 /// Derived widget overlays, cached on the history generation and the live
 /// widget previews. Rendering only: never saved, never a source of truth.
@@ -117,6 +117,7 @@ impl OverlayCache {
     fn get(
         &self,
         generation: u64,
+        frame: u32,
         style_generation: u64,
         preview: &[(u32, Rect)],
         phase: Option<u64>,
@@ -124,10 +125,18 @@ impl OverlayCache {
         doc: &Document,
         styles: &StyleLibrary,
     ) -> std::cell::Ref<'_, Vec<Layer>> {
-        let key = Some((generation, preview.to_vec(), style_generation, phase));
+        let key = Some((generation, frame, preview.to_vec(), style_generation, phase));
         if *self.key.borrow() != key {
-            *self.layers.borrow_mut() =
-                omaframe::widgets::render_with_library_anim(doc, styles, preview, anim);
+            *self.layers.borrow_mut() = omaframe::render::render_frame(
+                doc,
+                frame,
+                omaframe::widgets::StyleSource {
+                    embedded: &doc.styles,
+                    library: Some(styles),
+                },
+                preview,
+                anim,
+            );
             *self.key.borrow_mut() = key;
         }
         self.layers.borrow()
@@ -166,6 +175,12 @@ pub struct App {
     /// Last rendered canvas size in cells (refreshed every frame by
     /// [`App::ensure_cursor_visible`]): the fill bucket's screen clamp.
     pub visible: (i32, i32),
+    /// Frame index the canvas, exports and picks read. The app edits frame 0
+    /// until the timeline lands; node props still sample at this frame.
+    pub frame: u32,
+    /// Pointer is over the Layers title-bar onion button (status hint).
+    /// Onion skinning itself lives in [`Options::onion_skin`](crate::options).
+    pub onion_hover: bool,
     pub palette_tab: usize,
     pub palette_scroll: usize,
     pub glyph_category: usize,
@@ -331,9 +346,14 @@ pub struct App {
     anim_start: Instant,
     /// Edit dropdown (the mouse-only action menu).
     pub edit_menu: Option<EditMenu>,
-    /// Settings overlay.
+    /// Settings panel open (it replaces the canvas box).
     pub options_open: bool,
-    pub options_sel: usize,
+    /// Settings panel state: selected section, row scroll, the live numeric
+    /// edit and the hovered row's id (status-line hint).
+    pub settings_section: usize,
+    pub settings_scroll: usize,
+    pub settings_edit: Option<crate::options::SettingsEdit>,
+    pub settings_hover: Option<&'static str>,
 }
 
 impl App {
@@ -358,6 +378,9 @@ impl App {
                 "click-drag draws · wheel scrolls · middle-drag pans · right-click picks".to_string()
             }
         };
+        // Tests never read the user's config: stored options, panel sizes or a
+        // style library would change layouts and renders under them.
+        let options = if cfg!(test) { Options::default() } else { Options::load() };
         Self {
             doc,
             history: History::new(),
@@ -374,6 +397,8 @@ impl App {
             cursor: (0, 0),
             viewport: (0, 0),
             visible: (80, 24),
+            frame: 0,
+            onion_hover: false,
             palette_tab,
             palette_scroll: 0,
             glyph_category: 0,
@@ -406,7 +431,7 @@ impl App {
             widgets_scroll: 0,
             widgets_search: String::new(),
             widgets_search_focused: false,
-            widget_style: omaframe::widgets::BUILTIN_STYLE.to_string(),
+            widget_style: options.widget_style.clone(),
             styles: if cfg!(test) { StyleLibrary::default() } else { StyleLibrary::load() },
             style_generation: 1,
             style_edit: None,
@@ -455,7 +480,10 @@ impl App {
             anim_start: Instant::now(),
             edit_menu: None,
             options_open: false,
-            options_sel: 0,
+            settings_section: 0,
+            settings_scroll: 0,
+            settings_edit: None,
+            settings_hover: None,
         }
     }
 
@@ -512,6 +540,7 @@ impl App {
         };
         self.overlay_cache.get(
             self.history.generation(),
+            self.frame,
             self.style_generation,
             &self.widget_preview,
             phase,
@@ -521,10 +550,46 @@ impl App {
         )
     }
 
-    /// Uncached overlays resolved through the style library (composition,
-    /// picks, copy and flatten).
+    /// Uncached overlays for the current frame resolved through the style
+    /// library (composition, picks, copy and flatten).
     pub fn styled_overlays(&self) -> Vec<Layer> {
-        omaframe::widgets::render_with_library(&self.doc, &self.styles, &[])
+        omaframe::render::render_frame(
+            &self.doc,
+            self.frame,
+            self.style_source(),
+            &[],
+            None,
+        )
+    }
+
+    /// Frames the onion skin ghosts under the current one (previous, then
+    /// next), or empty while the toggle is off or the document has a single
+    /// frame. Each ghost carries its own node overlays.
+    pub fn onion_ghosts(&self) -> Vec<(u32, Vec<Layer>)> {
+        if !self.options.onion_skin || self.doc.frames.len() < 2 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for frame in [
+            self.frame.checked_sub(1),
+            self.frame.checked_add(1),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if frame == self.frame || frame as usize >= self.doc.frames.len() {
+                continue;
+            }
+            let overlays = omaframe::render::render_frame(
+                &self.doc,
+                frame,
+                self.style_source(),
+                &self.widget_preview,
+                None,
+            );
+            out.push((frame, overlays));
+        }
+        out
     }
 
     /// Live canvas animation: the clock, the phase the overlay cache keys on
@@ -559,6 +624,13 @@ impl App {
         if self.resize_hover.is_some() || self.resize_drag.is_some() {
             return Some("drag to resize · double-click resets".to_string());
         }
+        // The Settings panel keeps the side panels live, so its own row hints
+        // sit alongside theirs.
+        if self.options_open {
+            if let Some(hint) = self.settings_hint() {
+                return Some(hint.to_string());
+            }
+        }
         if self.file_hover {
             let hint = if self.template.is_some() || self.builder.is_some() {
                 "click to rename"
@@ -570,13 +642,19 @@ impl App {
         if let Some(name) = &self.colors_hover {
             return Some(format!("{name} · left-click fg · right-click bg"));
         }
+        if self.onion_hover {
+            return Some(if self.options.onion_skin {
+                "onion skin on · click to show every layer".to_string()
+            } else {
+                "onion skin · click to dim other layers".to_string()
+            });
+        }
         self.hover_hint()
     }
 
     fn overlay_open(&self) -> bool {
         self.file_dialog.is_some()
             || self.unsaved.is_some()
-            || self.options_open
             || self.edit_menu.is_some()
             || self.browser.is_some()
     }
@@ -686,34 +764,6 @@ impl App {
         let max = total_rows.saturating_sub(visible.max(1));
         let next = *scroll as i32 + dir;
         *scroll = next.clamp(0, max as i32) as usize;
-    }
-
-    pub fn open_options(&mut self) {
-        self.options_open = true;
-        self.options_sel = 0;
-    }
-
-    pub fn options_close(&mut self) {
-        self.options_open = false;
-    }
-
-    pub fn options_hover(&mut self, idx: Option<usize>) {
-        if let Some(idx) = idx {
-            self.options_sel = idx;
-        }
-    }
-
-    /// Cycle the row under the press and persist the result. Left-click
-    /// cycles forward, right-click backwards.
-    pub fn options_activate(&mut self, idx: usize, dir: i32) {
-        let rows = self.options.rows();
-        let Some(row) = rows.get(idx) else { return };
-        self.options_sel = idx;
-        self.options.cycle(row.id, dir);
-        // Tests skip the write so they never touch the developer's config.
-        if !cfg!(test) {
-            self.options.save();
-        }
     }
 
     /// Press on a draggable panel border. A second press on the same border

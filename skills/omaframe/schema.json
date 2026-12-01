@@ -264,11 +264,11 @@
         "h": {"type": "integer", "minimum": 1},
         "a": {
           "$ref": "#/$defs/point",
-          "description": "Line start end."
+          "description": "Line start end. Ends are plain cells; an end that touches (or lands on) a light box/oval/line perimeter binds to it in the derived junction pass."
         },
         "b": {
           "$ref": "#/$defs/point",
-          "description": "Line finish end."
+          "description": "Line finish end. The optional arrowhead draws here."
         },
         "arrow": {
           "type": "boolean",
@@ -278,11 +278,11 @@
         "route": {
           "enum": ["orthogonal", "straight"],
           "default": "orthogonal",
-          "description": "Line only: axis-aligned elbow (default) or one diagonal run."
+          "description": "Line only: orthogonal is the axis-aligned elbow, turning along the longer axis first (default). straight falls back to that elbow when the ends differ on both axes, because the light glyph set has no 45-degree characters."
         },
         "style": {
           "type": "string",
-          "description": "Box/oval/line glyph set: light (default), heavy, double, rounded or ascii."
+          "description": "Shape glyph set: light (default), heavy, double, rounded or ascii. Boxes honour it; an oval outline is the light ring and a line draws light glyphs, so other names are kept for a later styled set."
         },
         "kind": {
           "type": "string",

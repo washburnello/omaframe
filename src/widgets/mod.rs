@@ -26,7 +26,7 @@ pub mod template;
 
 use std::collections::{BTreeMap, HashSet};
 
-use crate::model::{Cell, Document, Layer, Node, PaintColor, PropValue, Rect, WidgetBody};
+use crate::model::{Cell, Document, Layer, Node, PaintColor, PropValue, WidgetBody};
 
 use cellbuf::{Border, CellBuf};
 use skin::Skin;
@@ -837,106 +837,6 @@ pub fn widget_cells_styled_anim(
             )
         })
         .collect()
-}
-
-/// Derived overlay per document layer: `overlays[i]` holds layer `i`'s
-/// widget art. Never persisted. Uses the document's embedded styles only, so
-/// exports are hermetic.
-pub fn render(doc: &Document) -> Vec<Layer> {
-    render_with_preview(doc, &[])
-}
-
-/// [`render`] with widgets drawn at preview rects instead (live drag).
-pub fn render_with_preview(doc: &Document, preview: &[(u32, Rect)]) -> Vec<Layer> {
-    render_with_source(
-        doc,
-        StyleSource {
-            embedded: &doc.styles,
-            library: None,
-        },
-        preview,
-    )
-}
-
-/// [`render`] resolved through the app's style library as well as the
-/// document's embedded styles.
-pub fn render_with_library(
-    doc: &Document,
-    library: &StyleLibrary,
-    preview: &[(u32, Rect)],
-) -> Vec<Layer> {
-    render_with_library_anim(doc, library, preview, None)
-}
-
-/// [`render_with_library`] with a live clock, for the canvas overlay cache.
-/// Exports, clipboard, flatten and picks stay on the static path.
-pub fn render_with_library_anim(
-    doc: &Document,
-    library: &StyleLibrary,
-    preview: &[(u32, Rect)],
-    anim: Option<Anim>,
-) -> Vec<Layer> {
-    render_with_source_anim(
-        doc,
-        StyleSource {
-            embedded: &doc.styles,
-            library: Some(library),
-        },
-        preview,
-        anim,
-    )
-}
-
-/// [`render`] with an explicit style for every widget (legacy call shape).
-pub fn render_styled(doc: &Document, style: &Style) -> Vec<Layer> {
-    let mut layers = vec![Layer::new(); doc.layers.len()];
-    for widget in doc.nodes.iter().filter(|n| n.is_widget() && n.visible) {
-        let Some(target) = layers.get_mut(widget.layer) else {
-            continue;
-        };
-        for ((x, y), cell) in widget_cells_styled(widget, style) {
-            target.set(x, y, cell);
-        }
-    }
-    layers
-}
-
-/// Core overlay builder: one style per instance, live preview rects.
-pub fn render_with_source(
-    doc: &Document,
-    source: StyleSource<'_>,
-    preview: &[(u32, Rect)],
-) -> Vec<Layer> {
-    render_with_source_anim(doc, source, preview, None)
-}
-
-/// [`render_with_source`] with a live clock.
-pub fn render_with_source_anim(
-    doc: &Document,
-    source: StyleSource<'_>,
-    preview: &[(u32, Rect)],
-    anim: Option<Anim>,
-) -> Vec<Layer> {
-    let mut layers = vec![Layer::new(); doc.layers.len()];
-    for widget in doc.nodes.iter().filter(|n| n.is_widget() && n.visible) {
-        let rect = preview
-            .iter()
-            .find(|(id, _)| *id == widget.id)
-            .map_or_else(|| widget.rect(), |(_, r)| *r);
-        let Some(target) = layers.get_mut(widget.layer) else {
-            continue;
-        };
-        let mut preview_widget = widget.clone();
-        if let Some(r) = preview_widget.rect_mut() {
-            *r = rect;
-        }
-        for ((x, y), cell) in
-            widget_cells_styled_anim(&preview_widget, source.for_widget(widget), anim)
-        {
-            target.set(x, y, cell);
-        }
-    }
-    layers
 }
 
 /// Topmost widget whose rendered art covers `(x, y)`, optionally restricted

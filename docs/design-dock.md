@@ -30,7 +30,9 @@ variables (`PaintColor::Theme`, resolved per render via `tool_var` /
   disabled rows, and `├─┤` dividers in the group-divider roles.
 - Canvas exception: the top/bottom borders carry readouts, not a title
   (`╭─┐Origin:{ox},{oy}┌──…──┐Cursor:{cx},{cy}┌─╮`,
-  `╰─┘Size:{WxH}└──…──╯`); right end of the top is the fixed `┌─╮` break.
+  `╰─┘Size:{WxH}└──…──╯`); right end of the top is the fixed `┌─╮` break. While
+  the Settings panel is open it takes the canvas box and carries the `Settings`
+  title instead (§13).
 - Status exception: the very bottom terminal row is one borderless,
   full-width status line, below every panel (§10). All other layout lives
   in the rows above it.
@@ -51,7 +53,7 @@ variables (`PaintColor::Theme`, resolved per render via `tool_var` /
 | Theme var | Used for |
 |---|---|
 | `yellow` | Panel frames: top/bottom borders, `│` sides, `├ ┤` divider ends, menu border breaks, tools/palette tabs dividers |
-| `dark_foreground` | Modal dialog frames (file + unsaved: borders, sides, button boxes), `~Group~` headers, the File row's dim folder + right-aligned note + dim `.oframe` suffix, canvas label words + numbers (`Origin`, `Cursor`, `Size` digits), status-line hover hint, resting scrollbar ends and thumb |
+| `dark_foreground` | Modal dialog frames (file + unsaved: borders, sides, button boxes), `~Group~` headers, the File row's dim folder + right-aligned note + dim `.oframe` suffix, canvas label words + numbers (`Origin`, `Cursor`, `Size` digits), status-line hover hint, resting scrollbar ends and thumb, the Layers onion button while off, onion-skin dim ink (every layer but the active one, and every ghost frame) |
 | `lighter_background` | File-dialog middle band (header/rule/data borders + column dividers) |
 | `light_foreground` | Panel titles (`Tools`, `Colors`, `Layers`, `File:` label), scrollbar `▲ ▼` ends and `┃` thumb, dialog path row + caret ink, inspector field values / resolved colour names |
 | `foreground` | Body text and glyphs: inactive tool rows, layer names/eyes, add row, pot radios (`○ ● ◉`), dialog rows/buttons/message, unsaved title + button labels |
@@ -96,6 +98,24 @@ Notes:
   width so the bar lands in its column.
 - Layers delete `x` sits two cells before the content end (one spacer
   before the bar): `x ␣ ┃`.
+- Layers title bar: `╭─┐Layers┌───┐◧ ↑ ↓┌─╮`. The onion button sits one cell
+  group left of the reorder arrows (each button owns its glyph plus the cell
+  to its right, so its right half is never a dead cell). Onion on = `accent`,
+  off = `dark_foreground`; the arrows stay `foreground`. Below 20 outer cells
+  the title falls back to plain `Layers` and the buttons are not drawn (or
+  clickable).
+- Onion skin (view only, never in the document file, an export, a copy, a
+  flatten or a pick): while on, every layer except the active one — and, once
+  the document has more than one frame, the previous and next frames under the
+  current one — is re-inked to `dark_foreground` with its glyph kept and its
+  background dropped, so only the ghost outline reads. The active layer on the
+  current frame renders normally. With one layer and one frame the toggle has
+  nothing to dim, which is the resting state. The title-bar button and the
+  Settings row (Canvas ▸ `onion skin`) share one persisted state
+  (`onion_skin` in the options file, off by default).
+- The document origin guides (`┊`/`┄` at the −1 row and column) follow
+  Settings ▸ Canvas ▸ `show origin guides` (on by default, persisted as
+  `origin_guides`); off draws empty cells, nothing else.
 - Panel columns are separated by 1-cell breathing gaps (`GAP_W`) that
   belong to no panel (clicks there do nothing).
 - Menu: `MENU_H = 3` rows (item border, File row, bottom border); item hit
@@ -171,7 +191,8 @@ Notes:
 - Toggles: round `F1DB`, bold `F49D`, italic `F49F`; state `F49E` on /
   `F10C` off.
 - Layers: eye `F06E` / eye-off `F070`; delete `F52F` (red on accent,
-  REVERSED + red spacer block while armed).
+  REVERSED + red spacer block while armed); onion skin `F24D` (clone/ghost
+  copy) in the title bar, `accent` while on and `dark_foreground` while off.
 - Dialog: folder glyph for dirs + sidebar places (`assets/nerd.txt`,
   `D` fallback); file rows are bare names; `+Folder`, `Cancel`,
   `Open` / `Save` wording in rounded boxes (confirm accent, dark while
@@ -307,7 +328,7 @@ Notes:
   foreground + `As` in accent BOLD, 6 cells total), `Open` (file picker;
   renamed from `Load` to match the dialog's `Open` button —
   `MenuAction::Load` is unchanged, behavior identical), `Edit` (action
-  dropdown), `Settings` (options overlay), `Quit`.
+  dropdown), `Settings` (the settings panel, §13), `Quit`.
   Grouping: write actions carry accent, navigate actions (`New`, `Open`,
   `Edit`, `Settings`, `Quit`) carry foreground.
 - File row: `│`(yellow frame) `{label}`(title role: `light_foreground`
@@ -346,10 +367,9 @@ Notes:
   clipboard, divider, Flatten widget, Save selection as widget, Cycle box
   style, Toggle arrowheads, Swap pots, Toggle preview light/dark, Update
   styles from library, Rename file on disk…
-- Settings overlay: centered 56-wide dock frame titled `Options`, one row per
-  option (`label` left, `on`/`off` right), a right-aligned ` close ` accent
-  row under them. Click a row to toggle it, right-click to cycle back, click
-  outside/`Esc` to close.
+- Settings: the button toggles the canvas-replacing panel of §13 and reads
+  active (`accent`) while it is open; the panel's own ` close ` word and `Esc`
+  close it too.
 
 ## 9. Live-theme law
 
@@ -391,6 +411,10 @@ Notes:
 - Swatch hover (any tool): a Colors swatch shows its full theme variable
   name — `darker_background · left-click fg · right-click bg` — while no
   message is live and no modal/overlay is open. Resize hover wins over it.
+- Onion-button hover (any tool): `onion skin · click to dim other layers`
+  while off, `onion skin on · click to show every layer` while on, under the
+  same suppression rules. The Colors, onion and File-row hints all give way
+  to a live panel-border resize.
 - Dialog messages: the file dialog keeps its own inline error row while a
   dialog is open; failures raised there are mirrored to a sticky status
   error, so a message raised behind a modal is never invisible. The press
@@ -655,7 +679,63 @@ A modal across styles, opened from the palette (`browse widgets`) or the
   `stamp`), wheel scrolls the pane under the pointer. `Esc` closes. All
   actions are the action-band buttons above.
 
-## 13. Open questions / risks (for the manager)
+## 13. Settings panel
+
+`Settings` in the menu bar (gear glyph on narrow bars) replaces the WHOLE
+canvas box — same outer frame, sides and status line, title `Settings` — with
+a clickable options panel. Menu, side columns and status line are untouched
+and keep working; canvas presses and their gestures are off while it is open.
+
+- Open/close: the menu button (active, `accent`, while open), the panel's own
+  ` close ` word, or `Esc`. A press on a side panel commits a live numeric
+  edit first. `Esc` closes the panel unless a side panel field holds the
+  keyboard.
+- Frame: the canvas box (`areas.canvas`) with the yellow concept frame and
+  `Settings` in the top border; the exit is an edge button in the same border,
+  right-aligned before the frame end:
+  `╭─┐Settings┌──…──┐close┌╮`, `close` in `accent` BOLD.
+- Layout: a 9-wide sections column (` Widgets `, active row a full-bleed
+  `accent` block with `background` ink, others `foreground`) with a `│`
+  divider in `lighter_background` on its right (the widget browser's left
+  column language), then the selected section's rows. Below 48 inner columns
+  the column becomes a wrapped header tab strip: `> Name ` in an accent block
+  for the active section, `  Name ` plain, one gap cell after each tab (every
+  tab carries the two-cell prefix, so item widths never move with the
+  selection), and a `├─┤` divider row under the strip. Tabs wrap onto further
+  rows rather than clipping, so every section stays mouse-reachable.
+- Rows: ` {label}` left in `foreground` (a hovered row's label in `accent`),
+  the value right-aligned with one trailing cell: toggles use the tools-rail
+  glyphs (`F192` on in `accent` BOLD, `F10C` off in `dark_foreground`),
+  choices and numbers sit in `light_foreground`, action words (`reset`,
+  `clear`, `forget`) in `accent` BOLD, read-only values in `dark_foreground`
+  (paths left-truncated with `…`, deepest segment kept).
+- Inline numeric field: ` {label} {buffer}█` with the buffer on an `accent`
+  block (`background` ink, BOLD) and a `█` caret. Digits replace the value and
+  then extend it, `Backspace` edits, `Left`/`Right` and the wheel step it
+  within the row's range, `Enter` commits, `Esc` cancels, a press anywhere
+  else commits.
+- Interaction: left-click flips a toggle, cycles a choice forward, opens a
+  number, or runs an action; right-click cycles a choice backwards; the wheel
+  scrolls the rows and steps a number row under the pointer. Every change
+  applies live and writes the options file immediately. Hovering a row puts
+  its hint on the status line (`ask before quitting even when nothing
+  changed`, `grid width for New · 1..400 · click to type, wheel steps`).
+- The rows area reserves the shared persistent bar column (§5) and rests while
+  the section's rows fit.
+- Rows, by section: **General** `confirm quit when clean`, `keep search
+  focused`; **Canvas** `new file width` (1..400), `new file height` (1..200),
+  `preview for new files` (`dark`/`light`, the preview behind new documents),
+  `show origin guides`, `onion skin`; **Widgets** `animate widgets`,
+  `default widget style`
+  (the picker styles: built-in `omarchy` then the library); **Panels** `reset
+  panel sizes` (clears every `panel_*` proportion), read-only `left column` /
+  `right column` widths in cells and the right-column `palette / widgets /
+  layers` split; **Files** `show recent files` in the dialogs, `clear recent
+  files`, read-only `default save folder` plus `forget save folder`; **About**
+  version (from `Cargo`), config folder, Omarchy theme name, theme file and
+  the `.oframe` format version.
+
+## 14. Open questions / risks (for the manager)
 
 - Narrow terminals clip trailing menu items to zero width (by design, no
   spill) — clipped actions are undiscoverable; consider overflow affordance.

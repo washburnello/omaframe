@@ -514,7 +514,7 @@ pub fn is_light_box(ch: &str) -> bool {
     )
 }
 
-fn connects(ch: &str, dir: (i32, i32)) -> bool {
+pub(crate) fn connects(ch: &str, dir: (i32, i32)) -> bool {
     match ch {
         "─" => dir == LEFT || dir == RIGHT,
         "│" => dir == UP || dir == DOWN,
@@ -537,7 +537,7 @@ fn connectable(ch: &str, _dir: (i32, i32)) -> bool {
     is_light_box(ch)
 }
 
-fn connect(ch: &str, dir: (i32, i32)) -> String {
+pub(crate) fn connect(ch: &str, dir: (i32, i32)) -> String {
     if connects(ch, dir) {
         return ch.to_string();
     }
@@ -578,7 +578,7 @@ fn connect(ch: &str, dir: (i32, i32)) -> String {
     }
 }
 
-fn disconnect(ch: &str, dir: (i32, i32)) -> String {
+pub(crate) fn disconnect(ch: &str, dir: (i32, i32)) -> String {
     if !connects(ch, dir) {
         return ch.to_string();
     }
@@ -621,7 +621,12 @@ fn disconnect(ch: &str, dir: (i32, i32)) -> String {
 
 /// Glyph connecting exactly `dirs` (order-free), or `None` when no clean
 /// light glyph exists (empty / singleton sets, e.g. isolated stubs).
-fn connection_glyph(up: bool, down: bool, left: bool, right: bool) -> Option<&'static str> {
+pub(crate) fn connection_glyph(
+    up: bool,
+    down: bool,
+    left: bool,
+    right: bool,
+) -> Option<&'static str> {
     match (up, down, left, right) {
         (false, true, false, true) => Some("┌"),
         (false, true, true, false) => Some("┐"),

@@ -148,10 +148,7 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         }
         return;
     }
-    if app.options_open {
-        if code == KeyCode::Esc {
-            app.options_close();
-        }
+    if app.options_open && app.settings_key(code, mods) {
         return;
     }
     if app.title_edit_active() {

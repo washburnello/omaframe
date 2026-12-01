@@ -15,7 +15,6 @@ mod browser;
 mod dialog;
 mod frame;
 mod geometry;
-mod overlays;
 mod panels;
 mod status;
 #[cfg(test)]
@@ -24,7 +23,6 @@ mod test_support;
 pub(crate) use browser::*;
 pub(crate) use dialog::*;
 pub(crate) use geometry::*;
-pub(crate) use overlays::*;
 pub(crate) use panels::*;
 
 /// Top-level render. Never panics on small terminals: below the minimum it
@@ -52,7 +50,13 @@ pub fn render(f: &mut Frame, app: &App, t: &theme::Theme) {
     render_menu(f, &areas, app, t);
     render_tools(f, &areas, app, t);
     render_colors(f, &areas, app, t);
-    render_canvas(f, &areas, app, t);
+    // The Settings panel replaces the canvas box (and owns its clicks) while
+    // it is open; every other panel keeps working.
+    if app.options_open {
+        render_settings(f, &areas, app, t);
+    } else {
+        render_canvas(f, &areas, app, t);
+    }
     render_palette(f, &areas, app, t);
     render_widgets_panel(f, &areas, app, t);
     render_layers_panel(f, &areas, app, t);
@@ -61,8 +65,8 @@ pub fn render(f: &mut Frame, app: &App, t: &theme::Theme) {
     if let Some(edge) = app.resize_drag.or(app.resize_hover) {
         frame::highlight_border(f, areas.resize_rect(edge), t);
     }
-    // Reserved bottom row, under every panel. Modals and overlays render
-    // after it and may cover it (they own the screen while open).
+    // Reserved bottom row, under every panel. Modals render after it and may
+    // cover it (they own the screen while open).
     status::render_status(f, areas.status, app, t);
     // Modal file dialog / unsaved choice on top (nothing when closed
     // or too small). The unsaved modal renders through `render_dialog`
@@ -72,10 +76,6 @@ pub fn render(f: &mut Frame, app: &App, t: &theme::Theme) {
     }
     if app.browser.is_some() {
         render_browser(f, area, app, t);
-    }
-    // Overlays render on top of everything (they own input while open).
-    if app.options_open {
-        render_options_overlay(f, area, app, t);
     }
     render_edit_menu(f, &areas, app, t);
 }

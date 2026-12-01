@@ -85,9 +85,9 @@ Transparency and compose ("top-wins"):
 - The eraser writes transparency (deletes the entry); there is no magic
   transparency character. It never erases widget art.
 - Compose order: layers array order, bottom first — the **topmost visible
-  layer with a non-transparent cell wins** at each position. Widget art sits
-  just under its own layer's stored cells and above the layer beneath, so
-  hand paint always wins over a widget.
+  layer with a non-transparent cell wins** at each position. Node art (shapes
+  and widgets, §2) sits just under its own layer's stored cells and above the
+  layer beneath, so hand paint always wins over a node.
 - Typical pattern: the `Frames` layer draws full borders and the `Text` layer
   overwrites spans of them with text (e.g. a title sitting on the top border).
   `testdata/demo.oframe` is a legacy two-layer fixture with
@@ -102,33 +102,73 @@ box of all non-transparent cells (it never shrinks below the grid, and
 negative coordinates are included):
 
 ```
+overlay[i] = layer i's nodes drawn in z-order     # §2.1, empty for no nodes
 frame = (0, 0, grid.w, grid.h)
 expand frame to include every non-transparent cell in visible layers' frame 0
+           and every cell of overlay[i]
 for each y from frame.top to frame.bottom:
   for each x from frame.left to frame.right:
     if (x, y) is the continuation cell of a width-2 glyph at (x-1, y):
       emit nothing            # the anchor already occupies both columns
     ch = " "
-    for layer in layers (bottom to top), using its frame-0 cel:
-      if layer.visible and that cel has entry at (x, y)
-         and entry.ch is not space-like:
-        ch = entry.ch
+    for layer in layers (bottom to top):
+      if not layer.visible: continue
+      if layer's frame-0 cel has entry at (x, y) and it is not space-like:
+        ch = that entry            # paint wins
+        break
+      if overlay[layer] has entry at (x, y):
+        ch = that entry            # node art, under this layer's paint
+        break
     emit ch
   strip trailing spaces from the line (leading spaces are kept)
 skip fully-empty trailing rows
 ```
 
 Frame 0 is the cel at index 0, or the nearest earlier owning frame when it
-holds. Later frames are not exported.
+holds. Later frames are authored data: the CLI exports frame 0, and the app
+edits frame 0 (its frame index exists, but the timeline UI lands later).
 
 Width rule: terminals are monospace, but some glyphs (CJK, some Nerd icons)
 are 2 cells wide. A wide glyph is stored once at its anchor; the next column
 is its continuation and emits nothing. Never split a wide char across
 columns. The demo files use width-1 glyphs only.
 
-Widget art is derived, not stored. When composing layer `i`, that layer's own
-cells win over its widgets' art, and its widgets' art wins over layer `i-1`.
-The export frame also expands to include widget art.
+Node art is derived, not stored. When composing layer `i`, that layer's own
+cells win over its nodes' art, and its nodes' art wins over layer `i-1`. The
+export frame also expands to include it.
+
+### 2.1 Nodes render: shapes and widgets
+
+`render::render_frame` draws each layer's `nodes` in z-order into that
+layer's overlay. Nothing about it is stored, so an agent never writes outline
+glyphs into `cels` for an object — write the object.
+
+- `folder` draws nothing; it groups children.
+- `box` draws its outline with `style` = `light` (default), `heavy`,
+  `double`, `rounded` or `ascii`. A `1×1` box draws nothing; `N×1`/`1×N`
+  draws a bare run.
+- `oval` draws the slope-picked light ring (`─`/`│`, no corners) over
+  `{x, y, w, h}`; `style` is accepted but the ring is light in this phase.
+- `line` draws between `a` and `b`:
+  `{"type":"line","id":7,"a":{"x":22,"y":4},"b":{"x":34,"y":4},
+    "arrow":true,"route":"orthogonal","style":"light"}`
+  - `route` (default `orthogonal`) is the L-bend: it turns along the longer
+    axis first. `straight` between ends that differ on both axes also falls
+    back to that bend — there are no 45° line glyphs.
+  - `arrow: true` puts a head on the `b` end: `▲ ▼` on a vertical approach,
+    `◄ ►` on a horizontal one, `▼` for a zero-length line.
+  - Axis-aligned ends give a straight run; anything else gives one bend.
+- `widget` draws the kit art at its rect, with `anim` tracks sampled at the
+  frame (`hold` keeps the key before it, `linear` ramps integers).
+- Junction glyphs are **derived**: line ends bind to whatever light perimeter
+  they touch or land on (`├ ┤ ┬ ┴ ┼`), crossing lines draw `┼`, and light
+  borders that abut merge. They are never written to the file — never store
+  `├`-style joins on an object.
+- Attachments are geometric: a line end is a plain coordinate. To attach a
+  line to a box side, end it **on** the perimeter cell or on the cell
+  directly beside it (one cell outside the border); do not leave a gap.
+- A widget drawn over a shape sits on top in z-order; a cel cell painted over
+  either one wins (paint is composed above node art).
 
 The CLI equivalent is the `omaframe-export` binary:
 
@@ -148,7 +188,10 @@ data until the timeline lands in the app.
 
 Edit the JSON (or the file via the app). Widgets are objects inside their
 layer's `nodes` tree: move/resize their `{x, y, w, h}` or change `props`; do
-not add their art to `cels`/cells.
+not add their art to `cels`/cells. The same holds for `box`, `oval` and
+`line` nodes: move them by editing `{x, y, w, h}` (or a line's `a`/`b`), never
+by repainting their outline chars. Node ids start at 1 and are unique across
+shapes, folders and widgets; children live in their parent's `nodes` array.
 
 - **Move** = recompute coordinates. Shift every affected cell by `(dx, dy)`
   and, for a widget, update the object's `{x, y}`. Touch all layers whose cel

@@ -248,20 +248,20 @@ pub fn run(args: &[String]) -> Result<RunResult, String> {
     // Loud area check on whichever rect this export walks; the in-app
     // exporters clamp instead, since their callers only see a `String`.
     let rect = selection_rect.unwrap_or_else(|| {
-        let (x, y, w, h) = model::export_frame(&doc);
+        let (x, y, w, h) = model::export_frame(&doc, 0);
         Rect::new(x, y, w, h)
     });
     model::ensure_export_area(&rect).map_err(|e| e.to_string())?;
 
     let output = match (export_fmt.as_str(), selection_rect) {
-        ("txt", _) => model::export_selection(&doc, &rect),
-        ("md", None) => model::export_md(&doc),
+        ("txt", _) => model::export_selection(&doc, 0, &rect),
+        ("md", None) => model::export_md(&doc, 0),
         ("md", Some(_)) => format!(
             "# {}\n```text\n{}```\n",
             doc.name,
-            model::export_selection(&doc, &rect)
+            model::export_selection(&doc, 0, &rect)
         ),
-        ("ansi", _) => model::export_ansi_in_rect(&doc, &rect, &theme),
+        ("ansi", _) => model::export_ansi_in_rect(&doc, 0, &rect, &theme),
         _ => unreachable!("--export validated above"),
     };
 

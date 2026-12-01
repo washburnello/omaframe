@@ -211,10 +211,6 @@ pub(crate) fn handle_mouse(
     m: MouseInput,
 ) {
     let MouseInput { kind, col, row, mods } = m;
-    if app.options_open {
-        handle_options_mouse(app, term, kind, col, row);
-        return;
-    }
     if app.edit_menu.is_some() {
         handle_edit_menu_mouse(app, areas, kind, col, row);
         return;
@@ -225,6 +221,11 @@ pub(crate) fn handle_mouse(
     }
     if app.file_dialog.is_some() || app.unsaved.is_some() {
         handle_modal_mouse(app, term, kind, col, row);
+        return;
+    }
+    // The Settings panel replaces the canvas box: it owns presses there while
+    // every side panel keeps its own clicks.
+    if app.options_open && handle_settings_mouse(app, areas, kind, col, row) {
         return;
     }
     app.sync_inspector();
@@ -288,10 +289,12 @@ pub(crate) fn handle_mouse(
         MouseEventKind::ScrollDown => handle_wheel(app, areas, col, row, 1, shift),
         MouseEventKind::ScrollUp => handle_wheel(app, areas, col, row, -1, shift),
         MouseEventKind::Moved => {
-            app.resize_hover = areas
-                .resize_at(col, row)
-                .filter(|_| ui::hit_layer_reorder(areas, col, row).is_none());
+            app.resize_hover = areas.resize_at(col, row).filter(|_| {
+                ui::hit_layer_reorder(areas, col, row).is_none()
+                    && !ui::hit_layer_onion(areas, col, row)
+            });
             app.file_hover = ui::hit_file_row(areas, app, col, row).is_some();
+            app.onion_hover = ui::hit_layer_onion(areas, col, row);
             if app.is_drawing() || app.is_text_session() {
                 app.hover_alt = alt;
                 return;
@@ -368,11 +371,12 @@ fn handle_left_down(
     alt: bool,
 ) {
     app.resize_hover = None;
-    // Title-bar controls on a seam row (layer reorder) win over the resize.
-    if let Some(edge) = areas
-        .resize_at(col, row)
-        .filter(|_| ui::hit_layer_reorder(areas, col, row).is_none())
-    {
+    // Title-bar controls on a seam row (onion button, layer reorder) win over
+    // the resize.
+    if let Some(edge) = areas.resize_at(col, row).filter(|_| {
+        ui::hit_layer_reorder(areas, col, row).is_none()
+            && !ui::hit_layer_onion(areas, col, row)
+    }) {
         app.resize_press(edge);
         return;
     }
@@ -409,38 +413,85 @@ fn handle_left_down(
     }
 }
 
-/// Settings overlay owns the mouse: rows cycle (right-click backwards) and
-/// the close affordance closes it. Clicking outside closes.
-fn handle_options_mouse(
+/// Settings panel mouse: the close button, the section list/tabs, the rows
+/// (click runs, right-click cycles back) and the shared scrollbar. Presses
+/// elsewhere blur the live numeric editor and fall through to the panels.
+/// Returns true when the event belongs to the panel.
+fn handle_settings_mouse(
     app: &mut App,
-    term: Rect,
+    areas: &LayoutAreas,
     kind: MouseEventKind,
     col: u16,
     row: u16,
-) {
+) -> bool {
+    let Some(layout) = ui::settings_layout(areas) else {
+        return false;
+    };
+    let inside = ui::contains(layout.outer, col, row);
+    let total = app.settings_rows().len();
+    let visible = layout.rows.height as usize;
     match kind {
         MouseEventKind::Moved => {
-            if let Some(idx) = ui::hit_options_row(term, app, col, row) {
-                app.options_hover(Some(idx));
+            if !inside {
+                app.set_settings_hover(None);
+                return false;
             }
+            let id = ui::hit_settings_row(areas, app, col, row).map(|d| d.id);
+            app.set_settings_hover(id);
+            true
         }
-        MouseEventKind::Down(MouseButton::Left) => {
-            if ui::hit_options_close(term, app, col, row) {
-                app.options_close();
-            } else if let Some(idx) = ui::hit_options_row(term, app, col, row) {
-                app.options_activate(idx, 1);
+        MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if inside => {
+            let dir = if matches!(kind, MouseEventKind::ScrollDown) {
+                1
             } else {
-                app.options_close();
+                -1
+            };
+            if let Some(bar) = ui::hit_settings_bar(areas, app, col, row) {
+                match bar {
+                    ui::BarHit::Up => app.scroll_settings(-1, total, visible),
+                    ui::BarHit::Down => app.scroll_settings(1, total, visible),
+                    ui::BarHit::Jump(tr) => {
+                        app.settings_scroll = ui::bar_track_target(total, visible, tr);
+                    }
+                }
+                return true;
             }
+            // The wheel steps a number row; everywhere else it scrolls.
+            if let Some(def) = ui::hit_settings_row(areas, app, col, row) {
+                if matches!(def.kind, crate::options::RowKind::Number { .. }) {
+                    app.settings_step_number(def.id, dir);
+                    return true;
+                }
+            }
+            app.scroll_settings(dir, total, visible);
+            true
         }
-        MouseEventKind::Down(MouseButton::Right) => {
-            if let Some(idx) = ui::hit_options_row(term, app, col, row) {
-                app.options_activate(idx, -1);
+        MouseEventKind::Down(MouseButton::Left) if inside => {
+            if ui::hit_settings_close(&layout, col, row) {
+                app.close_options();
+            } else if let Some(section) = ui::hit_settings_section(&layout, col, row) {
+                app.settings_blur();
+                app.settings_select(section);
+            } else if let Some(def) = ui::hit_settings_row(areas, app, col, row) {
+                app.settings_activate(def.id, 1);
             } else {
-                app.options_close();
+                app.settings_blur();
             }
+            true
         }
-        _ => {}
+        MouseEventKind::Down(MouseButton::Right) if inside => {
+            if let Some(def) = ui::hit_settings_row(areas, app, col, row) {
+                app.settings_activate(def.id, -1);
+            }
+            true
+        }
+        // A press elsewhere leaves the editor; the panels below still see it.
+        MouseEventKind::Down(_) if !inside => {
+            app.settings_blur();
+            false
+        }
+        MouseEventKind::Drag(_) => inside,
+        _ => false,
     }
 }
 
@@ -783,9 +834,14 @@ fn handle_widgets_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) 
     ui::over_widgets(areas, col, row)
 }
 
-/// Layers panel: title-bar reorder arrows, then the scrollbar, then rows.
+/// Layers panel: title-bar onion button and reorder arrows, then the
+/// scrollbar, then rows.
 fn handle_layers_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) -> bool {
     let n = app.doc.layers.len();
+    if ui::hit_layer_onion(areas, col, row) {
+        app.toggle_onion();
+        return true;
+    }
     if let Some(dir) = ui::hit_layer_reorder(areas, col, row) {
         app.move_active_layer(dir);
         return true;
@@ -848,7 +904,7 @@ fn menu_action(app: &mut App, action: ui::MenuAction) {
         ui::MenuAction::SaveAs => app.open_save_as_dialog(),
         ui::MenuAction::Load => app.open_load_dialog(),
         ui::MenuAction::Edit => app.open_edit_menu(),
-        ui::MenuAction::Settings => app.open_options(),
+        ui::MenuAction::Settings => app.toggle_options(),
         ui::MenuAction::Quit => app.request_quit(),
     }
 }

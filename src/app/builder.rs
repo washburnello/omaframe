@@ -274,7 +274,7 @@ impl App {
         let mut out = Vec::new();
         for y in rect.y..=rect.bottom() {
             for x in rect.x..=rect.right() {
-                if let Some(cell) = self.doc.compose_with(&overlays, &self.scratch, x, y) {
+                if let Some(cell) = self.doc.compose_with_at(self.frame, &overlays, &self.scratch, x, y) {
                     if !cell.is_transparent() {
                         out.push(((x - rect.x, y - rect.y), cell));
                     }

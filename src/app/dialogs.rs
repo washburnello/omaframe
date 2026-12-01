@@ -115,7 +115,7 @@ impl App {
             DialogMode::Open,
             DialogPurpose::Load,
             start,
-            self.recent.clone(),
+            self.dialog_recent(),
         ));
         self.set_status("open · double-click a file");
     }
@@ -132,10 +132,16 @@ impl App {
         self.new_blank();
     }
 
-    /// Fresh blank 80×24 canvas: unbound (save later via Save/SaveAs),
-    /// clean, cursor home, no selection. Also leaves style-template mode.
+    /// Fresh blank canvas at the size and preview the Options ask for:
+    /// unbound (save later via Save/SaveAs), clean, cursor home, no
+    /// selection. Also leaves style-template mode.
     pub fn new_blank(&mut self) {
-        self.doc = Document::new("untitled", 80, 24);
+        self.doc = Document::new(
+            "untitled",
+            self.options.new_file_w as u32,
+            self.options.new_file_h as u32,
+        );
+        self.doc.preview_dark = self.options.new_preview_dark;
         self.overlay_cache.invalidate();
         self.preview_dark = self.doc.preview_dark;
         self.palette_tab = palette_tab_index(&self.doc.palette_tab);
@@ -190,7 +196,7 @@ impl App {
             DialogMode::Save,
             DialogPurpose::SaveAs,
             start,
-            self.recent.clone(),
+            self.dialog_recent(),
         );
         let name = self.save_dialog_filename();
         d.set_target(&name);

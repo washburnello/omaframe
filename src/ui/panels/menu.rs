@@ -95,6 +95,12 @@ pub(crate) fn render_menu(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &the
     let quit_rest = Style::default()
         .fg(tool_var(t, "foreground"))
         .add_modifier(Modifier::BOLD);
+    // The button reads active while its panel is open.
+    let settings_ink = if app.options_open {
+        t.accent
+    } else {
+        tool_var(t, "foreground")
+    };
     if let Some(start) = ml.settings_start {
         let fill = start.saturating_sub(ml.group_len);
         if fill > 0 {
@@ -104,13 +110,13 @@ pub(crate) fn render_menu(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &the
         if ml.settings_gear {
             line.spans.push(Span::styled(
                 "\u{2699}",
-                Style::default().fg(tool_var(t, "foreground")),
+                Style::default().fg(settings_ink),
             ));
         } else {
             line.spans.push(Span::styled(
                 "Settings",
                 Style::default()
-                    .fg(tool_var(t, "foreground"))
+                    .fg(settings_ink)
                     .add_modifier(Modifier::BOLD),
             ));
         }

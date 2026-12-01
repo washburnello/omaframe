@@ -1466,7 +1466,7 @@ impl App {
         }
         if let Some(composed) = self
             .doc
-            .compose_with(&self.styled_overlays(), &self.scratch, x, y)
+            .compose_with_at(self.frame, &self.styled_overlays(), &self.scratch, x, y)
         {
             dab.set(
                 x,
@@ -1507,7 +1507,7 @@ impl App {
             return;
         }
         let overlays = self.styled_overlays();
-        let seed = self.doc.compose_with(&overlays, &self.scratch, x, y);
+        let seed = self.doc.compose_with_at(self.frame, &overlays, &self.scratch, x, y);
         let same_fg = seed.as_ref().map(|c| c.fg.clone());
         let same_ch = seed.as_ref().map(|c| c.ch.clone());
         let seed_border = seed
@@ -1531,7 +1531,7 @@ impl App {
             if patch.len() >= Self::MAX_FILL_CELLS {
                 break;
             }
-            let cur = self.doc.compose_with(&overlays, &self.scratch, cx, cy);
+            let cur = self.doc.compose_with_at(self.frame, &overlays, &self.scratch, cx, cy);
             let hit = match (&cur, &same_fg) {
                 (None, None) => true,
                 (Some(c), Some(fg)) => {
@@ -1580,7 +1580,7 @@ impl App {
     pub fn pick_at(&mut self, x: i32, y: i32) -> bool {
         let (x, y) = self.resolve_guard(x, y);
         let overlays = self.styled_overlays();
-        match self.doc.cell_with(&overlays, x, y) {
+        match self.doc.cell_with_at(self.frame, &overlays, x, y) {
             Some(c) => {
                 self.fg = c.fg;
                 self.fg_empty = false;
@@ -1605,7 +1605,7 @@ impl App {
     pub fn pick_char_at(&mut self, x: i32, y: i32) -> bool {
         let (x, y) = self.resolve_guard(x, y);
         let overlays = self.styled_overlays();
-        match self.doc.cell_with(&overlays, x, y) {
+        match self.doc.cell_with_at(self.frame, &overlays, x, y) {
             Some(c) => {
                 self.ch = c.ch.clone();
                 self.set_status(format!("picked '{}' char", self.ch_name(&c.ch)));
@@ -1623,7 +1623,7 @@ impl App {
     pub fn pick_fg_at(&mut self, x: i32, y: i32) -> bool {
         let (x, y) = self.resolve_guard(x, y);
         let overlays = self.styled_overlays();
-        match self.doc.cell_with(&overlays, x, y) {
+        match self.doc.cell_with_at(self.frame, &overlays, x, y) {
             Some(c) => {
                 self.fg = c.fg;
                 self.fg_empty = false;
@@ -1646,7 +1646,7 @@ impl App {
     pub fn pick_bg_at(&mut self, x: i32, y: i32) -> bool {
         let (x, y) = self.resolve_guard(x, y);
         let overlays = self.styled_overlays();
-        match self.doc.cell_with(&overlays, x, y) {
+        match self.doc.cell_with_at(self.frame, &overlays, x, y) {
             Some(c) => {
                 self.bg = c.bg;
                 let bg = self.bg_label();
@@ -2762,7 +2762,7 @@ impl App {
 
     /// Select every entity on the visible layers, plus loose cells.
     pub fn select_all(&mut self) {
-        let mut bounds = omaframe::model::content_bounds(&self.doc);
+        let mut bounds = omaframe::model::content_bounds(&self.doc, self.frame);
         for r in self
             .doc
             .nodes

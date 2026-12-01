@@ -8,6 +8,7 @@ mod inspector;
 mod layers;
 mod menu;
 mod palette;
+mod settings;
 mod tools;
 mod widgets;
 
@@ -18,5 +19,6 @@ pub(crate) use inspector::*;
 pub(crate) use layers::*;
 pub(crate) use menu::*;
 pub(crate) use palette::*;
+pub(crate) use settings::*;
 pub(crate) use tools::*;
 pub(crate) use widgets::*;

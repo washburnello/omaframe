@@ -808,18 +808,6 @@ pub(crate) fn edit_menu_rect(areas: &LayoutAreas, rows: u16) -> Rect {
     Rect::new(x, y, w, h)
 }
 
-/// Centered `w`x`h` rect inside `area` (clamped to fit).
-pub(crate) fn centered_rect(area: Rect, w: u16, h: u16) -> Rect {
-    let w = w.min(area.width);
-    let h = h.min(area.height);
-    Rect::new(
-        area.x + (area.width - w) / 2,
-        area.y + (area.height - h) / 2,
-        w,
-        h,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
