@@ -1,5 +1,5 @@
 //! Canvas gestures: selection handles, stroke start/update/end/cancel, entity
-//! picks and drags, resize math, fills, dropper picks and keyboard drawing.
+//! picks and drags, resize math, fills and dropper picks.
 
 use omaframe::entity;
 use omaframe::model::Cell;
@@ -409,7 +409,7 @@ impl App {
         self.hover_key = None;
     }
 
-    /// Pointer (or keyboard cursor) landed on a canvas cell: move the cursor
+    /// The pointer landed on a canvas cell: move the cursor
     /// there and refresh the hover preview.
     pub fn hover_to(&mut self, cell: (i32, i32), alt: bool) {
         self.cursor = cell;
@@ -1087,7 +1087,7 @@ impl App {
                 self.text_start = Some(self.cursor);
                 self.anchor = None;
                 self.drawing = false;
-                self.set_status("text: type · Enter commits · Esc ends · Shift+Enter newline");
+                self.set_status("text: type · Enter commits · Esc cancels · Shift+Enter newline");
             }
 
             Tool::Pan => {
@@ -1324,7 +1324,7 @@ impl App {
         let (x, y) = self.resolve_guard(x, y);
         self.cursor = (x, y);
         // No clamp here: drawing off-grid is legal and the viewport clips at
-        // render. The keyboard cursor stays clamped in `move_cursor`.
+        // render. The cursor stays clamped in `move_cursor`.
         let Some(a) = self.anchor else {
             return;
         };
@@ -1363,7 +1363,7 @@ impl App {
             Tool::Box => {
                 // Shift (where the terminal passes it) or the sticky
                 // square lock constrains to squares, anchor fixed.
-                let c = if shift || self.square_lock {
+                let c = if shift {
                     Self::constrain_square_anchor(a, (x, y))
                 } else {
                     (x, y)
@@ -1377,7 +1377,7 @@ impl App {
                 // Shift flips the bend axis (where the terminal passes it);
                 // the sticky h-first lock does the same without a modifier.
                 // Default draws vertical first.
-                let horizontal_first = shift || self.hfirst_lock;
+                let horizontal_first = shift;
                 let mut patch = self.tint(&draw::draw_line(a.0, a.1, x, y, horizontal_first));
                 if self.arrow {
                     let head = Self::arrowhead_for(a.0, a.1, x, y, horizontal_first);
@@ -2681,53 +2681,6 @@ impl App {
         self.refresh_hover();
     }
 
-    /// Esc: cancel a shape gesture, commit pending text, else clear drag
-    /// state / disarm a widget / clear the selection.
-    pub fn cancel_stroke(&mut self) {
-        self.right_drawing = false;
-        if self.text_start.is_some() {
-            // Commit before `gesture_sel` is cleared: the undo entry must
-            // restore the selection the session started from.
-            self.commit_text();
-            self.gesture_sel = Sel::None;
-            self.pending_delete_layer = None;
-            self.pending_delete_at = None;
-            return;
-        }
-        let base_sel = self.gesture_sel.clone();
-        self.gesture_sel = Sel::None;
-        self.pending_delete_layer = None;
-        self.pending_delete_at = None;
-        if let Some(drag) = self.select_drag.take() {
-            // A cancelled band restores the selection it started from.
-            if matches!(drag, SelectDrag::Marquee { .. }) {
-                self.set_sel(base_sel);
-            }
-            self.scratch.clear();
-            self.widget_preview.clear();
-            self.anchor = None;
-            self.drawing = false;
-            self.marquee = None;
-            self.set_status("cancelled");
-            return;
-        }
-        if self.drawing {
-            self.scratch.clear();
-            self.anchor = None;
-            self.drawing = false;
-            self.set_status("cancelled");
-            return;
-        }
-        if self.pending_widget.take().is_some() {
-            self.set_status("widget disarmed");
-            return;
-        }
-        if !self.sel.is_empty() {
-            self.clear_selection_state();
-            self.set_status("select · cleared");
-        }
-    }
-
     /// Right-click eyedropper: the same fg+bg pick as the Dropper tool.
     pub fn grab_at(&mut self, x: i32, y: i32) -> bool {
         self.pick_at(x, y)
@@ -2803,74 +2756,6 @@ impl App {
         }
     }
 
-    /// Move the cursor by `(dx, dy)`; a live gesture follows the cursor, so
-    /// keyboard drawing (Box/Line sizing, pencil freehand, rubber-band
-    /// selection) behaves like a mouse drag.
-    pub fn key_move(&mut self, dx: i32, dy: i32) {
-        if self.options.wrap_cursor {
-            let gw = self.doc.grid.0.max(1) as i32;
-            let gh = self.doc.grid.1.max(1) as i32;
-            self.cursor.0 = (self.cursor.0 + dx).rem_euclid(gw);
-            self.cursor.1 = (self.cursor.1 + dy).rem_euclid(gh);
-        } else {
-            self.move_cursor(dx, dy);
-        }
-        // The keyboard cursor acts as the pointer for hover previews.
-        self.hover_on_canvas = true;
-        if self.drawing {
-            let (x, y) = self.cursor;
-            self.update_stroke(x, y, false);
-        }
-        self.refresh_hover();
-    }
-
-    /// Keyboard primary/secondary click. Primary starts (or ends) a stroke at
-    /// the cursor; secondary mirrors right-click semantics per tool.
-    pub fn key_draw(&mut self, secondary: bool) {
-        if self.drawing {
-            self.end_stroke();
-            return;
-        }
-        if self.is_renaming_layer() {
-            self.commit_layer_rename();
-        }
-        let (x, y) = self.cursor;
-        if secondary {
-            match self.tool {
-                Tool::Pencil => {
-                    self.pick_char_at(x, y);
-                }
-                Tool::Box | Tool::Line => {
-                    self.start_stroke(x, y, true);
-                    self.right_drawing = true;
-                }
-                Tool::Dropper => {
-                    self.pick_bg_at(x, y);
-                }
-                _ => {
-                    self.grab_at(x, y);
-                }
-            }
-            return;
-        }
-        if self.pending_widget.is_some() {
-            self.start_stamp(x, y, false);
-            self.end_stroke();
-        } else {
-            self.start_stroke(x, y, false);
-        }
-    }
-
-    /// Cancel: end a live stroke without committing, else drop the selection.
-    pub fn key_cancel(&mut self) {
-        if self.drawing {
-            self.cancel_stroke();
-        } else {
-            self.clear_selection_state();
-            self.set_status("cancelled");
-        }
-    }
-
     /// Select every entity on the visible layers, plus loose cells.
     pub fn select_all(&mut self) {
         let mut bounds = omaframe::model::content_bounds(&self.doc);
@@ -2895,11 +2780,6 @@ impl App {
         let n = sel.len();
         self.set_sel(sel);
         self.set_status(format!("selected all · {n}"));
-    }
-
-    /// Drop the selection (keyboard Esc / `v` toggle).
-    pub fn clear_selection(&mut self) {
-        self.clear_selection_state();
     }
 }
 

@@ -10,6 +10,7 @@ mod files;
 mod gesture;
 mod inspector;
 mod layers;
+mod menu;
 mod palette;
 mod styles;
 mod template;
@@ -24,7 +25,7 @@ use omaframe::draw;
 use omaframe::model::{Document, Ent, History, Layer, PaintColor, Rect, Sel};
 use omaframe::widgets::{Anim, StyleLibrary};
 
-use crate::keys::{CommandPalette, Options};
+use crate::options::Options;
 use crate::ui::{LayoutAreas, ResizeEdge};
 // Re-exported so every item keeps its `crate::app::…` path for sibling modules.
 #[allow(unused_imports)]
@@ -47,6 +48,8 @@ pub use gesture::{Handle, HandleSet, HoverKey, Pick, PickMods, ResizeAxes, SelSt
 pub use inspector::{field_display, item_display, Edit, EditTarget, InspRow, Inspector};
 #[allow(unused_imports)]
 pub use layers::DELETE_ARM_TIMEOUT_MS;
+#[allow(unused_imports)]
+pub use menu::{EditItem, EditMenu, EDIT_ITEMS};
 #[allow(unused_imports)]
 pub use palette::{
     all_glyphs, glyph_title, palette_chars, palette_tab_index, Glyph, GLYPH_CATEGORIES,
@@ -168,17 +171,9 @@ pub struct App {
     pub glyph_category: usize,
     pub palette_search: String,
     pub search_focused: bool,
-    /// Tool-picker focus (`Ctrl-T`): single letters select tools instead of
-    /// typing or drawing, so plain keys stay free for text.
-    pub tools_focused: bool,
     /// Bold/Italic style Text input; the outline shape is `box_style`.
     pub bold: bool,
     pub italic: bool,
-    /// Sticky gesture locks, a fallback for held Shift which many terminals
-    /// hijack for text selection: square-lock constrains Box drags, h-first
-    /// lock flips Line bends. Cleared on tool switch.
-    pub square_lock: bool,
-    pub hfirst_lock: bool,
     pub colors_scroll: usize,
     pub preview_dark: bool,
     pub file_dialog: Option<FileDialog>,
@@ -200,7 +195,7 @@ pub struct App {
     pub pending_delete_layer: Option<usize>,
     pub pending_delete_at: Option<Instant>,
     /// Inline layer rename from a double-click: `(layer idx, buffer)`.
-    /// While `Some`, all non-Ctrl keys feed the buffer.
+    /// While `Some`, printable keys feed the buffer.
     pub renaming_layer: Option<(usize, String)>,
     /// Scroll offset of the layers list (the add row is content row 0).
     pub layers_scroll: usize,
@@ -243,11 +238,11 @@ pub struct App {
     pub last_browser_click: Option<(usize, Instant)>,
     /// Inspector state for the single selected widget (see [`Inspector`]).
     pub inspector: Inspector,
-    /// Last rendered inspector height in rows, so keyboard focus can keep
+    /// Last rendered inspector height in rows, so focus can keep
     /// its row in view without the model knowing the layout.
     pub inspector_visible: usize,
     /// Last rendered widgets-list height in rows, so the armed entry can be
-    /// scrolled into view from keyboard and palette actions.
+    /// scrolled into view when a click picks an entry.
     pub widgets_visible: usize,
     /// Kind under the pointer in the widgets list (title-row hover ink).
     pub widgets_hover: Option<String>,
@@ -308,7 +303,7 @@ pub struct App {
     hover_key: Option<HoverKey>,
     /// Alt was held during the last pointer move (`InsideSelection` preview).
     pub hover_alt: bool,
-    /// The pointer is over the canvas (keyboard moves count as on-canvas).
+    /// The pointer is over the canvas.
     hover_on_canvas: bool,
     /// Selection captured at gesture start and committed into the undo entry,
     /// so undo restores what the user had before the gesture.
@@ -323,13 +318,11 @@ pub struct App {
     pub last_resize_click: Option<(ResizeEdge, Instant)>,
     /// Session start: the origin of the widget animation clock. View-only.
     anim_start: Instant,
-    /// Command-palette overlay (`Ctrl-K` / `:` in vim).
-    pub command: Option<CommandPalette>,
-    /// Options overlay (`Ctrl-,`).
+    /// Edit dropdown (the mouse-only action menu).
+    pub edit_menu: Option<EditMenu>,
+    /// Settings overlay.
     pub options_open: bool,
     pub options_sel: usize,
-    /// Keyboard cheat-sheet overlay (F3).
-    pub help_open: bool,
 }
 
 impl App {
@@ -360,15 +353,12 @@ impl App {
             glyph_category: 0,
             palette_search: String::new(),
             search_focused: false,
-            tools_focused: false,
             bold: false,
             italic: false,
-            square_lock: false,
-            hfirst_lock: false,
             colors_scroll: 0,
             preview_dark,
             file_dialog: None,
-            status_msg: "click-drag draws · wheel scrolls · middle-drag pans · right-click picks · Ctrl-S saves"
+            status_msg: "click-drag draws · wheel scrolls · middle-drag pans · right-click picks"
                 .to_string(),
             status_kind: StatusKind::Info,
             status_until: Some(Instant::now() + Duration::from_millis(STATUS_MS)),
@@ -434,10 +424,9 @@ impl App {
             resize_drag: None,
             last_resize_click: None,
             anim_start: Instant::now(),
-            command: None,
+            edit_menu: None,
             options_open: false,
             options_sel: 0,
-            help_open: false,
         }
     }
 
@@ -464,8 +453,8 @@ impl App {
         }
     }
 
-    /// A key or mouse press dismisses a sticky error. Called before the
-    /// handler, so the action itself may raise a fresh one.
+    /// A mouse press dismisses a sticky error. Called before the handler, so
+    /// the action itself may raise a fresh one.
     pub fn dismiss_error(&mut self) {
         if self.status_kind == StatusKind::Error {
             self.status_msg.clear();
@@ -532,20 +521,6 @@ impl App {
             .map(|(_, _, step)| step.clamp(16, 120))
     }
 
-    /// Flip live widget animation (the palette twin of the Options row) and
-    /// persist it with the rest of the options.
-    pub fn toggle_widget_animation(&mut self) {
-        self.options.animate_widgets = !self.options.animate_widgets;
-        if !cfg!(test) {
-            self.options.save();
-        }
-        if self.options.animate_widgets {
-            self.set_status("widget animation on");
-        } else {
-            self.set_status("widget animation off · widgets render statically");
-        }
-    }
-
     /// Hover hint for the status line, only while nothing else is showing
     /// and no modal/overlay owns the screen.
     pub fn status_hint(&self) -> Option<String> {
@@ -565,8 +540,7 @@ impl App {
         self.file_dialog.is_some()
             || self.unsaved.is_some()
             || self.options_open
-            || self.command.is_some()
-            || self.help_open
+            || self.edit_menu.is_some()
             || self.browser.is_some()
     }
 
@@ -677,41 +651,6 @@ impl App {
         *scroll = next.clamp(0, max as i32) as usize;
     }
 
-    /// Jump the cursor to the first column of the visible row.
-    pub fn key_move_to_home(&mut self) {
-        self.cursor.0 = self.viewport.0;
-        self.clamp_cursor();
-        self.hover_on_canvas = true;
-        self.refresh_hover();
-    }
-
-    /// Jump the cursor to the last visible column.
-    pub fn key_move_to_end(&mut self) {
-        self.cursor.0 = self.viewport.0 + self.visible.0.max(1) - 1;
-        self.clamp_cursor();
-        self.hover_on_canvas = true;
-        self.refresh_hover();
-    }
-
-    /// Jump to the top-left of the viewport.
-    pub fn key_move_to_origin(&mut self) {
-        self.cursor = self.viewport;
-        self.hover_on_canvas = true;
-        self.refresh_hover();
-    }
-
-    /// Pan the viewport by one step (3 cells) in `(dx, dy)`.
-    pub fn scroll_viewport(&mut self, dx: i32, dy: i32) {
-        self.viewport.0 += 3 * dx;
-        self.viewport.1 += 3 * dy;
-    }
-
-    /// Center the viewport on the cursor.
-    pub fn center_cursor(&mut self) {
-        self.viewport.0 = self.cursor.0 - self.visible.0.max(1) / 2;
-        self.viewport.1 = self.cursor.1 - self.visible.1.max(1) / 2;
-    }
-
     pub fn open_options(&mut self) {
         self.options_open = true;
         self.options_sel = 0;
@@ -721,23 +660,19 @@ impl App {
         self.options_open = false;
     }
 
-    pub fn options_move(&mut self, dir: i32) {
-        let n = self.options.rows().len();
-        if n == 0 {
-            return;
+    pub fn options_hover(&mut self, idx: Option<usize>) {
+        if let Some(idx) = idx {
+            self.options_sel = idx;
         }
-        self.options_sel = ((self.options_sel as i32 + dir).rem_euclid(n as i32)) as usize;
     }
 
-    /// Cycle the highlighted option and persist it.
-    pub fn options_cycle(&mut self, dir: i32) {
+    /// Cycle the row under the press and persist the result. Left-click
+    /// cycles forward, right-click backwards.
+    pub fn options_activate(&mut self, idx: usize, dir: i32) {
         let rows = self.options.rows();
-        if rows.is_empty() {
-            return;
-        }
-        self.options_sel = self.options_sel.min(rows.len() - 1);
-        let id = rows[self.options_sel].id;
-        self.options.cycle(id, dir);
+        let Some(row) = rows.get(idx) else { return };
+        self.options_sel = idx;
+        self.options.cycle(row.id, dir);
         // Tests skip the write so they never touch the developer's config.
         if !cfg!(test) {
             self.options.save();
@@ -830,33 +765,6 @@ impl App {
         self.resize_hover = areas.resize_at(col, row);
     }
 
-    pub fn open_command_palette(&mut self) {
-        self.command = Some(CommandPalette::new());
-    }
-
-    pub fn toggle_help(&mut self) {
-        self.help_open = !self.help_open;
-    }
-
-    pub fn help_close(&mut self) {
-        self.help_open = false;
-    }
-
-    pub fn command_close(&mut self) {
-        self.command = None;
-    }
-
-    pub fn command_run(&mut self) {
-        let Some(cp) = self.command.as_ref() else {
-            return;
-        };
-        let filtered = cp.filtered();
-        let action = filtered.get(cp.sel).copied();
-        self.command = None;
-        if let Some(a) = action {
-            crate::keys::apply(self, a);
-        }
-    }
 }
 
 /// Number of permille `part` is of `total`, kept in 1..=1000 so `0` stays the

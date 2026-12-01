@@ -18,15 +18,6 @@ impl App {
         self.doc.set_active(idx);
     }
 
-    pub fn cycle_layer(&mut self, dir: i32) {
-        let n = self.doc.layers.len() as i32;
-        if n == 0 {
-            return;
-        }
-        let next = (self.doc.active() as i32 + dir).rem_euclid(n) as usize;
-        self.set_active_layer(next);
-    }
-
     pub fn toggle_layer_visible(&mut self, idx: usize) {
         let (name, visible) = match self.doc.layers.get_mut(idx) {
             Some(nl) => {
@@ -279,7 +270,7 @@ impl App {
     }
 
     pub fn undo(&mut self) {
-        // A live session is an uncommitted edit: commit it first so Ctrl-Z
+        // A live session is an uncommitted edit: commit it first so undo
         // undoes the text itself, not an earlier entry under its preview.
         self.commit_text();
         if self.history.undo(&mut self.doc) {

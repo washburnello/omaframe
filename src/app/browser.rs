@@ -1,5 +1,5 @@
 //! Widget browser: cross-style widget previews, its pure grid layout (shared
-//! by render and hit-testing), and the keyboard/mouse actions behind it.
+//! by render and hit-testing), and the mouse actions behind it.
 
 use omaframe::widgets;
 
@@ -60,7 +60,7 @@ pub fn style_items(app: &App, style: &str) -> Vec<BrowserItem> {
     items
 }
 
-/// Which column of the browser owns the keyboard.
+/// Which column of the browser owns selection.
 #[derive(Clone, Debug)]
 pub struct WidgetBrowser {
     /// Style names: built-in first, library A–Z.
@@ -202,11 +202,11 @@ impl App {
     /// start on the current picker style.
     pub fn open_widget_browser(&mut self) {
         if self.builder.is_some() {
-            self.set_status("widget builder · N adds a text slot · Ctrl-S saves");
+            self.set_status("widget builder · use the panel buttons to add slots and save");
             return;
         }
         if self.template.is_some() {
-            self.set_status("style template · Ctrl-S saves the style · Ctrl-N leaves");
+            self.set_status("style template · Save writes the style");
             return;
         }
         self.commit_inspector_edit();
@@ -228,7 +228,7 @@ impl App {
         });
         if self.styles.errors.is_empty() {
             self.set_status(
-                "browse widgets · Tab switches columns · Enter stamps · N new widget · E edit · Esc closes",
+                "browse widgets · click to select · double-click to stamp · Esc closes",
             );
         }
     }
@@ -378,7 +378,7 @@ impl App {
         self.delete_style_request(&name);
     }
 
-    /// `N`: new freeform widget in the browser's selected style.
+    /// New freeform widget in the browser's selected style.
     pub fn browser_new_widget(&mut self) {
         let style = self.browser_style_name().unwrap_or("").to_string();
         if !style.is_empty() {
@@ -388,7 +388,7 @@ impl App {
         self.new_widget_request();
     }
 
-    /// `E`: edit the selected freeform widget, else open the style template.
+    /// Edit the selected freeform widget, else open the style template.
     pub fn browser_edit(&mut self) {
         let Some(style) = self.browser_style_name().map(str::to_string) else {
             return;
@@ -407,7 +407,7 @@ impl App {
         }
     }
 
-    /// `X` on a freeform widget: two-step delete from its style. Built-in
+    /// Delete on a freeform widget: two-step delete from its style. Built-in
     /// kinds leave `X` for the style list.
     pub fn browser_delete_widget(&mut self) {
         let Some(style) = self.browser_style_name().map(str::to_string) else {
@@ -428,7 +428,7 @@ impl App {
             if let Some(b) = self.browser.as_mut() {
                 b.pending_delete = Some((style.clone(), name.clone()));
             }
-            self.set_status(format!("delete widget '{name}' from '{style}' · press X again"));
+            self.set_status(format!("delete widget '{name}' from '{style}' · click delete again"));
             return;
         }
         match omaframe::widgets::style::remove_widget(&style, &name) {
@@ -451,7 +451,7 @@ impl App {
             .is_some_and(|b| b.pending_delete.is_some())
     }
 
-    /// Mouse wheel / keyboard paging inside the current pane.
+    /// Mouse wheel paging inside the current pane.
     pub fn browser_wheel(&mut self, dir: i32) {
         let Some(b) = self.browser.as_ref() else {
             return;

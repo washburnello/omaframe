@@ -156,7 +156,7 @@ pub(crate) fn render_widgets_panel(
     if outer.height < 3 || w == 0 {
         return;
     }
-    panel_frame(f, outer, "Widgets", false, t);
+    panel_frame(f, outer, "Widgets", t);
     let inner_h = areas.widget_rows.height;
     if inner_h == 0 {
         return;
@@ -493,7 +493,7 @@ pub(crate) fn render_slots(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &th
     if outer.height < 3 || w == 0 {
         return;
     }
-    panel_frame(f, outer, "Slots", false, t);
+    panel_frame(f, outer, "Slots", t);
     let cw = w.saturating_sub(1);
     let accent = Style::default()
         .fg(tool_var(t, "accent"))

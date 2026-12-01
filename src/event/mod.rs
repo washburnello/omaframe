@@ -22,7 +22,6 @@ pub(crate) fn dispatch(app: &mut App, term: Rect, ev: Event) -> Option<(u16, u16
         // Only Press/Repeat act: terminals that report Release after the real
         // key must not double-fire held arrows.
         Event::Key(k) if k.kind != KeyEventKind::Release => {
-            app.dismiss_error();
             let areas = crate::ui::compute_layout_sized(
                 term,
                 app.doc.layers.len(),

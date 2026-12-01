@@ -23,75 +23,40 @@ fn dialog_selected_is_file(app: &App) -> bool {
     dialog_selected_entry(app).is_some_and(|e| !e.is_dir)
 }
 
-fn dialog_selected_is_dir(app: &App) -> bool {
-    dialog_selected_entry(app).is_some_and(|e| e.is_dir)
-}
-
-/// Unsaved-work choice: owns every key. `S` saves, `D` discards, `C`/Esc
-/// cancel, Enter takes the safe default (Save); anything else is swallowed.
-fn handle_unsaved_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
-    if mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) {
-        // Ctrl-C / Ctrl-Q cancel; no chord may reach the canvas behind.
-        if mods.contains(KeyModifiers::CONTROL) {
-            if let KeyCode::Char(c) = code {
-                if c.eq_ignore_ascii_case(&'q') || c.eq_ignore_ascii_case(&'c') {
-                    app.unsaved_cancel();
-                }
-            }
-        }
-        return;
-    }
-    match code {
-        KeyCode::Esc => app.unsaved_cancel(),
-        KeyCode::Enter => app.unsaved_save(),
-        KeyCode::Char(c) => match c.to_ascii_lowercase() {
-            's' => app.unsaved_save(),
-            'd' => app.unsaved_discard(),
-            'c' => app.unsaved_cancel(),
-            _ => {}
-        },
-        _ => {}
+/// Unsaved-work choice: no field, so only Esc cancels; the buttons are
+/// clicked.
+fn handle_unsaved_key(app: &mut App, code: KeyCode) {
+    if code == KeyCode::Esc {
+        app.unsaved_cancel();
     }
 }
 
-/// Modal file dialog: owns every key. Typing only feeds the Save filename box
-/// — Open pickers ignore it (their target is the highlighted entry).
+/// Modal file dialog: only its editable fields take keys. Save pickers keep
+/// their filename box focused; Open pickers edit the path row after a click.
 pub(super) fn handle_dialog_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
     if app.unsaved.is_some() {
-        handle_unsaved_key(app, code, mods);
+        handle_unsaved_key(app, code);
         return;
     }
     if app.file_dialog.is_none() {
         return;
     }
-    let ctrl = mods.contains(KeyModifiers::CONTROL);
-    let alt = mods.contains(KeyModifiers::ALT);
-
-    if alt && code == KeyCode::Up {
-        app.dialog_up();
-        return;
-    }
-    if ctrl {
-        // Every Ctrl chord is consumed: Ctrl-Q/C cancel, Ctrl-L focuses the
-        // path field, Ctrl-S stays on its normal save path, the rest no-op.
-        match code {
-            KeyCode::Char('q' | 'Q' | 'c' | 'C') => app.dialog_cancel(),
-            KeyCode::Char('s' | 'S') => app.menu_save(),
-            KeyCode::Up => app.dialog_up(),
-            KeyCode::Char('l' | 'L') => app.dialog_path_begin(None),
-            _ => {}
-        }
+    if mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) {
         return;
     }
     if app.dialog_path_editing() {
-        handle_dialog_path_key(app, code, alt);
+        handle_dialog_path_key(app, code);
         return;
     }
-    handle_dialog_list_key(app, code, alt);
+    if !dialog_is_open_mode(app) {
+        handle_dialog_filename_key(app, code);
+    } else if code == KeyCode::Esc {
+        app.dialog_cancel();
+    }
 }
 
 /// The editable path field owns the keyboard while focused.
-fn handle_dialog_path_key(app: &mut App, code: KeyCode, alt: bool) {
+fn handle_dialog_path_key(app: &mut App, code: KeyCode) {
     match code {
         KeyCode::Esc => app.dialog_path_cancel(),
         KeyCode::Enter => {
@@ -103,42 +68,21 @@ fn handle_dialog_path_key(app: &mut App, code: KeyCode, alt: bool) {
         KeyCode::Delete => app.dialog_path_delete(),
         KeyCode::Left => app.dialog_path_move(-1),
         KeyCode::Right => app.dialog_path_move(1),
-        KeyCode::Home => app.dialog_path_home(),
-        KeyCode::End => app.dialog_path_end(),
-        KeyCode::Tab => app.dialog_path_tab(),
-        KeyCode::Char(c) if !alt => app.dialog_path_insert(c),
+        KeyCode::Char(c) => app.dialog_path_insert(c),
         _ => {}
     }
 }
 
-fn handle_dialog_list_key(app: &mut App, code: KeyCode, alt: bool) {
-    let open_mode = dialog_is_open_mode(app);
+/// Save-picker filename box: ordinary field editing plus Enter to confirm.
+fn handle_dialog_filename_key(app: &mut App, code: KeyCode) {
     match code {
         KeyCode::Esc => app.dialog_cancel(),
-        KeyCode::Enter => {
-            // Files confirm (Open picks, Save creates); highlighted folders
-            // descend. Save pickers also confirm with no highlight, since the
-            // filename box is then the target.
-            if dialog_selected_is_dir(app) {
-                app.dialog_enter();
-            } else {
-                app.dialog_confirm();
-            }
-        }
-        KeyCode::Up => app.dialog_move_selection(-1),
-        KeyCode::Down => app.dialog_move_selection(1),
-        // Open pickers have no filename box, so Backspace/Left climb.
-        KeyCode::Backspace if open_mode => app.dialog_up(),
+        KeyCode::Enter => app.dialog_confirm(),
         KeyCode::Backspace => app.dialog_backspace(),
-        // Save pickers type the filename; Open pickers start an editable path.
-        KeyCode::Char(c) if !alt && !open_mode => app.dialog_type(c),
-        KeyCode::Char(c) if !alt => app.dialog_path_begin(Some(c)),
-        KeyCode::Left if open_mode => app.dialog_up(),
+        KeyCode::Delete => app.dialog_delete_char(),
         KeyCode::Left => app.dialog_cursor_move(-1),
-        KeyCode::Right if !open_mode => app.dialog_cursor_move(1),
-        KeyCode::Home if !open_mode => app.dialog_cursor_home(),
-        KeyCode::End if !open_mode => app.dialog_cursor_end(),
-        KeyCode::Delete if !open_mode => app.dialog_delete_char(),
+        KeyCode::Right => app.dialog_cursor_move(1),
+        KeyCode::Char(c) => app.dialog_type(c),
         _ => {}
     }
 }

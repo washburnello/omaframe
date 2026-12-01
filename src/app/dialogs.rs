@@ -15,7 +15,7 @@ impl App {
         self.set_status(format!("saved {}", path.display()));
     }
 
-    /// Explicit save (Ctrl-S): writes to the bound path, or opens a SaveAs
+    /// Explicit save: writes to the bound path, or opens a SaveAs
     /// dialog when pathless (returns false in that case). In a style
     /// template it writes the style file instead of a document.
     pub fn save(&mut self) -> bool {
@@ -436,18 +436,6 @@ impl App {
         }
     }
 
-    pub fn dialog_path_home(&mut self) {
-        if let Some(d) = self.file_dialog.as_mut() {
-            d.path_cursor_home();
-        }
-    }
-
-    pub fn dialog_path_end(&mut self) {
-        if let Some(d) = self.file_dialog.as_mut() {
-            d.path_cursor_end();
-        }
-    }
-
     pub fn dialog_path_cancel(&mut self) {
         if let Some(d) = self.file_dialog.as_mut() {
             d.path_cancel();
@@ -460,12 +448,6 @@ impl App {
         self.file_dialog
             .as_mut()
             .is_some_and(|d| d.path_commit())
-    }
-
-    pub fn dialog_path_tab(&mut self) {
-        if let Some(d) = self.file_dialog.as_mut() {
-            d.path_accept_completion();
-        }
     }
 
     pub fn dialog_type(&mut self, c: char) {
@@ -492,18 +474,6 @@ impl App {
         }
     }
 
-    pub fn dialog_cursor_home(&mut self) {
-        if let Some(d) = self.file_dialog.as_mut() {
-            d.filename_cursor_home();
-        }
-    }
-
-    pub fn dialog_cursor_end(&mut self) {
-        if let Some(d) = self.file_dialog.as_mut() {
-            d.filename_cursor_end();
-        }
-    }
-
     /// Descend into the selected folder; a file selected in Open mode
     /// confirms immediately.
     pub fn dialog_enter(&mut self) {
@@ -516,12 +486,6 @@ impl App {
         };
         if confirm_now {
             self.dialog_confirm();
-        }
-    }
-
-    pub fn dialog_up(&mut self) {
-        if let Some(d) = self.file_dialog.as_mut() {
-            d.go_up();
         }
     }
 

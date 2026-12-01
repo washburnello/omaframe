@@ -211,12 +211,12 @@ pub(crate) fn handle_mouse(
     m: MouseInput,
 ) {
     let MouseInput { kind, col, row, mods } = m;
-    if app.command.is_some() || app.options_open || app.help_open || !app.options.mouse_enabled {
-        // A resize drag outliving a keyboard overlay still ends here, so the
-        // next left drag cannot hijack the layout.
-        if app.resize_drag.is_some() && matches!(kind, MouseEventKind::Up(MouseButton::Left)) {
-            app.resize_release(areas, col, row);
-        }
+    if app.options_open {
+        handle_options_mouse(app, term, kind, col, row);
+        return;
+    }
+    if app.edit_menu.is_some() {
+        handle_edit_menu_mouse(app, areas, kind, col, row);
         return;
     }
     if app.browser.is_some() {
@@ -359,6 +359,67 @@ fn handle_left_down(
     }
     if let Some(pos) = ui::hit_canvas(areas, app, col, row) {
         handle_canvas_click(app, pos, col, row, shift, alt);
+    }
+}
+
+/// Settings overlay owns the mouse: rows cycle (right-click backwards) and
+/// the close affordance closes it. Clicking outside closes.
+fn handle_options_mouse(
+    app: &mut App,
+    term: Rect,
+    kind: MouseEventKind,
+    col: u16,
+    row: u16,
+) {
+    match kind {
+        MouseEventKind::Moved => {
+            if let Some(idx) = ui::hit_options_row(term, app, col, row) {
+                app.options_hover(Some(idx));
+            }
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            if ui::hit_options_close(term, app, col, row) {
+                app.options_close();
+            } else if let Some(idx) = ui::hit_options_row(term, app, col, row) {
+                app.options_activate(idx, 1);
+            } else {
+                app.options_close();
+            }
+        }
+        MouseEventKind::Down(MouseButton::Right) => {
+            if let Some(idx) = ui::hit_options_row(term, app, col, row) {
+                app.options_activate(idx, -1);
+            } else {
+                app.options_close();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Edit dropdown owns the mouse: hover highlights, a press runs an enabled
+/// row, and any other press closes it.
+fn handle_edit_menu_mouse(
+    app: &mut App,
+    areas: &LayoutAreas,
+    kind: MouseEventKind,
+    col: u16,
+    row: u16,
+) {
+    match kind {
+        MouseEventKind::Moved => {
+            app.edit_menu_hover(ui::edit_menu_hover(areas, col, row).unwrap_or(None));
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            if let Some(idx) = ui::hit_edit_menu(areas, col, row) {
+                app.edit_menu_activate(idx);
+            } else {
+                // Any other press (including the Edit button again) closes.
+                app.close_edit_menu();
+            }
+        }
+        MouseEventKind::Down(MouseButton::Right) => app.close_edit_menu(),
+        _ => {}
     }
 }
 
@@ -586,6 +647,8 @@ fn handle_widgets_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) 
                 ui::BuilderHit::ToggleRow => app.toggle_repeat_row(),
                 ui::BuilderHit::ToggleCol => app.toggle_repeat_col(),
                 ui::BuilderHit::AddSlot => app.add_text_slot_request(),
+                ui::BuilderHit::Save => app.menu_save(),
+                ui::BuilderHit::SaveAs => app.builder_save_as_request(),
                 ui::BuilderHit::SlotAlign(idx) => app.builder_cycle_slot_align(idx, 1),
                 ui::BuilderHit::SlotDelete(idx) => app.builder_delete_slot(idx),
                 ui::BuilderHit::Slot(idx) => {
@@ -738,6 +801,8 @@ fn menu_action(app: &mut App, action: ui::MenuAction) {
         ui::MenuAction::Save => app.menu_save(),
         ui::MenuAction::SaveAs => app.open_save_as_dialog(),
         ui::MenuAction::Load => app.open_load_dialog(),
+        ui::MenuAction::Edit => app.open_edit_menu(),
+        ui::MenuAction::Settings => app.open_options(),
         ui::MenuAction::Quit => app.request_quit(),
     }
 }
@@ -1069,17 +1134,19 @@ mod tests {
         let mut app = App::new(Document::new("t", 80, 24), None);
         let areas = ui::compute_layout_mode(Rect::new(0, 0, 80, 24), 3, 3, false);
         let q = areas.menu_quit;
-        assert_eq!(q.width, 4, "full Quit label: {q:?}");
-        assert_eq!(ui::hit_menu(&areas, q.x + 1, q.y), Some(ui::MenuAction::Quit));
+        assert_eq!(q.width, 1, "Quit falls back to its glyph: {q:?}");
+        assert_eq!(ui::hit_menu(&areas, q.x, q.y), Some(ui::MenuAction::Quit));
         menu_action(&mut app, ui::MenuAction::Quit);
         assert!(app.should_quit, "Quit button quits a clean doc");
-        // Narrow bars clip the tail away entirely; New stays reachable.
+        // Narrow bars clip Edit and Settings but keep New and the close
+        // glyph reachable.
         let narrow = ui::compute_layout_mode(Rect::new(0, 0, 60, 24), 3, 3, false);
-        assert_eq!(narrow.menu_quit.width, 0);
+        assert_eq!(narrow.menu_edit.width, 0);
+        assert_eq!(narrow.menu_settings.width, 1, "Settings stays reachable");
+        assert_eq!(narrow.menu_quit.width, 1);
         assert_eq!(
             ui::hit_menu(&narrow, narrow.menu_new.x, narrow.menu_new.y),
             Some(ui::MenuAction::New)
         );
     }
 }
-

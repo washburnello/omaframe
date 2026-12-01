@@ -4,7 +4,8 @@
 with real terminal characters, real ANSI colors, and real terminal
 constraints (fixed cell grid, monospace, Nerd Font glyphs).
 
-Omarchy-first. Mouse-friendly. One clean key scheme, no modal editing.
+Omarchy-first. Mouse-only for now, with the Edit menu and Settings overlay
+carrying the actions; text fields keep normal field editing.
 
 > Fork of [lewish/asciiflow](https://github.com/lewish/asciiflow),
 > reimagined from a web app as a native terminal wireframing tool.
@@ -20,8 +21,9 @@ canvas, no fake zoom, no proportional fonts on the canvas.
   check contrast.
 - **Paint-program mental model, not CAD.** Foreground pot + background pot,
   pencil, eyedropper, big scrolling palette.
-- **Mouse-first.** Click, drag, handles, scroll. Keyboard is shortcuts plus
-  a command palette (`Ctrl-K`) — one built-in key scheme, no modal editing.
+- **Mouse-first.** Click, drag, handles, scroll, menus. Every action has a
+  clickable home; keys work only inside focused text fields until a
+  keyboard scheme is designed.
 - **Agent-native.** Every wireframe is a `.oframe` file an agent can
   read, diff, generate, and modify, plus one-shot text export for pasting
   into a chat window.

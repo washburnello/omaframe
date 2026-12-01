@@ -2,8 +2,8 @@
 
 Native terminal TUI app for sketching TUI wireframes — with real terminal
 characters, live theme colours, and real terminal constraints (fixed cell
-grid, monospace, Nerd Font glyphs). Omarchy-first. Mouse-friendly. One
-built-in key scheme, no modal editing.
+grid, monospace, Nerd Font glyphs). Omarchy-first. Mouse-only for now; text
+fields keep normal field-editing keys.
 
 > Fork of [lewish/asciiflow](https://github.com/lewish/asciiflow),
 > reimagined from a web app as a native terminal wireframing tool.
@@ -17,8 +17,8 @@ When a doc disagrees with the code, the code wins and the doc gets fixed.
 ## Stack
 
 - **Language:** Rust (edition 2021, MSRV 1.88 — see `Cargo.toml`)
-- **TUI:** Ratatui 0.30 + crossterm 0.29 (mouse drag/scroll, keys, resize;
-  one key scheme, command palette on `Ctrl-K`)
+- **TUI:** Ratatui 0.30 + crossterm 0.29 (mouse drag/scroll, resize; keys
+  only inside focused text fields)
 - **Files:** `.oframe` JSON wireframes (schema:
   `skills/omaframe/schema.json`); text export via `omaframe-export`
 - **Legacy web only:** TypeScript + Bazel 8 (via Bazelisk) + Electron —
@@ -52,8 +52,7 @@ src/                   # Rust TUI (primary code)
   ui/                  # layout, frame helpers, overlays, file dialog, and
                        # panels/ (menu, tools, canvas, palette, colours,
                        # layers, widgets), each with its render + hit-tests
-  keys.rs              # the key scheme, action layer, options panel +
-                       # command palette
+  options.rs           # persisted user options (Settings overlay)
   entity.rs            # entity detection for select/move (words, boxes, lines)
   draw.rs              # rasterization: boxes, lines, ellipses, snap/junction
   widgets/             # widget kit: registry/API, field schema, skins,
@@ -113,7 +112,7 @@ After verifying a batch of work (`cargo test` and clippy clean), run
 
 - `plan.md` — original vision and non-goals
 - `docs/design-dock.md` — UI contract: frames, colour roles, spacing, icons
-- `docs/keyboard.md` — key schemes, options panel, command palette
+- `docs/keyboard.md` — input: mouse-only controls + field-editing keys
 - `docs/model-api.md` — model semantics (cells, layers, undo, schema, export)
 - `docs/tools-spec.md` — algorithm notes for the shipped tools
 - `docs/decisions.md` — current product decisions

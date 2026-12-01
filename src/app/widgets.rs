@@ -75,11 +75,6 @@ fn widgets_window_start(rows: &[WidgetsRow], requested: usize, visible: usize) -
 }
 
 impl App {
-    /// Active built-in widget kinds in panel order.
-    fn widget_kind_list() -> Vec<String> {
-        widgets::kinds().iter().map(|k| k.key.to_string()).collect()
-    }
-
     /// Filtered Widgets-panel rows: category headers over the built-in kinds
     /// and the current style's freeform widgets, in registry order. Freeform
     /// widgets follow, grouped by their own category then name.
@@ -202,7 +197,7 @@ impl App {
 
     pub fn focus_widgets_search(&mut self) {
         if self.template.is_some() {
-            self.set_status("style template · the slot panel owns this box · Ctrl-S saves");
+            self.set_status("style template · the slot panel owns this box");
             return;
         }
         if self.inspected_widget_id().is_some() {
@@ -275,11 +270,11 @@ impl App {
     /// it (click = default size). Shift keeps it armed for repeats.
     pub fn arm_widget(&mut self, kind: &str) {
         if self.builder.is_some() {
-            self.set_status("widget builder · draw the art · Ctrl-S saves the widget");
+            self.set_status("widget builder · draw the art · Save writes the widget");
             return;
         }
         if self.template.is_some() {
-            self.set_status("style template · draw with the normal tools · Ctrl-S saves the style");
+            self.set_status("style template · draw with the normal tools · Save writes the style");
             return;
         }
         if widgets::kind_for(kind).is_none() && self.current_style().freeform(kind).is_none() {
@@ -541,7 +536,7 @@ impl App {
         )
         .is_some()
         {
-            self.set_status("widget · select and Delete, or flatten");
+            self.set_status("widget · click Edit to delete or flatten it");
         }
     }
 
@@ -554,50 +549,6 @@ impl App {
             target = widgets_step(&rows, target, step, max);
         }
         self.widgets_scroll = widgets_window_start(&rows, target, visible);
-    }
-
-    /// Arm the next/previous widget kind (Space then stamps at the cursor).
-    pub fn cycle_widget_kind(&mut self, dir: i32) {
-        let mut kinds = Self::widget_kind_list();
-        kinds.extend(
-            self.current_style()
-                .widgets
-                .keys()
-                .map(|name| widgets::freeform::kind_for(name)),
-        );
-        if kinds.is_empty() {
-            return;
-        }
-        let n = kinds.len() as i32;
-        let cur = self
-            .pending_widget
-            .as_ref()
-            .and_then(|k| kinds.iter().position(|x| x == k))
-            .map(|i| i as i32);
-        let next = match cur {
-            Some(i) => (i + dir).rem_euclid(n) as usize,
-            None => {
-                if dir < 0 {
-                    kinds.len() - 1
-                } else {
-                    0
-                }
-            }
-        };
-        self.pending_widget = Some(kinds[next].clone());
-        self.reveal_armed_widget();
-        self.set_status(format!("widget '{}' · Space stamps it", kinds[next]));
-    }
-
-    /// Stamp the armed widget at the cursor (default size).
-    pub fn stamp_armed_widget_at_cursor(&mut self) {
-        if self.pending_widget.is_none() {
-            self.set_status("no widget armed · pick one in the Widgets panel");
-            return;
-        }
-        let (x, y) = self.cursor;
-        self.start_stamp(x, y, false);
-        self.end_stroke();
     }
 }
 

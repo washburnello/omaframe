@@ -1,42 +1,75 @@
-//! Terminal paste: modals take the text first, otherwise it stamps the canvas.
+//! Terminal paste: delivered into the focused text field only.
 
 use crate::app::App;
 
 use super::dialogs::dialog_is_open_mode;
 
-/// Terminal paste. Modal overlays own input: the dialog's editable fields
-/// take the text, the rename editor takes printable chars, anything else that
-/// captures keys swallows it. With no modal open the text stamps the canvas.
+fn printable(s: &str) -> impl Iterator<Item = char> + '_ {
+    s.chars().filter(|c| !c.is_control())
+}
+
+/// Bracketed paste feeds whatever field currently owns the keyboard; with no
+/// field focused it is ignored (there is no keyboard canvas path).
 pub(crate) fn handle_paste(app: &mut App, s: &str) {
-    let printable = || s.chars().filter(|c| !c.is_control());
-    if app.file_dialog.is_some() && app.unsaved.is_none() {
+    if app.options_open || app.edit_menu.is_some() || app.browser.is_some() || app.unsaved.is_some() {
+        return;
+    }
+    if app.file_dialog.is_some() {
         if app.dialog_path_editing() {
-            for c in printable() {
+            for c in printable(s) {
                 app.dialog_path_insert(c);
             }
-        } else if dialog_is_open_mode(app) {
-            // Open pickers have no filename box: paste starts the path field.
-            let mut chars = printable();
-            if let Some(first) = chars.next() {
-                app.dialog_path_begin(Some(first));
-                for c in chars {
-                    app.dialog_path_insert(c);
-                }
-            }
-        } else {
-            for c in printable() {
+        } else if !dialog_is_open_mode(app) {
+            for c in printable(s) {
                 app.dialog_type(c);
             }
         }
         return;
     }
     if app.is_renaming_layer() {
-        for c in printable() {
+        for c in printable(s) {
             app.rename_push(c);
         }
         return;
     }
-    if app.unsaved.is_none() && app.command.is_none() && !app.options_open && !app.help_open {
-        app.paste_plain_text(s);
+    if app.style_edit_active() {
+        for c in printable(s) {
+            app.style_edit_push(c);
+        }
+        return;
+    }
+    if app.builder_edit_active() {
+        for c in printable(s) {
+            app.builder_edit_push(c);
+        }
+        return;
+    }
+    if app.tool == crate::app::Tool::Text && app.is_text_session() {
+        for c in s.chars() {
+            match c {
+                '\r' => {}
+                '\n' => app.text_newline(),
+                c if !c.is_control() => app.type_char(c),
+                _ => {}
+            }
+        }
+        return;
+    }
+    if app.widgets_search_focused {
+        for c in printable(s) {
+            app.push_widgets_search(c);
+        }
+        return;
+    }
+    if app.search_focused {
+        for c in printable(s) {
+            app.push_search(c);
+        }
+        return;
+    }
+    if app.inspector_edit().is_some() {
+        for c in printable(s) {
+            app.inspector_push_char(c);
+        }
     }
 }

@@ -138,6 +138,30 @@ impl App {
         }
     }
 
+    /// Left/Right inside the session: move the caret, never before the
+    /// session origin.
+    pub fn text_caret(&mut self, dir: i32) {
+        let Some(start) = self.text_start else {
+            return;
+        };
+        let before = self.cursor;
+        self.move_cursor(dir, 0);
+        if self.cursor.0 < start.0 {
+            self.cursor = before;
+        }
+    }
+
+    /// Esc: drop the live session and its preview without committing.
+    pub fn cancel_text(&mut self) {
+        if self.text_start.is_none() {
+            return;
+        }
+        self.text_start = None;
+        self.text_buffer.clear();
+        self.scratch.clear();
+        self.set_status("text cancelled");
+    }
+
     /// Delete erases at the cursor without moving it.
     pub fn text_delete(&mut self) {
         if self.text_start.is_none() {

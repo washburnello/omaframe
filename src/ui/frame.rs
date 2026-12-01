@@ -47,14 +47,13 @@ pub(crate) fn panel_frame(
     f: &mut Frame,
     outer: Rect,
     title: &str,
-    focused: bool,
     t: &theme::Theme,
 ) {
     let w = outer.width.saturating_sub(2) as usize;
     draw_box(
         f,
         outer,
-        tools_top(w, title, focused, t),
+        tools_top(w, title, t),
         Style::default().fg(tool_var(t, "yellow")),
         tools_bottom(w, t),
     );
@@ -72,17 +71,11 @@ pub(crate) fn modal_frame(f: &mut Frame, outer: Rect, title: &str, t: &theme::Th
     );
 }
 
-/// Panel top border: `╭─┐Tools┌──…──╮`, exactly `w + 2` cells. `Ctrl-T`
-/// highlights the title while the tool keys are shown; too-narrow frames fall
-/// back to plain truncated text.
-pub(crate) fn tools_top(w: usize, title: &str, focused: bool, t: &theme::Theme) -> Line<'static> {
+/// Panel top border: `╭─┐Tools┌──…──╮`, exactly `w + 2` cells. Too-narrow
+/// frames fall back to plain truncated text.
+pub(crate) fn tools_top(w: usize, title: &str, t: &theme::Theme) -> Line<'static> {
     let edge = Style::default().fg(tool_var(t, "yellow"));
-    let mut title_style = Style::default().fg(tool_var(t, "light_foreground"));
-    if focused {
-        title_style = Style::default()
-            .fg(tool_var(t, "accent"))
-            .add_modifier(Modifier::BOLD);
-    }
+    let title_style = Style::default().fg(tool_var(t, "light_foreground"));
     let total = w + 2;
     let head = "╭─┐".to_string();
     let mid = "┌".to_string();

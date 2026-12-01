@@ -378,7 +378,7 @@ impl App {
     }
 
     /// Export the selection (or whole doc) as plain text to the clipboard —
-    /// the keyboard equivalent of the Ctrl-E export.
+    /// the Edit menu export.
     pub fn export_clipboard_text(&mut self) {
         let txt = match self.sel.bbox() {
             Some(r) => omaframe::model::export_selection(&self.doc, &r),

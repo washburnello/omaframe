@@ -84,6 +84,8 @@ pub struct LayoutAreas {
     pub menu_save: Rect,
     pub menu_saveas: Rect,
     pub menu_load: Rect,
+    pub menu_edit: Rect,
+    pub menu_settings: Rect,
     pub menu_quit: Rect,
     pub tools: Rect,
     pub colors: Rect,
@@ -230,28 +232,40 @@ pub fn compute_layout_sized(
         menu_outer.width.saturating_sub(2),
         1,
     );
-    // Menu items live in the top border at fixed offsets, clipped to
-    // `menu_top` so a narrow center column never spills into the palette.
-    // Clipped-away items become zero-width rects, which simply never hit.
+    // Menu items live in the top border; the layout picks the tightest style
+    // that fits and clips trailing items on very narrow bars. Clipped-away
+    // items become zero-width rects, which simply never hit.
+    let ml = menu_layout(menu_outer.width as usize);
     let clip_menu = |x: u16, w: u16| -> Rect {
         let end = menu_top.x.saturating_add(menu_top.width);
         let x = x.max(menu_top.x).min(end);
         let mw = end.saturating_sub(x).min(w);
         Rect::new(x, menu_top.y, mw, 1)
     };
-    let menu_new = clip_menu(menu_outer.x + 3, 3);
-    let menu_save = clip_menu(menu_outer.x + 9, 4);
-    let menu_saveas = clip_menu(menu_outer.x + 16, 6);
-    let menu_load = clip_menu(menu_outer.x + 25, 4);
-    // Quit is right-aligned and all-or-nothing: it exists only when the full
-    // `┐Quit┌─╮` tail fits. Ctrl+Q works regardless.
-    let menu_quit = {
-        let end = menu_top.x.saturating_add(menu_top.width);
-        if menu_top.width as usize + 2 >= MENU_USED + MENU_QUIT_TAIL {
-            Rect::new(end.saturating_sub(6), menu_top.y, 4, 1)
-        } else {
-            Rect::new(end, menu_top.y, 0, 1)
+    let item_rect = |idx: usize, w: u16| -> Rect {
+        match ml.item_x.get(idx).copied().flatten() {
+            Some(x) => clip_menu(menu_outer.x.saturating_add(x as u16), w),
+            None => Rect::new(menu_top.x, menu_top.y, 0, 1),
         }
+    };
+    let menu_new = item_rect(0, 3);
+    let menu_save = item_rect(1, 4);
+    let menu_saveas = item_rect(2, 6);
+    let menu_load = item_rect(3, 4);
+    let menu_edit = item_rect(4, 4);
+    let menu_settings = match ml.settings_start {
+        Some(x) => clip_menu(
+            menu_outer.x.saturating_add(x as u16 + 1),
+            if ml.settings_gear { 1 } else { 8 },
+        ),
+        None => Rect::new(menu_top.x, menu_top.y, 0, 1),
+    };
+    let menu_quit = match ml.quit_start {
+        Some(x) => clip_menu(
+            menu_outer.x.saturating_add(x as u16 + 1),
+            if ml.quit_glyph { 1 } else { 4 },
+        ),
+        None => Rect::new(menu_top.x, menu_top.y, 0, 1),
     };
     let canvas_outer = Rect::new(
         center_outer.x,
@@ -381,6 +395,8 @@ pub fn compute_layout_sized(
         menu_save,
         menu_saveas,
         menu_load,
+        menu_edit,
+        menu_settings,
         menu_quit,
         tools,
         colors,
@@ -686,10 +702,101 @@ pub(crate) fn frame_around(inner: Rect, inner_h: u16) -> Rect {
     )
 }
 
-/// Display cells consumed by [`menu_top_line`] before the fill run.
-pub(crate) const MENU_USED: usize = 30; // ╭─┐(3) New(3) ┌─┐(3) Save(4) ┌─┐(3) SaveAs(6) ┌─┐(3) Open(4) ┌(1)
-/// Display cells consumed by the right-aligned Quit tail (`┐Quit┌─╮`).
-pub(crate) const MENU_QUIT_TAIL: usize = 8; // ┐(1) Quit(4) ┌(1) ─(1) ╮(1)
+/// Menu-bar labels in display order, with their display widths.
+pub(crate) const MENU_LABELS: [(&str, usize); 5] = [
+    ("New", 3),
+    ("Save", 4),
+    ("SaveAs", 6),
+    ("Open", 4),
+    ("Edit", 4),
+];
+
+/// Resolved menu-bar layout: the group style that fits, which labels are
+/// visible, and the right-aligned tails. Positions are cells relative to the
+/// menu block's left edge.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct MenuLayout {
+    /// Separator between labels carries its `─` fill (`┌─┐` vs `┌┐`).
+    pub sep_full: bool,
+    /// Label start per [`MENU_LABELS`] entry; `None` when clipped away.
+    pub item_x: [Option<usize>; 5],
+    /// Compact separator cells consumed by the rendered group.
+    pub group_len: usize,
+    /// Settings button start (reserved before the label group).
+    pub settings_start: Option<usize>,
+    pub settings_gear: bool,
+    pub quit_start: Option<usize>,
+    pub quit_glyph: bool,
+}
+
+/// Pick the richest menu-bar style that fits `width` cells: degrade the
+/// separator fills, then the Settings word to a gear glyph, then the Quit
+/// word to a close glyph, and finally clip trailing file actions around the
+/// reserved tails on very narrow bars.
+pub(crate) fn menu_layout(width: usize) -> MenuLayout {
+    const PREFIX: usize = 3; // ╭─┐
+    const CLOSE: usize = 1; // ┌ after the last label
+    const GROUP_LABELS: usize = 3 + 4 + 6 + 4 + 4;
+    let group = |sep: usize| PREFIX + GROUP_LABELS + sep * 4 + CLOSE;
+    let settings_w = |gear: bool| if gear { 3 } else { 10 };
+    let quit_w = |glyph: bool| if glyph { 4 } else { 8 };
+    let full = |sep: usize, gear: bool, glyph: bool| {
+        group(sep) + 1 + settings_w(gear) + 1 + quit_w(glyph)
+    };
+    let (sep_full, gear, glyph, gap_before) = if full(3, false, false) <= width {
+        (true, false, false, 1)
+    } else if full(2, false, false) <= width {
+        (false, false, false, 1)
+    } else if full(2, true, false) <= width {
+        (false, true, false, 1)
+    } else if full(2, true, true) <= width {
+        (false, true, true, 1)
+    } else {
+        // Snug: the settings gear sits against the last label, the close
+        // glyph stays reachable and the file labels clip around them.
+        (false, true, true, 0)
+    };
+    let sep = if sep_full { 3 } else { 2 };
+    let quit_glyph = glyph;
+    let quit_start = width.checked_sub(quit_w(quit_glyph));
+    let settings_start = quit_start.and_then(|q| q.checked_sub(1 + settings_w(gear)));
+    let available = settings_start
+        .map(|s| s.saturating_sub(gap_before))
+        .unwrap_or(width);
+    let mut item_x = [None; 5];
+    let mut x = PREFIX;
+    for (i, (_, w)) in MENU_LABELS.iter().enumerate() {
+        let end = x + w + CLOSE;
+        if end > available {
+            break;
+        }
+        item_x[i] = Some(x);
+        x = end + (sep - 1);
+    }
+    let group_len = match item_x.iter().rposition(Option::is_some) {
+        Some(last) => item_x[last].unwrap_or(PREFIX) + MENU_LABELS[last].1 + CLOSE,
+        None => PREFIX.min(available),
+    };
+    MenuLayout {
+        sep_full,
+        item_x,
+        group_len,
+        settings_start,
+        settings_gear: gear,
+        quit_start,
+        quit_glyph,
+    }
+}
+
+/// Dropdown rect of the Edit menu: framed popup hanging under the menu block
+/// at the Edit button's left edge.
+pub(crate) fn edit_menu_rect(areas: &LayoutAreas, rows: u16) -> Rect {
+    let x = areas.menu_edit.x.saturating_sub(1);
+    let y = areas.menu_top.y.saturating_add(3);
+    let w = 32u16.min(areas.body.width.max(1));
+    let h = rows.saturating_add(2);
+    Rect::new(x, y, w, h)
+}
 
 /// Centered `w`x`h` rect inside `area` (clamped to fit).
 pub(crate) fn centered_rect(area: Rect, w: u16, h: u16) -> Rect {

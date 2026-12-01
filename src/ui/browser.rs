@@ -74,14 +74,14 @@ pub enum BrowserAction {
     NewWidget,
 }
 
-/// Action-row items `(action, key, label)`. Render and hit-testing share it.
-pub const BROWSER_ACTIONS: &[(BrowserAction, &str, &str)] = &[
-    (BrowserAction::Stamp, "Enter", "stamp"),
-    (BrowserAction::NewWidget, "N", "new widget"),
-    (BrowserAction::Duplicate, "D", "duplicate"),
-    (BrowserAction::Rename, "R", "rename"),
-    (BrowserAction::Delete, "X", "delete"),
-    (BrowserAction::Edit, "E", "edit"),
+/// Action-row buttons `(action, label)`. Render and hit-testing share it.
+pub const BROWSER_ACTIONS: &[(BrowserAction, &str)] = &[
+    (BrowserAction::Stamp, "stamp"),
+    (BrowserAction::NewWidget, "new widget"),
+    (BrowserAction::Duplicate, "duplicate"),
+    (BrowserAction::Rename, "rename"),
+    (BrowserAction::Delete, "delete"),
+    (BrowserAction::Edit, "edit"),
 ];
 
 fn action_visible(app: &App, action: BrowserAction) -> bool {
@@ -100,17 +100,17 @@ fn action_rects(layout: &BrowserLayout, app: &App) -> Vec<(BrowserAction, Rect)>
     let mut out = Vec::new();
     let mut x = layout.actions.x;
     let end = layout.actions.x + layout.actions.width;
-    for (action, key, label) in BROWSER_ACTIONS {
+    for (action, label) in BROWSER_ACTIONS {
         if !action_visible(app, *action) {
             continue;
         }
-        let text = format!(" {key} {label}");
+        let text = format!(" {label}");
         let w = disp_w(&text) as u16;
         if x + w > end {
             break;
         }
         out.push((*action, Rect::new(x, layout.actions.y, w, 1)));
-        x += w + 2;
+        x += w + 1;
     }
     out
 }
@@ -376,15 +376,16 @@ fn render_actions(f: &mut Frame, layout: &BrowserLayout, app: &App, t: &theme::T
     };
     let armed = app.style_delete_armed(name);
     let widget_armed = app.browser_delete_armed();
-    let key = Style::default().fg(tool_var(t, "light_foreground"));
-    let label = Style::default().fg(tool_var(t, "dark_foreground"));
+    let button = Style::default()
+        .fg(tool_var(t, "accent"))
+        .add_modifier(Modifier::BOLD);
     let mut spans: Vec<Span> = Vec::new();
     let mut used = 0usize;
     let width = layout.actions.width as usize;
     if widget_armed {
         if let Some((style, widget)) = app.browser.as_ref().and_then(|b| b.pending_delete.clone()) {
             let text = truncate_to(
-                &format!(" press X again to delete '{widget}' from '{style}' · Esc cancels"),
+                &format!(" press delete again to remove '{widget}' from '{style}' · Esc cancels"),
                 width,
             );
             used = disp_w(&text);
@@ -404,7 +405,7 @@ fn render_actions(f: &mut Frame, layout: &BrowserLayout, app: &App, t: &theme::T
     }
     if armed {
         let text = truncate_to(
-            &format!(" press X again to delete '{name}' · Esc cancels"),
+            &format!(" press delete again to remove '{name}' · Esc cancels"),
             width,
         );
         used = disp_w(&text);
@@ -415,21 +416,18 @@ fn render_actions(f: &mut Frame, layout: &BrowserLayout, app: &App, t: &theme::T
                 .add_modifier(Modifier::BOLD),
         ));
     } else {
-        for (action, k, l) in BROWSER_ACTIONS {
+        for (action, label_text) in BROWSER_ACTIONS {
             if !action_visible(app, *action) {
                 continue;
             }
-            let key_text = format!(" {k}");
-            let label_text = format!(" {l}");
-            let w = disp_w(&key_text) + disp_w(&label_text);
-            if used + w > width {
+            let text = format!(" {label_text}");
+            let w = disp_w(&text);
+            if used + w + 1 > width {
                 break;
             }
-            used += w;
-            spans.push(Span::styled(key_text, key));
-            spans.push(Span::styled(label_text, label));
-            spans.push(Span::styled("  ", Style::default()));
-            used += 2;
+            used += w + 1;
+            spans.push(Span::styled(text, button));
+            spans.push(Span::styled(" ", Style::default()));
         }
     }
     if used < width {

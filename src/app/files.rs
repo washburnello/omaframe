@@ -406,20 +406,6 @@ impl FileDialog {
         }
     }
 
-    pub fn path_cursor_home(&mut self) {
-        if let Some((_, cur)) = self.path_edit.as_mut() {
-            *cur = 0;
-        }
-        self.sync_path_match();
-    }
-
-    pub fn path_cursor_end(&mut self) {
-        if let Some((buf, cur)) = self.path_edit.as_mut() {
-            *cur = buf.chars().count();
-        }
-        self.sync_path_match();
-    }
-
     /// Insert `c` at the cursor without re-matching. False when filtered out
     /// or not editing.
     fn path_insert_raw(&mut self, c: char) -> bool {
@@ -434,33 +420,6 @@ impl FileDialog {
         buf.insert(byte, c);
         *cur = at + 1;
         true
-    }
-
-    /// Tab: insert the ghost suffix. A matched directory also gains a
-    /// trailing `/` so the next match is inside it.
-    pub fn path_accept_completion(&mut self) {
-        if self.path_edit.is_none() {
-            return;
-        }
-        if let Some(ghost) = self.path_ghost.clone() {
-            for c in ghost.chars() {
-                self.path_insert_raw(c);
-            }
-        }
-        let enter = self
-            .selected
-            .and_then(|i| self.entries.get(i))
-            .is_some_and(|e| e.is_dir && e.name != "..");
-        if enter {
-            let ends = self
-                .path_edit
-                .as_ref()
-                .is_some_and(|(buf, cur)| buf.chars().take(*cur).last() == Some('/'));
-            if !ends {
-                self.path_insert_raw('/');
-            }
-        }
-        self.sync_path_match();
     }
 
     /// Match the text before the cursor against the folder it names. A hit
@@ -733,10 +692,6 @@ impl FileDialog {
         let len = self.filename.chars().count();
         let at = self.filename_cursor.min(len) as i32;
         self.filename_cursor = (at + dir).clamp(0, len as i32) as usize;
-    }
-
-    pub fn filename_cursor_home(&mut self) {
-        self.filename_cursor = 0;
     }
 
     pub fn filename_cursor_end(&mut self) {

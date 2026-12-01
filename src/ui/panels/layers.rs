@@ -114,7 +114,7 @@ pub fn layers_content_w(areas: &LayoutAreas, _n_layers: usize) -> usize {
 fn layers_top(w: usize, t: &theme::Theme) -> Line<'static> {
     let total = w + 2;
     if total < 20 {
-        return tools_top(w, "Layers", false, t);
+        return tools_top(w, "Layers", t);
     }
     let edge = Style::default().fg(tool_var(t, "yellow"));
     let title_style = Style::default().fg(tool_var(t, "light_foreground"));

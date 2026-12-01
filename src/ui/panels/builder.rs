@@ -21,8 +21,8 @@ use crate::ui::frame::{
 use crate::ui::geometry::{clamp_scroll, contains, hit_bar, outer_of, BarHit, LayoutAreas};
 
 /// Fixed header rows before the slot list: name, category, style, repeats,
-/// add slot.
-pub const HEADER_ROWS: usize = 5;
+/// add slot, save buttons.
+pub const HEADER_ROWS: usize = 6;
 /// Preview block at the bottom: header + two rendered rows.
 pub const PREVIEW_ROWS: usize = 3;
 
@@ -35,6 +35,8 @@ pub enum BuilderHit {
     ToggleRow,
     ToggleCol,
     AddSlot,
+    Save,
+    SaveAs,
     Slot(usize),
     SlotAlign(usize),
     SlotDelete(usize),
@@ -114,14 +116,21 @@ pub fn hit_builder(areas: &LayoutAreas, app: &App, col: u16, row: u16) -> Option
             })
         }
         3 => {
-            // Left half toggles a repeat row, right half a repeat column.
-            return Some(if off < cw / 2 {
+            // Row button, then the column button beside it.
+            return Some(if off < 6 {
                 BuilderHit::ToggleRow
             } else {
                 BuilderHit::ToggleCol
             });
         }
         4 => return Some(BuilderHit::AddSlot),
+        5 => {
+            return Some(if off < 5 {
+                BuilderHit::Save
+            } else {
+                BuilderHit::SaveAs
+            })
+        }
         _ => {}
     }
     let list = slot_rect(areas);
@@ -152,7 +161,7 @@ pub(crate) fn render_builder(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &
         return;
     };
     let cw = content_w(areas);
-    panel_frame(f, outer, "Widget", false, t);
+    panel_frame(f, outer, "Widget", t);
     let accent = Style::default()
         .fg(tool_var(t, "accent"))
         .add_modifier(Modifier::BOLD);
@@ -188,13 +197,11 @@ pub(crate) fn render_builder(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &
     let style_row = format!("◂ {} ▸", builder.style);
     let style_text = truncate_ellipsis(&style_row, cw);
     lines.push(Line::from(Span::styled(style_text, value)));
-    // 3: repeat commands.
+    // 3: repeat commands as two clickable buttons.
     let mut repeat = vec![
-        Span::styled(" R", accent),
-        Span::styled(" row ", body),
-        Span::styled(" V", accent),
-        Span::styled(" col ", body),
-        Span::styled("· ", dim),
+        Span::styled(" + row", accent),
+        Span::styled("  + col", accent),
+        Span::styled(" · ", dim),
         Span::styled(
             format!("r{} c{}", builder.repeat_rows.len(), builder.repeat_cols.len()),
             dim,
@@ -208,6 +215,17 @@ pub(crate) fn render_builder(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &
     lines.push(Line::from(repeat));
     // 4: add slot.
     lines.push(Line::from(Span::styled(truncate_to(" + text slot", cw), accent)));
+    // 5: save buttons.
+    let mut save = vec![
+        Span::styled(" Save", accent),
+        Span::styled("  Save As", accent),
+    ];
+    let used: usize = save.iter().map(|s| disp_w(&s.content)).sum();
+    clip_spans(&mut save, cw);
+    if used < cw {
+        save.push(Span::styled(" ".repeat(cw - used), Style::default()));
+    }
+    lines.push(Line::from(save));
     // Slot list.
     let list = slot_rect(areas);
     let gh = list.height as usize;

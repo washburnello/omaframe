@@ -482,12 +482,6 @@ impl App {
         }
     }
 
-    /// True while the inspector owns the keyboard (an edit or a focused row).
-    pub fn inspector_owns_keys(&self) -> bool {
-        self.inspected_widget_id().is_some()
-            && (self.inspector.edit.is_some() || self.inspector.focus.is_some())
-    }
-
     pub fn inspector_edit(&self) -> Option<&Edit> {
         self.inspector.edit.as_ref()
     }
@@ -781,123 +775,6 @@ impl App {
         self.apply_edit();
     }
 
-    /// Up/Down row focus; keeps the focused row inside the visible window.
-    pub fn inspector_move_focus(&mut self, dir: i32) {
-        self.commit_inspector_edit();
-        let rows = self.inspector_rows();
-        if rows.is_empty() {
-            return;
-        }
-        let cur = self
-            .inspector
-            .focus
-            .as_ref()
-            .and_then(|focus| rows.iter().position(|r| r == focus))
-            .map_or(0, |i| i as i32);
-        let next = (cur + dir).clamp(0, rows.len() as i32 - 1) as usize;
-        self.inspector.focus = Some(rows[next].clone());
-        let visible = self.inspector_visible.max(1);
-        if next < self.inspector.scroll {
-            self.inspector.scroll = next;
-        } else if next >= self.inspector.scroll + visible {
-            self.inspector.scroll = next + 1 - visible;
-        }
-    }
-
-    /// Tab: next column of a record row, else commit and move to the next row.
-    pub fn inspector_tab(&mut self) {
-        let target = self.inspector.edit.as_ref().map(|e| e.target.clone());
-        if let Some(EditTarget::Item { field, item, col }) = target {
-            let Some(widget) = self.inspected_widget() else {
-                return;
-            };
-            let cols = item_cols(widget, field, item);
-            if !cols.is_empty() {
-                let cur = col
-                    .as_deref()
-                    .and_then(|c| cols.iter().position(|(k, _)| k == c))
-                    .unwrap_or(0);
-                let next = (cur + 1) % cols.len();
-                let (key, ty) = cols[next].clone();
-                if ty == ColType::Bool {
-                    // Bools toggle as part of the same row edit.
-                    let target = EditTarget::Item {
-                        field,
-                        item,
-                        col: Some(key.clone()),
-                    };
-                    if let Some(id) = self.inspected_widget_id() {
-                        self.preview_widget(id, |widget| toggle_target(widget, &target));
-                    }
-                    if let Some(edit) = self.inspector.edit.as_mut() {
-                        edit.target = EditTarget::Item {
-                            field,
-                            item,
-                            col: Some(key),
-                        };
-                        edit.buffer.clear();
-                        edit.cursor = 0;
-                        edit.replace_on_type = false;
-                    }
-                } else {
-                    let value = self
-                        .inspected_widget()
-                        .map(|w| item_value(w, field, item, Some(&key)))
-                        .unwrap_or_default();
-                    if let Some(edit) = self.inspector.edit.as_mut() {
-                        edit.target = EditTarget::Item {
-                            field,
-                            item,
-                            col: Some(key),
-                        };
-                        edit.cursor = value.chars().count();
-                        edit.buffer = value;
-                        edit.replace_on_type = ty == ColType::Int;
-                    }
-                }
-                return;
-            }
-        }
-        self.commit_inspector_edit();
-        self.inspector_move_focus(1);
-    }
-
-    /// Alt+Up/Down on a focused list item: swap with its neighbour.
-    pub fn inspector_reorder(&mut self, dir: i32) {
-        self.commit_inspector_edit();
-        let Some(InspRow::ListItem { field, item }) = self.inspector.focus.clone() else {
-            return;
-        };
-        let Some(id) = self.inspected_widget_id() else {
-            return;
-        };
-        let Some(len) = self
-            .doc
-            .widget(id)
-            .and_then(|w| w.props.get(field.key))
-            .and_then(PropValue::as_list)
-            .map(<[PropValue]>::len)
-        else {
-            return;
-        };
-        let next = item as i32 + dir;
-        if next < 0 || next >= len as i32 {
-            return;
-        }
-        let next = next as usize;
-        let changed = self.widget_edit(id, |widget| {
-            let Some(PropValue::List(items)) = widget.props.get_mut(field.key) else {
-                return;
-            };
-            if next < items.len() {
-                items.swap(item, next);
-            }
-        });
-        if changed {
-            self.inspector.focus = Some(InspRow::ListItem { field, item: next });
-        }
-    }
-
     fn inspector_activate_item(
         &mut self,
         field: &'static Field,
@@ -1042,14 +919,6 @@ impl App {
                 widget.props.remove("fg");
             }
         });
-    }
-
-    /// Enter (or a click) on the focused row.
-    pub fn inspector_activate(&mut self) {
-        let Some(row) = self.inspector.focus.clone() else {
-            return;
-        };
-        self.inspector_activate_row(row, false, false);
     }
 
     fn inspector_activate_row(&mut self, row: InspRow, right: bool, delete: bool) {

@@ -2,7 +2,6 @@
 //! outline styles and the tool-switching entry points on `App`.
 
 use omaframe::draw;
-use omaframe::theme;
 
 use super::*;
 
@@ -65,22 +64,6 @@ impl Tool {
             Tool::Text => "text",
             Tool::Select => "select",
             Tool::Pan => "pan",
-        }
-    }
-
-    /// Bare-key tool letter (also highlighted in the tools rail).
-    pub fn shortcut(self) -> Option<char> {
-        match self {
-            Tool::Pencil => Some('p'),
-            Tool::Erase => Some('e'),
-            Tool::Box => Some('b'),
-            Tool::Line => Some('l'),
-            Tool::Color => Some('c'),
-            Tool::Fill => Some('f'),
-            Tool::Dropper => Some('i'),
-            Tool::Text => Some('t'),
-            Tool::Select => Some('s'),
-            Tool::Pan => Some('h'),
         }
     }
 
@@ -235,26 +218,6 @@ impl App {
         });
     }
 
-    /// Flip the Box square-lock (key `s` under the Box tool).
-    pub fn toggle_square_lock(&mut self) {
-        self.square_lock = !self.square_lock;
-        self.set_status(if self.square_lock {
-            "square lock: on"
-        } else {
-            "square lock: off"
-        });
-    }
-
-    /// Flip the Line horizontal-first lock (key `h` under the Line tool).
-    pub fn toggle_hfirst_lock(&mut self) {
-        self.hfirst_lock = !self.hfirst_lock;
-        self.set_status(if self.hfirst_lock {
-            "h-first lock: on"
-        } else {
-            "h-first lock: off"
-        });
-    }
-
     pub fn cycle_box_style(&mut self) {
         self.box_style = box_style_next(self.box_style);
         self.set_status(format!("box style: {}", box_style_label(self.box_style)));
@@ -277,38 +240,6 @@ impl App {
         } else {
             "preview: light"
         });
-    }
-
-    /// Cycle the foreground pot through the Colors-panel theme variables (a
-    /// pot holding an unlisted name resets the cycle at the first entry).
-    pub fn cycle_fg(&mut self) {
-        let names = theme::paint_names();
-        let next = if self.fg_empty {
-            0
-        } else {
-            names
-                .iter()
-                .position(|n| n == self.fg.name())
-                .map(|i| (i + 1) % names.len())
-                .unwrap_or(0)
-        };
-        self.fg_empty = false;
-        self.fg = PaintColor::theme(names[next].clone());
-        self.set_status(format!("fg: {}", self.fg_label()));
-    }
-
-    /// Cycle the background pot `None → each theme variable → None`.
-    pub fn cycle_bg(&mut self) {
-        let names = theme::paint_names();
-        self.bg = match &self.bg {
-            None => Some(PaintColor::theme(names[0].clone())),
-            Some(cur) => names
-                .iter()
-                .position(|n| n == cur.name())
-                .and_then(|i| names.get(i + 1))
-                .map(|n| PaintColor::theme(n.clone())),
-        };
-        self.set_status(format!("bg: {}", self.bg_label()));
     }
 
     /// Set the foreground pot from a Colors-panel swatch.
@@ -340,25 +271,7 @@ impl App {
         Self::scroll_rows(&mut self.tools_scroll, dir, total_rows, visible);
     }
 
-    /// Enter tool-picker focus (`Ctrl-T`): the next key selects a tool by its
-    /// highlighted hotkey letter.
-    pub fn focus_tools(&mut self) {
-        // Only one focus flag is authoritative: the tool picker wins.
-        self.unfocus_search();
-        self.tools_focused = true;
-        self.set_status("tools: press a tool letter · Esc cancels");
-    }
-
-    pub fn unfocus_tools(&mut self) {
-        self.tools_focused = false;
-    }
-
     pub fn set_tool(&mut self, t: Tool) {
-        // Any explicit selection leaves picker-focus mode and drops the
-        // sticky gesture locks (they belong to their tool).
-        self.tools_focused = false;
-        self.square_lock = false;
-        self.hfirst_lock = false;
         if self.tool == t {
             return;
         }
@@ -378,24 +291,6 @@ impl App {
         self.pending_widget = None;
         self.tool = t;
         self.refresh_hover();
-    }
-
-    /// Cycle the active tool through the rail's tool rows (`keys::NextTool`).
-    pub fn cycle_tool(&mut self, dir: i32) {
-        let tools: Vec<Tool> = PickerRow::ROWS
-            .iter()
-            .filter_map(|r| match r {
-                PickerRow::Tool(t) => Some(*t),
-                _ => None,
-            })
-            .collect();
-        if tools.is_empty() {
-            return;
-        }
-        let n = tools.len() as i32;
-        let cur = tools.iter().position(|t| *t == self.tool).unwrap_or(0) as i32;
-        let next = (cur + dir).rem_euclid(n) as usize;
-        self.set_tool(tools[next]);
     }
 
     /// Swap the fg/bg pots. An empty pot stays empty on the other side
@@ -425,40 +320,10 @@ mod tests {
     use crate::app::test_support::*;
 
     #[test]
-    fn theme_pots_cycle_set_and_label() {
+    fn theme_pots_set_and_label() {
         let mut app = App::new(test_doc(), None);
-        let names = theme::paint_names();
         assert_eq!(app.fg, PaintColor::theme("foreground"));
         assert_eq!(app.fg_label(), "foreground");
-        assert_eq!(app.bg, None);
-        assert_eq!(app.bg_label(), "-");
-
-        // fg steps to the next panel name and a full lap returns.
-        let cur = names.iter().position(|n| n == "foreground").unwrap();
-        app.cycle_fg();
-        assert_eq!(app.fg, PaintColor::theme(names[(cur + 1) % names.len()].clone()));
-        for _ in 1..names.len() {
-            app.cycle_fg();
-        }
-        assert_eq!(app.fg, PaintColor::theme("foreground"));
-        // An unlisted or empty pot restarts the cycle at the first name.
-        app.set_fg(PaintColor::theme("nonsense"));
-        app.cycle_fg();
-        assert_eq!(app.fg, PaintColor::theme(names[0].clone()));
-        app.set_fg_empty();
-        app.cycle_fg();
-        assert!(!app.fg_empty);
-        assert_eq!(app.fg, PaintColor::theme(names[0].clone()));
-
-        // bg walks the same list, then goes transparent again.
-        app.cycle_bg();
-        assert_eq!(app.bg, Some(PaintColor::theme(names[0].clone())));
-        for name in &names[1..] {
-            app.cycle_bg();
-            assert_eq!(app.bg, Some(PaintColor::theme(name.clone())));
-        }
-        assert_ne!(app.bg_label(), "-");
-        app.cycle_bg();
         assert_eq!(app.bg, None);
         assert_eq!(app.bg_label(), "-");
 
@@ -469,5 +334,12 @@ mod tests {
         assert_eq!(app.bg, Some(PaintColor::theme("blue")));
         assert_eq!(app.fg_label(), "red");
         assert_eq!(app.bg_label(), "blue");
+
+        app.set_fg_empty();
+        assert_eq!(app.fg_label(), "empty");
+        assert_eq!(app.ink(), PaintColor::theme("foreground"));
+        app.set_bg(None);
+        assert_eq!(app.bg_label(), "-");
     }
+
 }

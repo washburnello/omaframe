@@ -89,20 +89,10 @@ fn tool_icon(tool: Tool) -> &'static str {
     }
 }
 
-/// Hotkey letter to highlight inside a tool label. Toggles are palette-only,
-/// so their rows carry no key hint.
-fn row_hotkey(row: PickerRow) -> Option<char> {
-    let (label, key) = match row {
-        PickerRow::Tool(t) => (t.label(), t.shortcut()?),
-        PickerRow::Toggle(_) | PickerRow::Sep => return None,
-    };
-    label.chars().find(|c| c.eq_ignore_ascii_case(&key))
-}
-
 pub(crate) fn render_tools(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) {
     let outer = outer_of(areas.tools);
     let iw = areas.tools.width as usize;
-    panel_frame(f, outer, "Tools", app.tools_focused, t);
+    panel_frame(f, outer, "Tools", t);
     let mut lines: Vec<Line> = Vec::new();
     // Clamp only: the event loop follows the active tool once per change
     // (`follow_active_tool`), so a wheel scroll sticks.
@@ -126,41 +116,25 @@ pub(crate) fn render_tools(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &th
             seps.push(y);
             continue;
         }
-        let (icon, label, hot, active, indicator) = match row {
-            PickerRow::Tool(tool) => (
-                tool_icon(tool),
-                tool.label(),
-                row_hotkey(row),
-                tool == app.tool,
-                None,
-            ),
+        let (icon, label, active, indicator) = match row {
+            PickerRow::Tool(tool) => (tool_icon(tool), tool.label(), tool == app.tool, None),
             PickerRow::Toggle(tg) => (
                 tg.icon(),
                 tg.label(),
-                None,
                 false,
                 Some((tg, app.toggle_on(tg))),
             ),
             PickerRow::Sep => unreachable!(),
         };
         // Rows: 4 pre-label cells (`␣<icon>␣␣`, or `␣Tt␣` for the
-        // two-cell Text icon) padded full-bleed. Active is
-        // an accent block (`background` glyphs, `red` hotkey); inactive
-        // is transparent (`foreground` glyphs, `dark_foreground` hotkey).
-        let (glyph_fg, hot_fg, row_bg) = if active {
+        // two-cell Text icon) padded full-bleed. Active is an accent block
+        // (`background` glyphs); inactive is transparent.
+        let (glyph_fg, row_bg) = if active {
             // Accent role directly (not the `accent` variable: themes
             // without that key would fall back to the foreground).
-            (
-                tool_var(t, "background"),
-                tool_var(t, "red"),
-                Some(t.accent),
-            )
+            (tool_var(t, "background"), Some(t.accent))
         } else {
-            (
-                tool_var(t, "foreground"),
-                tool_var(t, "dark_foreground"),
-                None,
-            )
+            (tool_var(t, "foreground"), None)
         };
         let paint = |fg: ratatui::style::Color| {
             let mut s = Style::default().fg(fg);
@@ -184,28 +158,8 @@ pub(crate) fn render_tools(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &th
         ];
         // Cell width consumed so far: pad + icon + gaps.
         let mut used = 1 + disp_w(icon) + gap_w;
-        match hot {
-            Some(h) => {
-                let pos = label
-                    .chars()
-                    .position(|c| c.eq_ignore_ascii_case(&h))
-                    .unwrap_or(0);
-                let pre: String = label.chars().take(pos).collect();
-                let hot_c: String = label.chars().skip(pos).take(1).collect();
-                let post: String = label.chars().skip(pos + 1).collect();
-                // Capitalize the hotkey like btop (`Pencil`, `Box`, …).
-                spans.push(Span::styled(pre.clone(), paint(glyph_fg)));
-                spans.push(Span::styled(hot_c.to_uppercase(), paint(hot_fg)));
-                spans.push(Span::styled(post.clone(), paint(glyph_fg)));
-                used += disp_w(&pre) + disp_w(&hot_c) + disp_w(&post);
-            }
-            None => {
-                // Every current row has an in-label hotkey; render the
-                // label plain rather than dropping the row.
-                spans.push(Span::styled(label.to_string(), paint(glyph_fg)));
-                used += disp_w(label);
-            }
-        }
+        spans.push(Span::styled(label.to_string(), paint(glyph_fg)));
+        used += disp_w(label);
         // Option indicator ahead of the bar (or border when no bar);
         // tool rows without one just pad full-bleed. Shape radios read
         // as radio buttons (filled dot on, hollow dot off); Bold/Italic

@@ -107,7 +107,7 @@ pub(crate) fn render_inspector(f: &mut Frame, areas: &LayoutAreas, app: &App, t:
     if outer.height < 3 || w == 0 {
         return;
     }
-    panel_frame(f, outer, "Inspector", false, t);
+    panel_frame(f, outer, "Inspector", t);
     let Some(widget) = app.inspected_widget() else {
         return;
     };

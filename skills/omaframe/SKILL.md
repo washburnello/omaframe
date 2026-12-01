@@ -394,16 +394,16 @@ status-line error naming them; a file named `omarchy` loses to the built-in.
 
 ### 7.1 Editing a style from the app (canvas template)
 
-`Ctrl-K` → `edit widget style`, or `e` in the widget browser, opens the
-selected style as a **template document**: every kit kind at its default size
+The widget browser's `edit` button opens the selected style as a
+**template document**: every kit kind at its default size
 flattened to plain paint on the `Template` layer, kind names above the samples
 on the `Labels` layer. The built-in `omarchy` first asks for a copy's name
 (duplicate, then its template opens). Tools, palette, colors and undo all work
 normally; the right-hand box becomes the read-only `Slots` panel showing the
 kind, glyph slot and role under the pointer/cursor.
 
-`Ctrl-S` reads the edited samples back and writes the style file, not an
-`.oframe`; `Ctrl-Shift-S` writes it under a new name. Leaving (New/Open/quit)
+Menu `Save` reads the edited samples back and writes the style file, not an
+`.oframe`; menu `SaveAs` writes it under a new name. Leaving (New/Open/quit)
 goes through the unsaved-work guard. Extraction rules worth knowing as an
 agent:
 
@@ -486,8 +486,9 @@ two different widgets. The built-in `omarchy` has none.
 - Instances are stamped from the Widgets panel/browser under the widget's
   `category`, or written by hand as `"kind": "custom:card"` with
   `"style_set": "<style>"` (the style must be embedded in the document).
-- In the app, `Ctrl-K` → `new widget` (or `save selection as widget`) opens a
-  **widget builder**: draw the art on the normal canvas, mark repeat lines
-  (`r` / `v`), add slots (`n`) from a selection, then `Ctrl-S` writes it into
-  the target style. See `docs/tools-spec.md` for the stretch algorithm.
+- In the app, the widget browser's `new widget` button (or the Edit menu's
+  `Save selection as widget`) opens a **widget builder**: draw the art on the
+  normal canvas, mark repeat lines and add slots with the panel buttons, then
+  `Save` writes it into the target style. See `docs/tools-spec.md` for the
+  stretch algorithm.
 

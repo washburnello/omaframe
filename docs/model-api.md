@@ -347,7 +347,7 @@ Field rules:
   clips at render. Nothing is clamped into the grid.
 - Writes are canonical: schema field order, cells sorted by `(y, x)`.
 
-File ops are explicit save anywhere (Ctrl-S / menu Save / Save As); there is
+File ops are explicit save anywhere (menu Save / Save As); there is
 no autosave. The `.oframe` extension is enforced before reading.
 
 ## 9. Export

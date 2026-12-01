@@ -92,7 +92,7 @@ pub(crate) fn render_colors(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
     if outer.height < 3 || w == 0 {
         return;
     }
-    panel_frame(f, outer, "Colors", false, t);
+    panel_frame(f, outer, "Colors", t);
     let rows = theme::color_rows();
     let groups = theme::color_groups();
     let gh = areas.colors.height as usize;

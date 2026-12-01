@@ -36,7 +36,7 @@ impl App {
             }
             if self.dirty {
                 self.set_error(
-                    "template has unsaved edits · Ctrl-S saves the style · Ctrl-N starts over",
+                    "template has unsaved edits · Save writes the style",
                 );
                 return;
             }
@@ -121,11 +121,11 @@ impl App {
         self.template_hover = None;
         self.template = Some(built.template);
         self.set_status(format!(
-            "editing style '{name}' · draw with the normal tools · Ctrl-S saves the style"
+            "editing style '{name}' · draw with the normal tools · Save writes the style"
         ));
     }
 
-    /// Ctrl-S / menu Save in template mode: read the template back and write
+    /// Menu Save in template mode: read the template back and write
     /// the style file. Returns false on a write failure.
     pub fn save_template(&mut self) -> bool {
         let Some(name) = self.template.as_ref().map(|t| t.style.clone()) else {
@@ -143,7 +143,7 @@ impl App {
         }
     }
 
-    /// Ctrl-Shift-S in template mode: write the style under a new name.
+    /// Template Save As: write the style under a new name.
     pub fn template_save_as_request(&mut self) {
         let Some(current) = self.template.as_ref().map(|t| t.style.clone()) else {
             return;
@@ -241,7 +241,7 @@ impl App {
     // -----------------------------------------------------------------------
 
     /// Cell the slot panel reads: the pointer's cell over the canvas, else
-    /// the keyboard cursor.
+    /// the pointer.
     pub fn template_cell(&self) -> Option<(i32, i32)> {
         self.template.as_ref()?;
         self.template_hover.or(Some(self.cursor))
@@ -299,7 +299,7 @@ impl App {
         template::sample_slots(sample, style)
     }
 
-    /// Wheel/keyboard scroll of the slot list (clamped to its last row).
+    /// Wheel scroll of the slot list (clamped to its last row).
     pub fn scroll_template_slots(&mut self, dir: i32, visible: usize) {
         let total = self.template_slot_rows().len();
         let max = total.saturating_sub(visible.max(1));

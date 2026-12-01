@@ -96,12 +96,12 @@ impl App {
         self.builder.as_ref().is_some_and(|b| b.edit.is_some())
     }
 
-    /// `Ctrl-K` → new widget: blank builder on a fresh name.
+    /// New widget (browser button or Edit menu): blank builder on a fresh name.
     pub fn new_widget_request(&mut self) {
         self.start_builder(BuilderStart::New);
     }
 
-    /// `Ctrl-K` → save selection as widget: needs a selection, then opens the
+    /// Save selection as widget (Edit menu): needs a selection, then opens the
     /// builder prefilled with the composed cells.
     pub fn selection_widget_request(&mut self) {
         let Some(rect) = self.sel.bbox() else {
@@ -247,7 +247,7 @@ impl App {
         self.tool = super::Tool::Pencil;
         self.builder = Some(builder);
         self.set_status(
-            "widget builder · draw the art · R repeat row · V repeat column · N text slot · Ctrl-S saves",
+            "widget builder · draw the art · panel buttons mark repeats and save",
         );
     }
 
@@ -372,7 +372,7 @@ impl App {
         })
     }
 
-    /// `Ctrl-S` in the builder: write the widget into its target style.
+    /// Save in the builder: write the widget into its target style.
     pub fn save_builder(&mut self) -> bool {
         let Some(builder) = self.builder.as_ref() else {
             return false;
@@ -417,7 +417,7 @@ impl App {
                     b.pending_overwrite = Some((style_name.clone(), name.clone(), Instant::now()));
                 }
                 self.set_status(format!(
-                    "widget '{name}' exists in '{style_name}' · Ctrl-S again overwrites"
+                    "widget '{name}' exists in '{style_name}' · click Save again to overwrite"
                 ));
                 return false;
             }
@@ -447,7 +447,7 @@ impl App {
         }
     }
 
-    /// `Ctrl-Shift-S` in the builder: save under a new name.
+    /// Save As in the builder: save under a new name.
     pub fn builder_save_as_request(&mut self) {
         let Some(builder) = self.builder.as_ref() else {
             return;
@@ -570,52 +570,6 @@ impl App {
             format!("slot '{}' · {}", slot.name, slot.align.label())
         };
         self.set_status(message);
-    }
-
-    /// Palette "edit widget": the single selected freeform instance's
-    /// definition in its own style.
-    pub fn edit_selected_widget_request(&mut self) {
-        if self.builder.is_some() {
-            self.set_status("already in the widget builder · Ctrl-S saves");
-            return;
-        }
-        let target = self.inspected_widget().and_then(|w| {
-            let name = freeform::name_of(&w.kind)?;
-            Some((w.style_set.clone(), name.to_string()))
-        });
-        match target {
-            Some((style, name)) => self.edit_widget_request(&style, &name),
-            None => self.set_error("edit widget · select a freeform widget first"),
-        }
-    }
-
-    fn builder_slot_sel(&self) -> Option<usize> {
-        let builder = self.builder.as_ref()?;
-        if builder.slots.is_empty() {
-            return None;
-        }
-        Some(builder.slot_sel.unwrap_or(0).min(builder.slots.len() - 1))
-    }
-
-    pub fn rename_selected_slot_request(&mut self) {
-        match self.builder_slot_sel() {
-            Some(idx) => self.builder_rename_slot_request(idx),
-            None => self.set_status("text slots · none to rename"),
-        }
-    }
-
-    pub fn delete_selected_slot(&mut self) {
-        match self.builder_slot_sel() {
-            Some(idx) => self.builder_delete_slot(idx),
-            None => self.set_status("text slots · none to delete"),
-        }
-    }
-
-    pub fn cycle_selected_slot_align(&mut self, dir: i32) {
-        match self.builder_slot_sel() {
-            Some(idx) => self.builder_cycle_slot_align(idx, dir),
-            None => self.set_status("text slots · none to align"),
-        }
     }
 
     // -----------------------------------------------------------------------

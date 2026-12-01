@@ -21,9 +21,13 @@ variables (`PaintColor::Theme`, resolved per render via `tool_var` /
   measure with `disp_w` (display cells, never `chars().count()`), truncate
   with `truncate_to` (never splits a wide char: a wide glyph with 1 cell
   left is skipped, not pushed).
-- Menu exception: the File panel's four actions live IN the top border
-  (`╭─┐New┌─┐Save┌─┐SaveAs┌─┐Open┌──…──╮`); the title role is carried by the
-  `File:` row label instead (§8).
+- Menu exception: the File panel's actions live IN the top border
+  (`╭─┐New┌─┐Save┌─┐SaveAs┌─┐Open┌─┐Edit┌──…──┐Settings┌─┐Quit┌─╮`); the
+  title role is carried by the `File:` row label instead (§8).
+- Dropdown exception: the Edit menu is a framed popup hanging under the menu
+  block at the Edit button's left edge (§8). It uses the normal yellow frame,
+  a title-role `Edit` in the top border, full-bleed accent hover rows, dim
+  disabled rows, and `├─┤` dividers in the group-divider roles.
 - Canvas exception: the top/bottom borders carry readouts, not a title
   (`╭─┐Origin:{ox},{oy}┌──…──┐Cursor:{cx},{cy}┌─╮`,
   `╰─┘Size:{WxH}└──…──╯`); right end of the top is the fixed `┌─╮` break.
@@ -42,7 +46,7 @@ variables (`PaintColor::Theme`, resolved per render via `tool_var` /
 | Theme var | Used for |
 |---|---|
 | `yellow` | Panel frames: top/bottom borders, `│` sides, `├ ┤` divider ends, menu border breaks, tools/palette tabs dividers |
-| `dark_foreground` | Modal dialog frames (file + unsaved: borders, sides, button boxes), `~Group~` headers, canvas label words + numbers (`Origin`, `Cursor`, `Size` digits), inactive-row hotkey letters, status-line hover hint, resting scrollbar ends and thumb |
+| `dark_foreground` | Modal dialog frames (file + unsaved: borders, sides, button boxes), `~Group~` headers, canvas label words + numbers (`Origin`, `Cursor`, `Size` digits), status-line hover hint, resting scrollbar ends and thumb |
 | `lighter_background` | File-dialog middle band (header/rule/data borders + column dividers) |
 | `light_foreground` | Panel titles (`Tools`, `Colors`, `Layers`, `File:` label), scrollbar `▲ ▼` ends and `┃` thumb, dialog path row + caret ink, inspector field values / resolved colour names |
 | `foreground` | Body text and glyphs: inactive tool rows, layer names/eyes, add row, pot radios (`○ ● ◉`), dialog rows/buttons/message, unsaved title + button labels |
@@ -53,7 +57,7 @@ variables (`PaintColor::Theme`, resolved per render via `tool_var` /
 | `lighter_background` | Canvas doc −1 guides (`┊`/`┄`, vertical wins the crossing) |
 | `dim` | Legacy value, no longer used in chrome (palette + dialogs migrated to the dock standard) |
 | `highlight` (field) | Cursor cell background (`bg`, with `bg`-colored fg + BOLD) |
-| `muted` | `File:` colon, Quit hotkey `Q`, status-line info message text |
+| `muted` | `File:` colon, status-line info message text |
 
 Notes:
 
@@ -61,8 +65,8 @@ Notes:
   `t.bg`, …) directly — they always exist (built-in defaults), while a
   named variable falls back to `foreground` on themes that lack the key.
   Hue roles (frame yellow, radios, readouts) go through `tool_var`.
-- Hotkeys are color-only (btop discipline): the highlighted letter IS the
-  picker-focus key, capitalized in the label, never underlined.
+- The app is mouse-only for now: labels carry no hotkey letters and chrome
+  never highlights one.
 - `orange` / `brown` have no ANSI slot: they resolve via snapshots, else
   `foreground`.
 
@@ -90,9 +94,13 @@ Notes:
 - Panel columns are separated by 1-cell breathing gaps (`GAP_W`) that
   belong to no panel (clicks there do nothing).
 - Menu: `MENU_H = 3` rows (item border, File row, bottom border); item hit
-  rects at fixed offsets from the outer left edge — see §8. Narrow centers
-  clip trailing rects (possibly to zero width) instead of spilling; a
-  zero-width rect is not clickable.
+  rects follow the rendered border at fixed offsets from the outer left edge
+  — see §8. The bar picks the richest style that fits: full `┌─┐` separators
+  with `Settings` and `Quit` words, then tight `┌┐` separators, then a gear
+  glyph for Settings, then a close glyph for Quit. Narrow centers clip
+  trailing items (possibly to zero width) instead of spilling; a zero-width
+  rect is not clickable, and the right-aligned tails are reserved before the
+  label group clips.
 - Dialog is 75×28 max (`min(75, w-4)` × `min(28, h-2)`, min 53×13);
   places sidebar 19 wide (accent rows); no title row (confirm label
   carries Open vs Save); header underline rule across the data columns;
@@ -231,8 +239,6 @@ Notes:
 - Menu File row: `File: {~shortened path}{*}`, path truncated to fit;
   `untitled` when pathless; `~` shortens `$HOME`. In style-template mode the
   row names the style and the mode instead: `File: style: {name} (template){*}`.
-- Hotkey letters render capitalized (`Pencil`, `Box`) while matching
-  case-insensitively.
 
 ## 7. Radio / toggle / active-row conventions
 
@@ -240,8 +246,7 @@ Notes:
   `-empty-` row shows `○` while the bg pot is transparent, blank otherwise.
 - Tool toggles: on/off indicator glyph at inner offset 13 (§3).
 - Active row (tools, layers, tabs, dialog rows): full-bleed accent block,
-  glyphs in `background`, hotkey in `red`; inactive rows are transparent
-  (`foreground` glyphs, `dark_foreground` hotkey).
+  glyphs in `background`; inactive rows are transparent (`foreground`).
 - Selections on canvas are a set of entities: every selected entity's own
   cells render REVERSED (never one bbox over the whole set). Only a single
   selected drawn box or widget shows drag handles. Handles are screen-space
@@ -265,20 +270,27 @@ Notes:
   red-on-accent, so the two cells read as one lit button (3 s timeout).
 - Dirty File/Save `*`: red, BOLD.
 
-## 8. Menu contract (File panel)
+## 8. Menu contract (File panel + Edit dropdown)
 
-- Items live in the top border at fixed offsets (inner cells from
-  `menu_top.x`): `New` +2 (3 wide), `Save` +8 (4), `SaveAs` +15 (6),
-  `Open` +24 (4). Render spans MUST reproduce these offsets exactly —
-  `hit_menu` maps the same rects, and narrow terminals clip them.
+- Items live in the top border, positions relative to the menu block's left
+  edge. Full style (`w >= 56`): `New` at 3 (3 wide), `Save` at 9 (4),
+  `SaveAs` at 16 (6), `Open` at 25 (4), `Edit` at 32 (4), with `┌─┐`
+  separators. Tight style: the same labels with `┌┐` separators at 3, 8, 14,
+  22 and 28. Render spans MUST reproduce the resolved offsets exactly;
+  `hit_menu` maps the same rects, and narrow terminals clip trailing items.
+- `Settings` and `Quit` are right-aligned tails: `┐Settings┌─┐Quit┌─╮` at
+  full width; `┐⚙┌` (gear) and `┐✕┌╮` (close) replace the words as room runs
+  out. The geometry reserves the tails first, then fits the label group, so
+  the menu is never unreachable by mouse at the minimum terminal size.
 - Wording (disambiguation: users confuse Save vs SaveAs vs Load):
   `New` (blank doc, two-step when dirty), `Save` (write current path;
   accent BOLD — the primary write), `SaveAs` two-tone (`Save` in
   foreground + `As` in accent BOLD, 6 cells total), `Open` (file picker;
   renamed from `Load` to match the dialog's `Open` button —
-  `MenuAction::Load` is unchanged, behavior identical).
-  Grouping: write actions carry accent, navigate actions (`New`, `Open`)
-  carry foreground.
+  `MenuAction::Load` is unchanged, behavior identical), `Edit` (action
+  dropdown), `Settings` (options overlay), `Quit`.
+  Grouping: write actions carry accent, navigate actions (`New`, `Open`,
+  `Edit`, `Settings`, `Quit`) carry foreground.
 - File row: `│`(yellow frame) `File`(title role: `light_foreground` BOLD)
   `:`(`muted`) path (`foreground`, truncated) dirty-`*` (`red` BOLD).
 - Frame: yellow concept chrome — `╭─┐` start, `┌─┐` breaks between items,
@@ -286,10 +298,22 @@ Notes:
 - Edge buttons (concept `filebar.oframe`): a button ON a window edge hangs
   its text between angle-down breaks on the top edge (`┐Quit┌─╮`) and
   angle-up breaks on the bottom edge. Interior buttons keep square
-  `┌─┐` breaks.
-- Quit (top-right): `┐Quit┌─╮` tail (8 cells), `Q` muted BOLD + `uit`
-  foreground BOLD; all-or-nothing (renders + hit-maps only when the full
-  tail fits, else `Ctrl+Q`). Narrow terminals fall back to fill + `╮`.
+  `┌─┐` breaks. At tight widths the separator's single `─` cell is dropped,
+  leaving adjacent square notches (`┌┐`).
+- Edit dropdown: 32 outer × `items + 2` cells, anchored at the Edit button's
+  left edge, 3 rows down (below the menu block). Rows: 1-cell border, one row
+  per item, 1-cell border. Item rows pad one leading/trailing space; a hovered
+  enabled row is a full-bleed `accent` block with `background` ink; disabled
+  rows are `dark_foreground`; dividers are `├`/`┤` yellow ends over a
+  `selection` run. A click outside the popup closes it; `Esc` closes it.
+  Items: Undo, Redo, Cut, Copy, Paste, Delete, Select all, Export to
+  clipboard, divider, Flatten widget, Save selection as widget, Cycle box
+  style, Toggle arrowheads, Swap pots, Toggle preview light/dark, Update
+  styles from library.
+- Settings overlay: centered 56-wide dock frame titled `Options`, one row per
+  option (`label` left, `on`/`off` right), a right-aligned ` close ` accent
+  row under them. Click a row to toggle it, right-click to cycle back, click
+  outside/`Esc` to close.
 
 ## 9. Live-theme law
 
@@ -318,9 +342,10 @@ Notes:
   `red` BOLD with a `red` marker; the Select hover hint in
   `dark_foreground` with a `selection` marker.
 - Message lifetime: `App::set_status` shows for `STATUS_MS` (~4 s) and then
-  clears. `App::set_error` is sticky — red until the next key press or
-  mouse press — and is reserved for failures (save/load/export, clipboard).
-  The event loop expires info messages on its 250 ms tick.
+  clears. `App::set_error` is sticky — red until the next mouse press — and
+  is reserved for failures (save/load/export, clipboard). The event loop
+  expires info messages on its 250 ms tick. Keys only dismiss errors while a
+  field has focus.
 - Hover hints: on the Select tool, when no message is live and no
   modal/overlay is open, the line carries the hover pick — `Box 9×5 · drag`,
   `Word · drag`, `Line tip · drag to reshape`, `Widget button 8×1 · drag`,
@@ -361,8 +386,9 @@ Style-template mode replaces this list with the slot panel (§11.4).
   `█`. A click in the panel does not disturb it; Enter commits, Esc cancels.
 - Row 1 is a search field (` search... {n}`, or ` {query}█ {n}` while
   focused) in the palette search's interaction language: click to focus,
-  `Ctrl-W` to focus, typist keys filter by kind name or category,
-  Backspace edits, `Enter` leaves, `Esc` clears and leaves.
+  click to focus, typist keys filter by kind name or category,
+  Backspace edits, `Enter` or a click elsewhere leaves, `Esc` clears and
+  leaves.
 - Row 2 is a `├─…─┤` divider (yellow ends, `selection` run), matching the
   palette column.
 - Then the entry list: category headers ` ~Containers~`, ` ~Data~`,
@@ -439,30 +465,27 @@ Style-template mode replaces this list with the slot panel (§11.4).
   A legacy `fg` prop (migrated v1/v2 art) reads and inks as an override on
   the `text` row; editing that row migrates the prop into `roles.text`,
   and right-click reset clears both so the style's `text` role shows.
-- A focused row (keyboard navigation) paints its label in `accent`.
+- The last clicked row paints its label in `accent`.
 
 ### 11.3 Editing and undo
 
-- Text/Int edit inline: click (or Enter on a focused row) opens the
-  editor; typing previews live; `Enter`/blur commits **one** undo entry,
-  `Esc` restores the pre-edit snapshot. Int fields show their current
-  value and the first typed digit replaces it; `Left`/`Right` or the
-  wheel step within `min..max`.
+- Text/Int edit inline: clicking a field opens the editor; typing
+  previews live; `Enter`/blur commits **one** undo entry, `Esc` restores
+  the pre-edit snapshot. Int fields show their current value and the first
+  typed digit replaces it; `Left`/`Right` or the wheel step within
+  `min..max`.
 - Bool clicks toggle; Enum left-click cycles forward, right-click
   backwards. Each is one entry. Every value passes through
   `normalize_props` before it is committed.
-- List items edit like Text; `Tab` moves to the next record column
-  (wrapping), and on a plain-text item it commits and moves to the next
-  row. `Alt+Up/Down` reorders the focused item. Add/remove are one entry
-  each.
-- Undo/redo chords discard a live edit first (the keyboard edit is not
-  yet an entry); other Ctrl chords commit it so save/export sees it.
+- List items edit like Text; add/remove are one entry each. A record row
+  edits its first column; the inspector has no keyboard column walk.
+- Edit-menu actions commit a live edit before they run.
 
 ### 11.4 Style-template mode (slot panel)
 
-Opening a style template (`Ctrl-K` → `edit widget style`, or `E` in the
-browser) turns the canvas into the style's editor and the Widgets box into
-the slot panel. The built-in `omarchy` asks for a copy's name first.
+Opening a style template (the browser's `edit` button) turns the canvas into
+the style's editor and the Widgets box into the slot panel. The built-in
+`omarchy` asks for a copy's name first.
 
 - Canvas: every kit kind is laid out at its standard (default) size as plain
   paint on the `Template` layer, with the kind's name above each sample on
@@ -471,11 +494,11 @@ the slot panel. The built-in `omarchy` asks for a copy's name first.
   Data / Controls with a blank row between groups. The drawing tools,
   palette, colors, layers and the rest of the chrome are unchanged.
 - File row: `File: style: {name} (template){*}`; the dirty `*` marks edits.
-  Save (menu, `Ctrl-S`) writes the style file instead of an `.oframe`;
-  `Ctrl-Shift-S` asks for a new style name. New/Open/quit leave template
-  mode through the usual unsaved guard.
+  Menu `Save` writes the style file instead of an `.oframe`; menu `SaveAs`
+  asks for a new style name. New/Open/quit leave template mode through the
+  usual unsaved guard.
 - Widgets box: the same box, titled `Slots`, read-only:
-  - row 0: the sample under the pointer/cursor (` {kind}`, accent BOLD)
+  - row 0: the sample under the pointer (` {kind}`, accent BOLD)
     with its slot count right-aligned in `dark_foreground`; the first sample
     when the pointer is off every sample. Inline style editing does not
     apply here.
@@ -495,8 +518,9 @@ the slot panel. The built-in `omarchy` asks for a copy's name first.
 
 ### 11.5 Widget builder mode
 
-`Ctrl-K` → `new widget`, `save selection as widget`, or `E` on a freeform
-widget in the browser opens the builder on a normal canvas. It is a special
+The browser's `new widget` button, the browser's `edit` button on a
+freeform widget, or the Edit menu's `Save selection as widget` opens the
+builder on a normal canvas. It is a special
 document mode like a style template: the document is never saved as an
 `.oframe`, Save writes the widget into a style, and New/Open/quit leave it
 through the usual unsaved-work guard.
@@ -519,11 +543,13 @@ through the usual unsaved-work guard.
   - `◂ {style} ▸` target-style picker: `◂`/`▸` cycle the writable library
     styles (built-in `omarchy` is never a target: saving on it asks for a
     copy's name first).
-  - ` R row  V col · r{n} c{m}`: left half toggles a repeat row at the
-    cursor, right half a repeat column; keys `R`/`V` in `accent`, labels
-    `foreground`, counts `dark_foreground`.
-  - ` + text slot` (`accent`): prompts for a name over the current selection,
-    then appends the slot.
+  - ` + row  + col · r{n} c{m}`: two accent buttons; the left half
+    toggles a repeat row at the pointer, the right half a repeat column.
+    Counts are `dark_foreground`.
+  - ` + text slot` (`accent`): prompts for a name over the current
+    selection, then appends the slot.
+  - ` Save  Save As` (`accent`): two buttons; the left half writes the
+    widget into the target style, the right half prompts for a new name.
   - Slot list: ` {name}` left, `{align}` right (`dark_foreground`), trailing
     `x` in `red`. Click the name to select (double-click renames), the align
     cell to cycle, the `x` to delete. The selected row's name is `accent`.
@@ -531,10 +557,11 @@ through the usual unsaved-work guard.
     the header rows, above the preview) scroll this list (§5).
   - ` ~Preview~ +6 +2` (`dark_foreground`) over the widget rendered at its
     drawn size plus 6 columns and 2 rows, in the widget's own drawn colours.
-- Save (`Ctrl-S`, menu Save) writes `widgets[<name>]` into the target style
-  file and reports `saved widget <name> in <style>`; the library generation
-  is bumped so open documents re-render. A name collision asks once
-  (`Ctrl-S again overwrites`). `Ctrl-Shift-S` prompts for a new name.
+- `Save` (panel button or menu) writes `widgets[<name>]` into the target
+  style file and reports `saved widget <name> in <style>`; the library
+  generation is bumped so open documents re-render. A name collision asks
+  once (`click Save again to overwrite`). `Save As` (panel button or menu)
+  prompts for a new name.
   The built-in style is duplicated first (inline style-name editor), then the
   widget saves into the copy.
 
@@ -546,14 +573,14 @@ A modal across styles, opened from the palette (`browse widgets`) or the
 - Frame: same rules as the file dialog — centered, `min(75, w-4)` ×
   `min(28, h-2)`, at least 53×13, recedes (dark-foreground chrome, no
   panel title) with `Browse widgets` in the top border.
-- Inner rows below the border: content band, then a one-row action band
-  (`Enter stamp`, `N new widget`, `D duplicate`, `R rename`, `X delete`,
-  `E edit`; keys in `light_foreground`, labels in `dark_foreground`).
-  Rename/delete are hidden for the built-in style; `E edit` on it asks for a
-  copy's name first. On a freeform widget `E` opens the widget builder and
-  `X` deletes that widget from the style (two-step: the action band turns red
-  with `press X again to delete '<widget>' from '<style>' · Esc cancels`);
-  on a built-in kind `X` still deletes the style.
+- Inner rows below the border: content band, then a one-row action band of
+  clickable buttons (`stamp`, `new widget`, `duplicate`, `rename`, `delete`,
+  `edit`; labels in `accent` BOLD, padded and separated by two cells).
+  Rename/delete are hidden for the built-in style; `edit` on it asks for a
+  copy's name first. On a freeform widget `edit` opens the widget builder and
+  `delete` removes that widget from the style (two-step: the action band turns
+  red with `press delete again to remove '<widget>' from '<style>' · Esc
+  cancels`); on a built-in kind `delete` still deletes the style.
 - Left column: 18 inner cells with an `│` divider in
   `lighter_background`. Styles: built-in `omarchy` first, then the library
   A–Z. The selected row is a full-bleed `accent` block; the window follows
@@ -571,19 +598,16 @@ A modal across styles, opened from the palette (`browse widgets`) or the
 - Pane bars step the selection on an arrow click and jump proportionally on
   a track click (single click; the panes are selection-following).
 - While a delete is armed the action band is a red BOLD
-  `press X again to delete '{style}' · Esc cancels`.
-- Keyboard: `↑↓` move in the focused column, `←→` step widgets (or switch
-  from the style column to the grid), `Tab`/`Shift-Tab` switch columns,
-  `Enter` arms the widget and closes, `Esc` closes, `n` opens a new widget
-  builder for the selected style, `d`/`r`/`x` act on the selected style,
-  `e` opens the selected freeform widget's builder or the style template
-  (see §11.4/§11.5), `PageUp`/`PageDown` scroll.
-- Mouse: click selects, double-click arms (or the action row's `stamp`),
-  wheel scrolls the pane under the pointer.
+  `press delete again to remove '{style}' · Esc cancels`.
+- Mouse only: click selects, double-click arms (or the action row's
+  `stamp`), wheel scrolls the pane under the pointer. `Esc` closes. All
+  actions are the action-band buttons above.
 
 ## 13. Open questions / risks (for the manager)
 
 - Narrow terminals clip trailing menu items to zero width (by design, no
   spill) — clipped actions are undiscoverable; consider overflow affordance.
+  Below roughly 80 columns the Edit button clips, while the Settings gear and
+  the close glyph stay reserved and reachable.
 - `MenuAction::Load` was NOT renamed (behavior owners match on it in
   `src/event/mouse.rs`); only the rendered label is `Open`.

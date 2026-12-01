@@ -2,13 +2,12 @@
 //!
 //! `omaframe [FILE]` opens the file or starts an 80×24 document bound to that
 //! path. Routing precedence is strict: modal file dialog / unsaved choice,
-//! then keyboard overlays, then the one key map, then the inline layer
-//! rename, then native bindings. Terminal state is restored on exit and
-//! on panic.
+//! then the focused text field, then nothing (the app is mouse-only).
+//! Terminal state is restored on exit and on panic.
 
 mod app;
 mod event;
-mod keys;
+mod options;
 mod startup;
 mod ui;
 

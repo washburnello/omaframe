@@ -61,8 +61,8 @@ pub fn render(f: &mut Frame, app: &App, t: &theme::Theme) {
     if let Some(edge) = app.resize_drag.or(app.resize_hover) {
         frame::highlight_border(f, areas.resize_rect(edge), t);
     }
-    // Reserved bottom row, under every panel. Modals and keyboard overlays
-    // render after it and may cover it (they own the screen while open).
+    // Reserved bottom row, under every panel. Modals and overlays render
+    // after it and may cover it (they own the screen while open).
     status::render_status(f, areas.status, app, t);
     // Modal file dialog / unsaved choice on top (nothing when closed
     // or too small). The unsaved modal renders through `render_dialog`
@@ -73,15 +73,9 @@ pub fn render(f: &mut Frame, app: &App, t: &theme::Theme) {
     if app.browser.is_some() {
         render_browser(f, area, app, t);
     }
-    // Keyboard overlays render on top of everything (they own the keyboard
-    // while open, see `event::keys`).
+    // Overlays render on top of everything (they own input while open).
     if app.options_open {
         render_options_overlay(f, area, app, t);
     }
-    if app.command.is_some() {
-        render_command_overlay(f, area, app, t);
-    }
-    if app.help_open {
-        render_help_overlay(f, area, t);
-    }
+    render_edit_menu(f, &areas, app, t);
 }

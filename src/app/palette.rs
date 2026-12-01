@@ -155,13 +155,6 @@ pub fn palette_chars(tab: usize) -> Vec<String> {
 }
 
 impl App {
-    pub fn cycle_palette_tab(&mut self, dir: i32) {
-        let n = PALETTE_TABS.len() as i32;
-        self.palette_tab = (self.palette_tab as i32 + dir).rem_euclid(n) as usize;
-        self.clear_search();
-        self.doc.palette_tab = PALETTE_TAB_IDS[self.palette_tab].to_string();
-    }
-
     pub fn set_palette_tab(&mut self, idx: usize) {
         if idx < PALETTE_TABS.len() {
             self.palette_tab = idx;
@@ -309,18 +302,6 @@ impl App {
         ));
     }
 
-    /// Step the pencil character through the current palette view.
-    pub fn cycle_pencil_char(&mut self, dir: i32) {
-        let items = self.palette_visible();
-        if items.is_empty() {
-            return;
-        }
-        let cur = items.iter().position(|s| s == &self.ch).unwrap_or(0) as i32;
-        let n = items.len() as i32;
-        let next = (cur + dir).rem_euclid(n) as usize;
-        self.ch = items[next].clone();
-        self.set_status(format!("ch '{}'", self.ch));
-    }
 }
 
 #[cfg(test)]
@@ -356,18 +337,15 @@ mod tests {
     }
 
     #[test]
-    fn palette_tabs_cycle_and_wrap() {
+    fn palette_tabs_set_and_wrap() {
         let mut app = App::new(test_doc(), None);
         assert_eq!(app.palette_tab, 1);
-        app.cycle_palette_tab(1);
-        assert_eq!(app.palette_tab, 2);
-        app.cycle_palette_tab(-1);
-        assert_eq!(app.palette_tab, 1);
         app.set_palette_tab(3);
-        app.cycle_palette_tab(1);
-        assert_eq!(app.palette_tab, 0);
-        app.cycle_palette_tab(-1);
         assert_eq!(app.palette_tab, 3);
+        app.set_palette_tab(0);
+        assert_eq!(app.palette_tab, 0);
+        app.set_palette_tab(9);
+        assert_eq!(app.palette_tab, 0, "out-of-range is ignored");
         assert_eq!(palette_chars(0).len(), 52 + 10 + 21);
         assert_eq!(
             palette_chars(1),

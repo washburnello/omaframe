@@ -96,7 +96,7 @@ impl App {
             return;
         }
         if self.template.is_some() {
-            self.set_status("style template · Ctrl-S saves the style · Ctrl-N leaves");
+            self.set_status("style template · Save writes the style");
             return;
         }
         self.reload_styles(true);

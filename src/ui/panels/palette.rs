@@ -170,7 +170,7 @@ pub(crate) fn render_palette(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &
         areas.palette_tabs,
         chrome_rows + areas.palette_grid.height + areas.palette_name.height,
     );
-    panel_frame(f, outer, "Palette", false, t);
+    panel_frame(f, outer, "Palette", t);
     let w = outer.width.saturating_sub(2) as usize;
     // Tabs: 2×2 grid — Basic | Blocks, Symbols | Glyphs. The active tab is an
     // accent block over its column cell; inactive tabs are one leading space

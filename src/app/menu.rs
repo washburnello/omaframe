@@ -1,0 +1,139 @@
+//! The Edit menu: selection and document actions as a mouse-only dropdown.
+
+use super::App;
+
+/// One row in the Edit dropdown. `Divider` renders a rule and is never
+/// clickable.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EditItem {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    Delete,
+    SelectAll,
+    Export,
+    Divider,
+    Flatten,
+    SaveSelectionAsWidget,
+    CycleBoxStyle,
+    ToggleArrow,
+    SwapPots,
+    TogglePreview,
+    UpdateStyles,
+}
+
+/// Dropdown rows in display order. Render and hit-testing share it.
+pub const EDIT_ITEMS: [EditItem; 16] = [
+    EditItem::Undo,
+    EditItem::Redo,
+    EditItem::Cut,
+    EditItem::Copy,
+    EditItem::Paste,
+    EditItem::Delete,
+    EditItem::SelectAll,
+    EditItem::Export,
+    EditItem::Divider,
+    EditItem::Flatten,
+    EditItem::SaveSelectionAsWidget,
+    EditItem::CycleBoxStyle,
+    EditItem::ToggleArrow,
+    EditItem::SwapPots,
+    EditItem::TogglePreview,
+    EditItem::UpdateStyles,
+];
+
+impl EditItem {
+    pub fn label(self) -> &'static str {
+        match self {
+            EditItem::Undo => "Undo",
+            EditItem::Redo => "Redo",
+            EditItem::Cut => "Cut",
+            EditItem::Copy => "Copy",
+            EditItem::Paste => "Paste",
+            EditItem::Delete => "Delete",
+            EditItem::SelectAll => "Select all",
+            EditItem::Export => "Export to clipboard",
+            EditItem::Divider => "",
+            EditItem::Flatten => "Flatten widget",
+            EditItem::SaveSelectionAsWidget => "Save selection as widget",
+            EditItem::CycleBoxStyle => "Cycle box style",
+            EditItem::ToggleArrow => "Toggle arrowheads",
+            EditItem::SwapPots => "Swap pots",
+            EditItem::TogglePreview => "Toggle preview light/dark",
+            EditItem::UpdateStyles => "Update styles from library",
+        }
+    }
+
+    /// Dim rows that cannot do anything right now.
+    pub fn enabled(self, app: &App) -> bool {
+        match self {
+            EditItem::Undo => app.history.can_undo(),
+            EditItem::Redo => app.history.can_redo(),
+            EditItem::Cut | EditItem::Delete => !app.sel.is_empty(),
+            EditItem::Copy => !app.sel.is_empty() || omaframe::model::content_bounds(&app.doc).is_some(),
+            EditItem::Paste => true,
+            EditItem::SelectAll => omaframe::model::content_bounds(&app.doc).is_some(),
+            EditItem::SaveSelectionAsWidget | EditItem::Flatten => !app.sel.is_empty(),
+            EditItem::Divider => false,
+            _ => true,
+        }
+    }
+}
+
+/// Open dropdown state: the hovered row index into [`EDIT_ITEMS`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EditMenu {
+    pub hover: Option<usize>,
+}
+
+impl App {
+    pub fn open_edit_menu(&mut self) {
+        self.edit_menu = Some(EditMenu::default());
+    }
+
+    pub fn close_edit_menu(&mut self) {
+        self.edit_menu = None;
+    }
+
+    pub fn edit_menu_hover(&mut self, idx: Option<usize>) {
+        if let Some(menu) = self.edit_menu.as_mut() {
+            menu.hover = idx;
+        }
+    }
+
+    /// Run the row under the press. Dividers and disabled rows are no-ops;
+    /// the menu closes either way.
+    pub fn edit_menu_activate(&mut self, idx: usize) {
+        let item = EDIT_ITEMS.get(idx).copied();
+        self.edit_menu = None;
+        let Some(item) = item else { return };
+        if item == EditItem::Divider || !item.enabled(self) {
+            return;
+        }
+        self.commit_inspector_edit();
+        match item {
+            EditItem::Undo => self.undo(),
+            EditItem::Redo => self.redo(),
+            EditItem::Cut => self.cut_selection(),
+            EditItem::Copy => self.copy_to_clipboard(),
+            EditItem::Paste => self.paste_clipboard(),
+            EditItem::Delete => {
+                if !self.sel.is_empty() {
+                    self.delete_at_cursor();
+                }
+            }
+            EditItem::SelectAll => self.select_all(),
+            EditItem::Export => self.export_clipboard_text(),
+            EditItem::Flatten => self.flatten_selected_widgets(),
+            EditItem::SaveSelectionAsWidget => self.selection_widget_request(),
+            EditItem::CycleBoxStyle => self.cycle_box_style(),
+            EditItem::ToggleArrow => self.toggle_arrow(),
+            EditItem::SwapPots => self.swap_pots(),
+            EditItem::TogglePreview => self.toggle_preview(),
+            EditItem::UpdateStyles => self.update_styles_from_library(),
+            EditItem::Divider => {}
+        }
+    }
+}

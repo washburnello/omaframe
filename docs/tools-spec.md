@@ -251,8 +251,8 @@ belong to no entity, grouped per layer. Cells of an entity that only partially
 overlaps the band belong to that entity and are not selected as loose art.
 `Shift`-drag unions the band result into the selection captured at press.
 
-`Ctrl-A` selects every entity on the visible layers plus loose cells, using
-the union of content bounds and widget rects as the band.
+The Edit menu's `Select all` selects every entity on the visible layers plus
+loose cells, using the union of content bounds and widget rects as the band.
 
 ### 7.4 Selection rendering
 
@@ -267,8 +267,8 @@ flash adds BOLD.
 
 ### 7.5 Copy, cut, delete
 
-`Ctrl-C`, `Ctrl-X` and `Delete` resolve the set to **exactly its entities'
-cells** — box border + interior, word cells, polyline cells, widget art
+The Edit menu's `Copy`, `Cut` and `Delete` resolve the set to **exactly its
+entities' cells** — box border + interior, word cells, polyline cells, widget art
 (rendered, not stored), loose cells. Copy lays those cells out in their bbox
 with gaps for positions that belong to no selected entity, so pasting cannot
 duplicate unselected content (A M B with A and B selected pastes A and B, no
@@ -324,8 +324,7 @@ move or rubber band keeps updating outside the visible rectangle.
 Select tool only. The hover is memoized on the document generation, the cell,
 the modifiers and the selection state (handle rect + bbox); a box-border pick
 costs ~100–500 µs, so a stale-key check is the whole optimisation. It freezes
-while a drag is in flight and is recomputed on pointer moves, keyboard cursor
-moves, tool changes, selection changes, layer visibility, undo/redo and
+while a drag is in flight and is recomputed on pointer moves, tool changes, selection changes, layer visibility, undo/redo and
 document edits.
 
 Rendering: the picked entity's glyphs are tinted `accent` + BOLD (no underline,
@@ -611,12 +610,12 @@ cannot be reparented from the inspector in this phase).
 - Text/int edits snapshot the widget list at edit start, preview by
   mutating props and bumping `history.generation()` (derived overlays
   re-render), and commit on Enter/blur as one entry. Esc restores the
-  snapshot, restores the dirty flag and pushes nothing. Undo/redo chords
-  cancel a live edit first; other Ctrl chords commit it.
+  snapshot, restores the dirty flag and pushes nothing. Edit-menu actions
+  commit a live edit first.
 - Every prop write goes through `normalize_props`, so a hostile edit
   cannot put a wrong type or an out-of-range integer into the model.
 
-The Widgets list itself has a search row (`Ctrl-W` or click), category
+The Widgets list itself has a search row (click to focus), category
 headers Containers / Data / Controls, and a one-row live mini preview per
 kind rendered from its default props and clipped to the row.
 
