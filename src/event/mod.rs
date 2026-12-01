@@ -26,6 +26,7 @@ pub(crate) fn dispatch(app: &mut App, term: Rect, ev: Event) -> Option<(u16, u16
             let areas =
                 crate::ui::compute_layout_mode(term, app.doc.layers.len(), app.palette_tab, app.builder_active());
             app.inspector_visible = areas.widget_rows.height as usize;
+            app.widgets_visible = crate::ui::widgets_list_visible(&areas).max(1);
             handle_key(app, k.code, k.modifiers)
         }
         Event::Key(_) => {}
@@ -35,6 +36,7 @@ pub(crate) fn dispatch(app: &mut App, term: Rect, ev: Event) -> Option<(u16, u16
                 app.dismiss_error();
             }
             let areas = crate::ui::compute_layout_mode(term, app.doc.layers.len(), app.palette_tab, app.builder_active());
+            app.widgets_visible = crate::ui::widgets_list_visible(&areas).max(1);
             handle_mouse(
                 app,
                 &areas,

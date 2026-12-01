@@ -1,7 +1,7 @@
-//! Widgets panel: the style picker, the search row, category headers, kind
-//! rows with a live mini preview, and the panel scrollbar. With exactly one
-//! widget selected the same box becomes the Inspector (see
-//! `panels/inspector.rs`).
+//! Widgets panel: the style picker, the search row, category headers, entry
+//! titles over a live snippet of each kind, entry dividers and the panel
+//! scrollbar. With exactly one widget selected the same box becomes the
+//! Inspector (see `panels/inspector.rs`).
 
 use ratatui::{
     layout::Rect,
@@ -23,8 +23,6 @@ use crate::ui::geometry::{
 
 /// Style picker row (0), search row (1), divider (2), then the kind list.
 const LIST_TOP: u16 = 3;
-/// Kind-name column, leading space included (previews take the rest).
-const NAME_W: usize = 10;
 
 /// Which part of the style picker row a click hit.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,8 +57,8 @@ pub fn widgets_bar_total(app: &App) -> usize {
 pub fn widgets_content_w(areas: &LayoutAreas, app: &App) -> usize {
     let w = widgets_list_rect(areas).width as usize;
     let gh = widgets_list_visible(areas);
-    let scroll = clamp_scroll(app.widgets_scroll, widgets_bar_total(app), gh);
-    if scrollbar_geom(widgets_bar_total(app), scroll, gh).is_some() {
+    let window = app.widgets_window(gh);
+    if scrollbar_geom(window.rows.len(), window.start, gh).is_some() {
         w.saturating_sub(1)
     } else {
         w
@@ -73,15 +71,14 @@ pub fn hit_widgets(areas: &LayoutAreas, app: &App, col: u16, row: u16) -> Option
     if !contains(list, col, row) {
         return None;
     }
-    let rows = app.widgets_rows();
+    let window = app.widgets_window(widgets_list_visible(areas));
     let cw = widgets_content_w(areas, app);
     if col.saturating_sub(list.x) as usize >= cw {
         return None;
     }
-    let scroll = clamp_scroll(app.widgets_scroll, rows.len(), widgets_list_visible(areas));
-    let idx = scroll + (row - list.y) as usize;
-    match rows.get(idx) {
-        Some(WidgetsRow::Kind(kind)) => Some(kind.clone()),
+    let idx = window.start + (row - list.y) as usize;
+    match window.rows.get(idx) {
+        Some(WidgetsRow::Kind(kind) | WidgetsRow::Snippet(kind, _)) => Some(kind.clone()),
         _ => None,
     }
 }
@@ -290,18 +287,20 @@ fn render_list(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) 
     if gh == 0 {
         return;
     }
-    let rows = app.widgets_rows();
-    let scroll = clamp_scroll(app.widgets_scroll, rows.len(), gh);
+    let window = app.widgets_window(gh);
+    let rows = window.rows;
+    let scroll = window.start;
     let cw = widgets_content_w(areas, app);
-    let name_w = NAME_W.min(cw.saturating_sub(2));
-    let preview_w = cw.saturating_sub(name_w + 2);
     let armed = app.pending_widget.as_deref();
+    let hovered = app.widgets_hover.as_deref();
     let kind_style = Style::default().fg(tool_var(t, "foreground"));
+    let hover_style = Style::default().fg(tool_var(t, "selection"));
     let header_style = Style::default().fg(tool_var(t, "dark_foreground"));
     let block_fill = Style::default()
         .fg(tool_var(t, "background"))
         .bg(t.accent);
     let mut lines: Vec<Line> = Vec::new();
+    let mut dividers: Vec<u16> = Vec::new();
     if rows.is_empty() {
         lines.push(Line::from(Span::styled(
             " no match",
@@ -325,10 +324,14 @@ fn render_list(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) 
                 }
                 lines.push(line);
             }
+            WidgetsRow::Divider => {
+                dividers.push(list.y + r as u16);
+                lines.push(Line::from(""));
+            }
             WidgetsRow::Kind(kind) => {
                 let is_armed = armed == Some(kind.as_str());
                 let label = widgets::freeform::name_of(kind).unwrap_or(kind);
-                let name = truncate_ellipsis(&format!(" {label}"), name_w);
+                let name = truncate_ellipsis(&format!(" {label}"), cw);
                 if is_armed {
                     let used = disp_w(&name);
                     let mut spans = vec![Span::styled(name, block_fill)];
@@ -341,42 +344,68 @@ fn render_list(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) 
                     lines.push(Line::from(spans));
                     continue;
                 }
+                let style = if hovered == Some(kind.as_str()) {
+                    hover_style
+                } else {
+                    kind_style
+                };
                 let used = disp_w(&name);
-                let mut line = Line::from(Span::styled(name, kind_style));
-                let mut current = used;
-                if preview_w > 0 {
-                    line.spans.push(Span::styled(" ", Style::default()));
-                    line.spans.extend(preview_spans(
-                        kind,
-                        preview_w as u32,
-                        app.current_style(),
-                        t,
-                    ));
-                    current += 1 + preview_w;
-                }
-                if current < cw {
+                let mut line = Line::from(Span::styled(name, style));
+                if used < cw {
                     line.spans
-                        .push(Span::styled(" ".repeat(cw - current), Style::default()));
+                        .push(Span::styled(" ".repeat(cw - used), Style::default()));
                 }
                 lines.push(line);
             }
+            WidgetsRow::Snippet(kind, snip_row) => {
+                let w = app.widget_snippet_w(kind, cw);
+                let h = app.widget_snippet_h(kind) as u32;
+                let mut spans =
+                    snippet_spans(kind, w, h, *snip_row, app.current_style(), t);
+                if (w as usize) < cw {
+                    spans.push(Span::styled(" ".repeat(cw - w as usize), Style::default()));
+                }
+                lines.push(Line::from(spans));
+            }
         }
     }
-    paint_bar(
-        &mut lines,
-        gh,
-        scrollbar_geom(rows.len(), scroll, gh),
-        Style::default().fg(tool_var(t, "light_foreground")),
-        Style::default().fg(tool_var(t, "selection")),
-    );
+    let bar = scrollbar_geom(rows.len(), scroll, gh);
+    if bar.is_some() {
+        paint_bar(
+            &mut lines,
+            gh,
+            bar,
+            Style::default().fg(tool_var(t, "light_foreground")),
+            Style::default().fg(tool_var(t, "selection")),
+        );
+    }
     f.render_widget(Paragraph::new(lines), list);
+    // Entry dividers span the whole box, joining the side borders. They are
+    // painted after the bar, so a divider crosses its column.
+    let outer = outer_of(areas.widget_rows);
+    if outer.width >= 2 {
+        let edge = Style::default().fg(tool_var(t, "yellow"));
+        let run = Style::default().fg(tool_var(t, "selection"));
+        for y in dividers {
+            f.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled("├", edge),
+                    Span::styled("─".repeat(outer.width.saturating_sub(2) as usize), run),
+                    Span::styled("┤", edge),
+                ])),
+                Rect::new(outer.x, y, outer.width, 1),
+            );
+        }
+    }
 }
 
-/// One-row live preview of a widget at its default props in `style`, clipped
-/// to `w`.
-fn preview_spans(
+/// One snippet row of `kind` rendered at `w × h` in `style`, resolved against
+/// the live theme.
+fn snippet_spans(
     kind: &str,
     w: u32,
+    h: u32,
+    row: u16,
     style: &widgets::Style,
     t: &theme::Theme,
 ) -> Vec<Span<'static>> {
@@ -384,10 +413,10 @@ fn preview_spans(
         Some(def) => def.default_props(),
         None => widgets::default_props(kind),
     };
-    let cells = widgets::cells_for_style(kind, w, 1, &props, style);
+    let cells = widgets::cells_for_style(kind, w, h, &props, style);
     let mut grid: Vec<Option<Cell>> = vec![None; w as usize];
     for ((x, y), cell) in cells {
-        if y == 0 && x >= 0 && (x as u32) < w {
+        if y == row as i32 && x >= 0 && (x as u32) < w {
             grid[x as usize] = Some(cell);
         }
     }
@@ -562,18 +591,47 @@ mod tests {
         let screen = screen_text(&buf);
         assert!(screen.contains("╭─┐Widgets┌"), "frame:\n{screen}");
         assert!(screen.contains("~Containers~"), "headers:\n{screen}");
-        // The first list row is the Containers header; `window` follows.
+        // The first list row is the Containers header; `window` follows and
+        // its snippet rows below still belong to its entry.
         let list = widgets_list_rect(&areas);
         let cw = widgets_content_w(&areas, &app);
+        let rows = app.widgets_rows();
+        assert!(matches!(rows[0], crate::app::WidgetsRow::Header(_)));
+        assert_eq!(rows[1], crate::app::WidgetsRow::Kind("window".to_string()));
+        assert_eq!(app.widget_snippet_h("window"), 4);
+        assert_eq!(app.widget_snippet_h("tabs"), 1, "one-row kinds stay one row");
         assert_eq!(hit_widgets(&areas, &app, list.x + 2, list.y), None, "header");
         assert_eq!(
             hit_widgets(&areas, &app, list.x + 2, list.y + 1),
             Some("window".to_string())
         );
         assert_eq!(
-            hit_widgets(&areas, &app, list.x + cw as u16 - 1, list.y + 1),
+            hit_widgets(&areas, &app, list.x + 2, list.y + 2),
             Some("window".to_string()),
-            "trailing cell still hits its row"
+            "snippet row is part of the entry"
+        );
+        assert_eq!(
+            hit_widgets(&areas, &app, list.x + cw as u16 - 1, list.y + 2),
+            Some("window".to_string()),
+            "trailing cell still hits its entry"
+        );
+        // Entry dividers are chrome: they map to no entry and never double up.
+        let tall = compute_layout_mode(TRect::new(0, 0, 120, 40), 3, app.palette_tab, false);
+        let tall_list = widgets_list_rect(&tall);
+        let tall_rows = app.widgets_rows();
+        let div = tall_rows
+            .iter()
+            .position(|r| *r == crate::app::WidgetsRow::Divider)
+            .expect("entry divider");
+        assert!(div < tall_list.height as usize, "divider visible");
+        assert_eq!(
+            hit_widgets(&tall, &app, tall_list.x + 2, tall_list.y + div as u16),
+            None
+        );
+        assert!(
+            !tall_rows.windows(2).any(|w| w[0] == crate::app::WidgetsRow::Divider
+                && w[1] == crate::app::WidgetsRow::Divider),
+            "no doubled dividers"
         );
         // Search row focuses on click (the style picker owns the row above).
         assert!(hit_widgets_search(
@@ -581,17 +639,27 @@ mod tests {
             areas.widget_rows.x,
             areas.widget_rows.y + 1
         ));
-        // Armed row renders an accent block.
+        // Armed entry renders an accent block on its title row.
         app.arm_widget("window");
         let buf = render_to_buf(&mut app, &t);
         assert_eq!(buf[(list.x, list.y + 1)].bg, t.accent);
-        // Wheel math clamps like the layers list.
+        // A window never opens on a divider, whichever path set the offset.
+        app.set_widgets_scroll(div, tall_list.height as usize);
+        assert_ne!(app.widgets_scroll, div, "divider offset steps past itself");
+        // Wheel math clamps like the layers list, and the window never starts
+        // on a divider while the last entry stays reachable.
         let total = widgets_bar_total(&app);
         let visible = widgets_list_visible(&areas);
-        app.scroll_widgets(9999, total, visible);
+        app.set_widgets_scroll(0, visible);
+        app.scroll_widgets(9999, visible);
         let max = total.saturating_sub(visible.max(1));
-        assert_eq!(app.widgets_scroll, max);
-        app.scroll_widgets(-9999, total, visible);
+        assert!(app.widgets_scroll >= max, "bottom reachable");
+        assert!(app.widgets_scroll + visible >= total, "last row in the window");
+        assert!(!matches!(
+            app.widgets_rows().get(app.widgets_scroll),
+            Some(crate::app::WidgetsRow::Divider)
+        ));
+        app.scroll_widgets(-9999, visible);
         assert_eq!(app.widgets_scroll, 0);
     }
 }

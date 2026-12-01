@@ -311,19 +311,43 @@ Style-template mode replaces this list with the slot panel (§11.4).
   Backspace edits, `Enter` leaves, `Esc` clears and leaves.
 - Row 2 is a `├─…─┤` divider (yellow ends, `selection` run), matching the
   palette column.
-- Then category headers ` ~Containers~`, ` ~Data~`, ` ~Controls~`
-  (`dark_foreground`), each followed by its kinds in registry order, then the
-  selected style's freeform widgets grouped under their own categories
-  (usually `~Custom~`) after the built-in groups. A header is not clickable;
-  widget rows are.
-- A freeform widget row shows its name (no `custom:` prefix) and a one-row
-  preview rendered from its drawn art at the row width.
-- A kind row is ` {name}` in a 10-cell name column, one gap, then a live
-  one-row mini preview rendered from the kind's default props **in the
-  picker's style** and clipped to the remaining width. Preview cells keep
-  their resolved live theme colours.
-- The armed kind is still a full-bleed `accent` block with the name and
-  preview in `background` ink. Arming/stamping uses the picker's style.
+- Then the entry list: category headers ` ~Containers~`, ` ~Data~`,
+  ` ~Controls~` (`dark_foreground`), each followed by its kinds in registry
+  order, then the selected style's freeform widgets grouped under their own
+  categories (usually `~Custom~`) after the built-in groups. A header is not
+  clickable; widget entries are.
+- An entry is a title row plus its snippet beneath it:
+  - Title row: ` {name}` in `foreground`; a freeform widget shows its bare
+    name (no `custom:` prefix). A hovered entry's title takes the `selection`
+    role. The armed entry's title row stays the existing full-bleed `accent`
+    block with `background` ink.
+  - Snippet: the widget rendered **at snippet size** with the kind's default
+    props **in the picker's style**. Height is `min(default height, 4)` rows,
+    raised to the kind's minimum (also capped at 4, so a 5-row dialog still
+    draws 4) and one row for every single-row kind. Frames close at snippet
+    size (a window draws its top, body rows and bottom border), never a crop
+    of the default-size render. Width is the panel's content width for kinds
+    that fill their box; leaf controls (button, checkbox, radio, toggle,
+    dropdown, spinner, scrollbar) and freeform widgets without repeat columns
+    keep their catalog/drawn width, left-aligned and clipped to the panel.
+    Snippet cells keep their resolved live theme colours.
+- Entry dividers: a `├─…─┤` row (yellow ends, `selection` run) spanning the
+  whole box — side borders included, and crossing the bar's column — between
+  consecutive entries. A category header sits between dividers
+  (`divider, header, entry…`), so the sequence never doubles up; no divider
+  appears directly under the search divider or at the bottom edge. Divider
+  rows are part of the shared row map and are not clickable.
+- The list window never opens on a divider: the shared window start clamps the
+  offset and steps past a leading divider (wheel notches and bar jumps skip
+  those offsets), while a divider at the maximum offset only shortens the
+  window by one row so the last entry stays reachable. Render, hit-testing,
+  the wheel and the bar all read that one start.
+- Clicking anywhere in an entry (title or snippet) arms that widget;
+  double-click does the same. `next/previous widget kind` and palette arming
+  keep the armed entry's title row scrolled into view.
+- Scrolling is by rows (entries have variable height); render and hit-test
+  share one row map, so the wheel, the bar's arrows/track/thumb and click
+  mapping always agree.
 - Scrollbar: the shared bar over the list sub-rect only (the picker, search
   row and divider keep their cells), `▲ ▼` and `┃` as in §5.
 

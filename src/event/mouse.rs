@@ -171,7 +171,7 @@ fn apply_scroll_drag(app: &mut App, areas: &LayoutAreas, row: u16) {
         app::ScrollBar::Palette => app.palette_scroll = scroll,
         app::ScrollBar::Layers => app.layers_scroll = scroll,
         app::ScrollBar::Widgets if inspecting => app.set_inspector_scroll(scroll),
-        app::ScrollBar::Widgets => app.widgets_scroll = scroll,
+        app::ScrollBar::Widgets => app.set_widgets_scroll(scroll, rect.height as usize),
         app::ScrollBar::Dialog => {}
     }
 }
@@ -262,6 +262,7 @@ pub(crate) fn handle_mouse(
                 app.hover_alt = alt;
                 return;
             }
+            app.widgets_hover = ui::hit_widgets(areas, app, col, row);
             match ui::hit_canvas(areas, app, col, row) {
                 Some(pos) => {
                     app.set_template_hover(Some(pos));
@@ -539,10 +540,10 @@ fn handle_widgets_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) 
     let visible = ui::widgets_list_visible(areas);
     if let Some(bar) = ui::hit_widgets_bar(areas, app, col, row) {
         match bar {
-            ui::BarHit::Up => app.scroll_widgets(-1, total, visible),
-            ui::BarHit::Down => app.scroll_widgets(1, total, visible),
+            ui::BarHit::Up => app.scroll_widgets(-1, visible),
+            ui::BarHit::Down => app.scroll_widgets(1, visible),
             ui::BarHit::Jump(tr) => {
-                app.widgets_scroll = ui::bar_track_target(total, visible, tr);
+                app.set_widgets_scroll(ui::bar_track_target(total, visible, tr), visible);
             }
         }
         return true;
@@ -794,8 +795,7 @@ fn handle_wheel(
                 app.scroll_inspector(dir, total, areas.widget_rows.height as usize);
             }
         } else {
-            let total = ui::widgets_bar_total(app);
-            app.scroll_widgets(dir, total, ui::widgets_list_visible(areas));
+            app.scroll_widgets(dir, ui::widgets_list_visible(areas));
         }
     } else if ui::over_colors(areas, col, row) {
         app.scroll_colors(

@@ -6,11 +6,72 @@ use omaframe::widgets;
 
 use super::*;
 
-/// One Widgets-panel list row: a category header or a stamp kind.
+/// Tallest snippet the Widgets panel draws under an entry's title.
+pub const SNIPPET_MAX_H: u32 = 4;
+
+/// One Widgets-panel list row: a category header, a kind's title row, one of
+/// its snippet rows, or the divider between entries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WidgetsRow {
     Header(String),
     Kind(String),
+    /// `(kind, snippet row)` — part of that kind's entry.
+    Snippet(String, u16),
+    Divider,
+}
+
+/// Leaf controls whose art reads at the catalog width instead of filling a
+/// wider box.
+fn natural_width(kind: &str) -> bool {
+    matches!(
+        kind,
+        "button" | "checkbox" | "radio" | "toggle" | "dropdown" | "spinner" | "scrollbar"
+    )
+}
+
+/// A Widgets-list window: the rows plus the start offset render, hit-testing,
+/// the wheel and the bar all agree on. The start never lands on an entry
+/// divider, so the list never opens with a rule under the search divider.
+pub struct WidgetsWindow {
+    pub rows: Vec<WidgetsRow>,
+    pub start: usize,
+}
+
+/// One scroll notch from `from` in `step` direction, stepping past offsets
+/// that would open the window on a divider.
+fn widgets_step(rows: &[WidgetsRow], from: usize, step: i32, max: usize) -> usize {
+    let mut target = from;
+    loop {
+        let next = if step < 0 {
+            if target == 0 {
+                break;
+            }
+            target - 1
+        } else {
+            if target >= max {
+                break;
+            }
+            target + 1
+        };
+        target = next;
+        if rows.get(target) != Some(&WidgetsRow::Divider) {
+            break;
+        }
+    }
+    target
+}
+
+/// Clamp `requested` into the scroll range, then step past a leading divider.
+/// A divider at the maximum offset advances one more row, so the last entry
+/// stays reachable (the window simply ends one row earlier).
+fn widgets_window_start(rows: &[WidgetsRow], requested: usize, visible: usize) -> usize {
+    let total = rows.len();
+    let max = total.saturating_sub(visible.max(1));
+    let mut start = requested.min(max);
+    while start + 1 < total && rows[start] == WidgetsRow::Divider {
+        start += 1;
+    }
+    start
 }
 
 impl App {
@@ -50,6 +111,7 @@ impl App {
         }));
         let mut rows = Vec::new();
         let mut current = String::new();
+        let mut first = true;
         for (category, kind, label) in entries {
             let matches = query.is_empty()
                 || label.to_lowercase().contains(&query)
@@ -58,13 +120,84 @@ impl App {
             if !matches {
                 continue;
             }
+            // One divider between blocks, never doubled and never in front of
+            // the first one (the search row's divider is already there).
+            if !first {
+                rows.push(WidgetsRow::Divider);
+            }
             if category != current {
                 rows.push(WidgetsRow::Header(category.clone()));
                 current = category;
             }
-            rows.push(WidgetsRow::Kind(kind));
+            rows.push(WidgetsRow::Kind(kind.clone()));
+            for row in 0..self.widget_snippet_h(&kind) {
+                rows.push(WidgetsRow::Snippet(kind.clone(), row));
+            }
+            first = false;
         }
         rows
+    }
+
+    /// Rows an entry's snippet occupies: the kind's default height capped at
+    /// [`SNIPPET_MAX_H`], raised to its minimum (also capped) when the kind
+    /// can stretch vertically, so frames still close at snippet size.
+    pub fn widget_snippet_h(&self, kind: &str) -> u16 {
+        let ((_, def_h), (_, min_h), _, stretch_y) = self.kind_geometry(kind);
+        let want = def_h.min(SNIPPET_MAX_H);
+        let h = if stretch_y {
+            want.max(min_h.min(SNIPPET_MAX_H))
+        } else {
+            want
+        };
+        h.max(1) as u16
+    }
+
+    /// Snippet width: the panel's content width for kinds that fill a box, the
+    /// catalog/drawn width (left-aligned, clipped to the panel) for leaf
+    /// controls and freeform widgets without repeat columns.
+    pub fn widget_snippet_w(&self, kind: &str, content_w: usize) -> u32 {
+        let ((def_w, _), _, stretch_x, _) = self.kind_geometry(kind);
+        let natural = !stretch_x || natural_width(kind);
+        let w = if natural { def_w } else { content_w as u32 };
+        w.clamp(1, content_w.max(1) as u32)
+    }
+
+    /// The Widgets list's current window: rows plus the shared start offset.
+    pub fn widgets_window(&self, visible: usize) -> WidgetsWindow {
+        let rows = self.widgets_rows();
+        let start = widgets_window_start(&rows, self.widgets_scroll, visible);
+        WidgetsWindow { rows, start }
+    }
+
+    /// Store a requested list offset, normalized so the window never opens on
+    /// a divider.
+    pub fn set_widgets_scroll(&mut self, requested: usize, visible: usize) {
+        let rows = self.widgets_rows();
+        self.widgets_scroll = widgets_window_start(&rows, requested, visible);
+    }
+
+    /// Scroll the armed entry's title row into the visible window.
+    pub fn reveal_armed_widget(&mut self) {
+        let Some(kind) = self.pending_widget.clone() else {
+            return;
+        };
+        let visible = self.widgets_visible.max(1);
+        let rows = self.widgets_rows();
+        let Some(idx) = rows
+            .iter()
+            .position(|r| matches!(r, WidgetsRow::Kind(k) if *k == kind))
+        else {
+            return;
+        };
+        let start = self.widgets_scroll;
+        let target = if idx < start {
+            idx
+        } else if idx >= start + visible {
+            idx + 1 - visible
+        } else {
+            start
+        };
+        self.widgets_scroll = widgets_window_start(&rows, target, visible);
     }
 
     pub fn focus_widgets_search(&mut self) {
@@ -156,6 +289,7 @@ impl App {
             return;
         }
         self.pending_widget = Some(kind.to_string());
+        self.reveal_armed_widget();
         let label = widgets::freeform::name_of(kind).unwrap_or(kind);
         self.set_status(format!(
             "widget '{label}' · drag on canvas to stamp · Shift keeps it armed"
@@ -411,8 +545,15 @@ impl App {
         }
     }
 
-    pub fn scroll_widgets(&mut self, dir: i32, total_rows: usize, visible: usize) {
-        Self::scroll_rows(&mut self.widgets_scroll, dir, total_rows, visible);
+    pub fn scroll_widgets(&mut self, dir: i32, visible: usize) {
+        let rows = self.widgets_rows();
+        let max = rows.len().saturating_sub(visible.max(1));
+        let step = if dir < 0 { -1 } else { 1 };
+        let mut target = widgets_window_start(&rows, self.widgets_scroll, visible);
+        for _ in 0..dir.unsigned_abs() {
+            target = widgets_step(&rows, target, step, max);
+        }
+        self.widgets_scroll = widgets_window_start(&rows, target, visible);
     }
 
     /// Arm the next/previous widget kind (Space then stamps at the cursor).
@@ -444,6 +585,7 @@ impl App {
             }
         };
         self.pending_widget = Some(kinds[next].clone());
+        self.reveal_armed_widget();
         self.set_status(format!("widget '{}' · Space stamps it", kinds[next]));
     }
 

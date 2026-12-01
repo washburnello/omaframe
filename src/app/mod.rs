@@ -235,6 +235,11 @@ pub struct App {
     /// Last rendered inspector height in rows, so keyboard focus can keep
     /// its row in view without the model knowing the layout.
     pub inspector_visible: usize,
+    /// Last rendered widgets-list height in rows, so the armed entry can be
+    /// scrolled into view from keyboard and palette actions.
+    pub widgets_visible: usize,
+    /// Kind under the pointer in the widgets list (title-row hover ink).
+    pub widgets_hover: Option<String>,
     /// Last layers-panel click for double-click rename detection.
     pub last_layer_click: Option<(LayerHit, Instant)>,
     /// Process working directory captured at startup: a pathless Save/Load
@@ -374,6 +379,8 @@ impl App {
             last_browser_click: None,
             inspector: Inspector::default(),
             inspector_visible: 8,
+            widgets_visible: 8,
+            widgets_hover: None,
             last_layer_click: None,
             startup_dir,
             session_dir: None,
