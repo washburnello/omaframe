@@ -684,7 +684,7 @@ pub fn line_endpoint(
     if layer_idx >= doc.layers.len() {
         return None;
     }
-    let dirs = mutual_dirs(&doc.layers[layer_idx].layer, x, y);
+    let dirs = mutual_dirs(doc.layers[layer_idx].cel(0), x, y);
     if dirs.len() == 1 {
         let d = dirs[0];
         Some(((x, y), (x.saturating_add(d.0), y.saturating_add(d.1))))
@@ -724,7 +724,7 @@ pub fn snap_patch(doc: &Document, layer_idx: usize, scratch: &mut Layer) {
     if layer_idx >= doc.layers.len() {
         return;
     }
-    let committed = &doc.layers[layer_idx].layer;
+    let committed = doc.layers[layer_idx].cel(0);
 
     // Snapshot scratch keys (raw, markers included) — we mutate at the end.
     let raw_keys: Vec<(i32, i32)> = scratch.keys().collect();

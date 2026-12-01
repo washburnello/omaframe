@@ -209,9 +209,9 @@ impl<'a> StyleSource<'a> {
         super::skin::default_style()
     }
 
-    /// Resolve the style an instance draws with.
-    pub fn for_widget(&self, widget: &crate::model::WidgetInstance) -> &'a Style {
-        self.resolve(&widget.style_set)
+    /// Resolve the style an object draws with.
+    pub fn for_widget(&self, widget: &crate::model::Node) -> &'a Style {
+        self.resolve(widget.style_set())
     }
 }
 

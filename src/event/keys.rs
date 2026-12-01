@@ -6,7 +6,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 
 use crate::app::App;
 
-use super::dialogs::handle_dialog_key;
+use super::dialogs::{handle_dialog_key, handle_title_key};
 
 /// A live Text tool session: type, Backspace/Delete, Left/Right caret, Enter
 /// commits (Shift-Enter newline), Esc cancels.
@@ -154,6 +154,10 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         }
         return;
     }
+    if app.title_edit_active() {
+        handle_title_key(app, code, mods);
+        return;
+    }
     if app.style_edit_active() {
         handle_style_edit_key(app, code, mods);
         return;
@@ -217,13 +221,16 @@ mod tests {
         let mut app = App::new(Document::new("t", 80, 24), None);
         app.open_save_as_dialog();
         app.file_dialog.as_mut().unwrap().goto(root.clone());
-        app.file_dialog.as_mut().unwrap().filename.clear();
-        for c in "n.oframe".chars() {
+        // The prefilled stem stays selected, so typing replaces it.
+        for c in "n".chars() {
             handle_key(&mut app, KeyCode::Char(c), KeyModifiers::empty());
         }
-        assert_eq!(app.file_dialog.as_ref().unwrap().filename, "n.oframe");
+        let path = app.file_dialog.as_ref().unwrap().path.clone();
+        assert!(path.ends_with("/n.oframe"), "typed path: {path}");
+        handle_key(&mut app, KeyCode::Char('x'), KeyModifiers::empty());
+        let path = app.file_dialog.as_ref().unwrap().path.clone();
+        assert!(path.ends_with("/nx.oframe"), "edited path: {path}");
         handle_key(&mut app, Backspace, KeyModifiers::empty());
-        assert_eq!(app.file_dialog.as_ref().unwrap().filename, "n.ofram");
         handle_key(&mut app, Enter, KeyModifiers::empty());
         assert!(app.file_dialog.is_none(), "Enter confirms");
         let path = app.file_path.clone().expect("bound");

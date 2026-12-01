@@ -31,7 +31,7 @@ Current product decisions, grouped by topic. Each is enforced by the code.
 
 ## Widgets
 
-- A widget is a live object (`WidgetInstance`) rendered at compose time; its art is never stored in layers. Paint on the same layer wins over the widget, so flattened art and hand edits always read on top.
+- A widget is a live object (a `Node` with a `Body::Widget`) rendered at compose time; its art is never stored in cels. Paint on the same layer wins over the widget, so flattened art and hand edits always read on top.
 - Widget layers are persisted by layer name and held at runtime as an index that is remapped on layer reorder and layer delete (deleting a layer deletes its widgets and their descendants).
 - Object ids are stable and unique; selections reference the id, never a Vec index. A pick resolves the innermost (deepest) widget on a visible layer.
 - The kit is 24 kinds: containers `window`, `dialog`, `tabs`, `group`; data `list`, `table`, `tree`, `menu`, `menubar`, `statusbar`, `keyhints`, `breadcrumb`; controls `input`, `button`, `checkbox`, `radio`, `toggle`, `dropdown`, `slider`, `progress`, `sparkline`, `spinner`, `scrollbar`, `divider`. Deprecated `panel` and `close` map on load (`panel` → `window`, `close` → compact `button`).
@@ -70,10 +70,10 @@ Current product decisions, grouped by topic. Each is enforced by the code.
 
 ## Files
 
-- `.oframe` only: the loader rejects every other extension before reading, and Save appends the extension when it is missing or wrong.
-- Saving is explicit, never automatic; the dirty `*` marks unwritten changes.
-- A Save As onto an existing path needs a second Enter (`exists — Enter again to overwrite`); changing the target or cancelling clears the alarm. Plain Save rewrites the bound path directly.
-- Quit, New and Open guard unsaved work with Save / Discard / Cancel. A pathless document diverts to Save As.
+- `.oframe` only: the loader rejects every other extension before reading, and Save appends `.oframe` when the name has none. A name with another extension is refused, never rewritten.
+- Saving is explicit, never automatic; the dirty `*` marks unwritten changes and the File row shows `saved HH:MM` after a write.
+- A Save As onto an existing path needs a second press (the confirm button reads `Overwrite` and the message row arms to that exact path); any field change disarms it. Plain Save rewrites the bound path directly.
+- Quit, New and Open guard unsaved work with Save / Don't save / Cancel. A pathless document diverts to Save As.
 - New files use the `Background` / `Frames` / `Text` layers with `Frames` active. `Background` is the protected bottom layer: it cannot be renamed, deleted or reordered.
 
 ## Colour and theme

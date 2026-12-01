@@ -268,7 +268,7 @@ impl Pick {
     /// True when the hover outline covers `(x, y)`.
     pub fn covers(&self, doc: &Document, x: i32, y: i32) -> bool {
         match self {
-            Pick::Widget { id, .. } => doc.widget(*id).is_some_and(|w| w.rect.contains(x, y)),
+            Pick::Widget { id, .. } => doc.node(*id).is_some_and(|w| w.rect().contains(x, y)),
             Pick::LineTip { cells, .. } => cells.contains(&(x, y)),
             // Boxes outline their perimeter: a label inside stays legible.
             Pick::Box { rect, .. } => {
@@ -297,14 +297,14 @@ fn visible_layers(
 /// parent chain, newest (topmost) on a tie.
 fn widget_pick(doc: &Document, x: i32, y: i32) -> Option<(u32, usize)> {
     let mut best: Option<(usize, u32, usize)> = None;
-    for w in &doc.widgets {
-        if !w.rect.contains(x, y) {
+    for w in doc.nodes.iter().filter(|n| n.is_widget() && n.visible) {
+        if !w.rect().contains(x, y) {
             continue;
         }
         if !doc.layers.get(w.layer).is_some_and(|nl| nl.visible) {
             continue;
         }
-        let depth = doc.widget_depth(w.id);
+        let depth = doc.node_depth(w.id);
         if best.is_none_or(|(d, _, _)| depth >= d) {
             best = Some((depth, w.id, w.layer));
         }
@@ -330,18 +330,18 @@ pub fn pick(doc: &Document, sel: SelState, cell: (i32, i32), mods: PickMods) -> 
         return Pick::Widget { id, layer };
     }
     for (layer, nl) in visible_layers(doc) {
-        if let Some(hit) = entity::detect_line_tip(&nl.layer, x, y) {
+        if let Some(hit) = entity::detect_line_tip(nl.cel(0), x, y) {
             return Pick::LineTip {
                 layer,
                 tip: hit.tip,
                 anchor: hit.anchor,
-                cells: entity::tip_cells(&nl.layer, x, y),
+                cells: entity::tip_cells(nl.cel(0), x, y),
                 arrow: hit.arrow.is_some(),
             };
         }
     }
     for (layer, nl) in visible_layers(doc) {
-        if let Some(hit) = entity::find_box(&nl.layer, x, y) {
+        if let Some(hit) = entity::find_box(nl.cel(0), x, y) {
             return Pick::Box {
                 layer,
                 rect: hit.rect,
@@ -349,14 +349,14 @@ pub fn pick(doc: &Document, sel: SelState, cell: (i32, i32), mods: PickMods) -> 
         }
     }
     for (layer, nl) in visible_layers(doc) {
-        if let Some(cells) = entity::detect_word(&nl.layer, x, y) {
-            if let Some(rect) = entity::word_rect(&nl.layer, &cells) {
+        if let Some(cells) = entity::detect_word(nl.cel(0), x, y) {
+            if let Some(rect) = entity::word_rect(nl.cel(0), &cells) {
                 return Pick::Word { layer, rect };
             }
         }
     }
     for (layer, nl) in visible_layers(doc) {
-        if let Some(cells) = entity::trace_line_entity(&nl.layer, x, y) {
+        if let Some(cells) = entity::trace_line_entity(nl.cel(0), x, y) {
             return Pick::Line { layer, cells };
         }
     }
@@ -428,9 +428,10 @@ impl App {
         Some(match p {
             Pick::Handle(_) => "Handle · drag to resize".to_string(),
             Pick::Widget { id, .. } => {
-                let w = self.doc.widget(*id)?;
-                let label = omaframe::widgets::freeform::name_of(&w.kind).unwrap_or(&w.kind);
-                format!("Widget {label} {}×{} · drag", w.rect.w, w.rect.h)
+                let w = self.doc.node(*id)?;
+                let rect = w.rect();
+                let label = omaframe::widgets::freeform::name_of(w.kind()).unwrap_or(w.kind());
+                format!("Widget {label} {}×{} · drag", rect.w, rect.h)
             }
             Pick::LineTip { .. } => "Line tip · drag to reshape".to_string(),
             Pick::Box { rect, .. } => format!("Box {}×{} · drag", rect.w, rect.h),
@@ -639,9 +640,9 @@ impl App {
         let (rect, axes) = match self.sel.single()? {
             Ent::Box { rect, .. } => (*rect, ResizeAxes::default()),
             Ent::Widget { id, rect } => {
-                let w = self.doc.widget(*id)?;
+                let w = self.doc.node(*id)?;
                 let (_, _, stretch_x, stretch_y) =
-                    self.kind_geometry_in(&w.kind, &w.style_set);
+                    self.kind_geometry_in(w.kind(), w.style_set());
                 (
                     *rect,
                     ResizeAxes {
@@ -663,7 +664,7 @@ impl App {
             };
             let wanted: Option<std::collections::HashSet<(i32, i32)>> =
                 cells.map(|cs| cs.iter().copied().collect());
-            nl.layer
+            nl.cel(0)
                 .entries()
                 .filter(|((x, y), c)| {
                     !c.is_transparent()
@@ -683,7 +684,7 @@ impl App {
             Ent::Line { layer, cells } => layer_cells(*layer, None, Some(cells)),
             Ent::Cells { layer, cells } => layer_cells(*layer, None, Some(cells)),
             Ent::Widget { id, .. } => {
-                let Some(w) = self.doc.widget(*id) else {
+                let Some(w) = self.doc.node(*id) else {
                     return Vec::new();
                 };
                 omaframe::widgets::widget_cells_with(w, self.style_source())
@@ -733,7 +734,7 @@ impl App {
     fn ent_for_pick(&self, hit: &Pick) -> Option<Ent> {
         match hit {
             Pick::Widget { id, .. } => {
-                let rect = self.doc.widget(*id)?.rect;
+                let rect = self.doc.node(*id)?.rect();
                 Some(Ent::Widget { id: *id, rect })
             }
             Pick::Box { layer, rect } => Some(Ent::Box {
@@ -781,27 +782,28 @@ impl App {
     fn entities_in_rect(&self, band: &Rect) -> Sel {
         let mut ents: Vec<Ent> = Vec::new();
         // Widgets are objects, not cells: a band takes one fully inside.
-        for w in &self.doc.widgets {
+        for w in self.doc.nodes.iter().filter(|n| n.is_widget() && n.visible) {
             if !self.doc.layers.get(w.layer).is_some_and(|nl| nl.visible) {
                 continue;
             }
-            if !(w.rect.x <= band.right()
-                && w.rect.right() >= band.x
-                && w.rect.y <= band.bottom()
-                && w.rect.bottom() >= band.y)
+            let wr = w.rect();
+            if !(wr.x <= band.right()
+                && wr.right() >= band.x
+                && wr.y <= band.bottom()
+                && wr.bottom() >= band.y)
             {
                 continue;
             }
-            if Self::rect_inside(band, &w.rect) {
+            if Self::rect_inside(band, &wr) {
                 ents.push(Ent::Widget {
                     id: w.id,
-                    rect: w.rect,
+                    rect: wr,
                 });
             }
         }
         for (layer, nl) in visible_layers(&self.doc) {
             let mut cells: Vec<(i32, i32)> = nl
-                .layer
+                .cel(0)
                 .entries()
                 .filter(|((x, y), c)| !c.is_transparent() && band.contains(*x, *y))
                 .map(|((x, y), _)| (x, y))
@@ -815,15 +817,15 @@ impl App {
                 if owned.contains(&pos) {
                     continue;
                 }
-                let Some(cell) = nl.layer.get(*x, *y) else {
+                let Some(cell) = nl.cel(0).get(*x, *y) else {
                     continue;
                 };
                 if entity::is_text_ch(&cell.ch) {
-                    if let Some(cells) = entity::detect_word(&nl.layer, *x, *y) {
+                    if let Some(cells) = entity::detect_word(nl.cel(0), *x, *y) {
                         for p in &cells {
                             owned.insert(*p);
                         }
-                        if let Some(r) = entity::word_rect(&nl.layer, &cells) {
+                        if let Some(r) = entity::word_rect(nl.cel(0), &cells) {
                             if Self::rect_inside(band, &r) {
                                 ents.push(Ent::Word { layer, rect: r });
                             }
@@ -832,10 +834,10 @@ impl App {
                     }
                 }
                 if entity::is_border_glyph(&cell.ch) || entity::is_arrow(&cell.ch) {
-                    if let Some(hit) = entity::find_box(&nl.layer, *x, *y) {
+                    if let Some(hit) = entity::find_box(nl.cel(0), *x, *y) {
                         if hit.rect.w >= 2 && hit.rect.h >= 2 {
                             if !boxes.contains(&hit.rect) {
-                                for p in entity::cells_in_box(&nl.layer, &hit.rect) {
+                                for p in entity::cells_in_box(nl.cel(0), &hit.rect) {
                                     owned.insert(p);
                                 }
                                 if Self::rect_inside(band, &hit.rect) {
@@ -849,7 +851,7 @@ impl App {
                             continue;
                         }
                     }
-                    if let Some(cells) = entity::trace_line_entity(&nl.layer, *x, *y) {
+                    if let Some(cells) = entity::trace_line_entity(nl.cel(0), *x, *y) {
                         for p in &cells {
                             owned.insert(*p);
                         }
@@ -1138,7 +1140,7 @@ impl App {
             let ent = self.ent_for_pick(&hit).or_else(|| match &hit {
                 Pick::LineTip { layer, tip, .. } => {
                     let cells =
-                        entity::trace_line_entity(&self.doc.layers[*layer].layer, tip.0, tip.1)?;
+                        entity::trace_line_entity(self.doc.layers[*layer].cel(0), tip.0, tip.1)?;
                     Some(Ent::Line {
                         layer: *layer,
                         cells,
@@ -1165,10 +1167,11 @@ impl App {
             Pick::Handle(_) => {}
             Pick::Widget { id, layer } => {
                 self.switch_pick_layer(layer);
-                let Some(rect) = self.doc.widget(id).map(|w| w.rect) else {
+                let Some(w) = self.doc.node(id) else {
                     return;
                 };
-                let kind = self.doc.widget(id).map(|w| w.kind.clone()).unwrap_or_default();
+                let rect = w.rect();
+                let kind = w.kind().to_string();
                 self.set_sel(Sel::Set(vec![Ent::Widget { id, rect }]));
                 self.gesture_sel = self.sel.clone();
                 self.begin_canvas_drag(x, y);
@@ -1255,10 +1258,10 @@ impl App {
     /// handles move one axis).
     fn begin_handle_drag(&mut self, h: Handle, x: i32, y: i32) {
         if let Some(id) = self.selected_widget() {
-            let Some(start) = self.doc.widget(id).map(|w| w.rect) else {
+            let Some(start) = self.doc.node(id).map(|w| w.rect()) else {
                 return;
             };
-            if let Some(layer) = self.doc.widget(id).map(|w| w.layer) {
+            if let Some(layer) = self.doc.node(id).map(|w| w.layer) {
                 self.switch_pick_layer(layer);
             }
             self.begin_canvas_drag(x, y);
@@ -1298,7 +1301,7 @@ impl App {
         let mut min = (i32::MAX, i32::MAX);
         let mut max = (i32::MIN, i32::MIN);
         for (_, nl) in visible_layers(&self.doc) {
-            for ((x, y), c) in nl.layer.entries() {
+            for ((x, y), c) in nl.cel(0).entries() {
                 if c.is_transparent() || !rect.contains(x, y) {
                     continue;
                 }
@@ -1451,7 +1454,7 @@ impl App {
     /// none.
     fn recolor_dab(&self, x: i32, y: i32) -> Option<Layer> {
         let idx = self.doc.active();
-        let active = self.doc.layers.get(idx)?.layer.get(x, y);
+        let active = self.doc.layers.get(idx)?.cel(0).get(x, y);
         let mut dab = Layer::new();
         if let Some(c) = active {
             dab.set(
@@ -1743,8 +1746,8 @@ impl App {
             } => {
                 let (kind, style_set) = self
                     .doc
-                    .widget(id)
-                    .map(|w| (w.kind.clone(), w.style_set.clone()))
+                    .node(id)
+                    .map(|w| (w.kind().to_string(), w.style_set().to_string()))
                     .unwrap_or_default();
                 let target = Self::drag_cursor(&start, corner, grab, (x, y));
                 let r = self.widget_resize_rect(&start, &kind, &style_set, corner, target, shift);
@@ -2140,7 +2143,7 @@ impl App {
         let Some(nl) = self.doc.layers.get(layer_idx) else {
             return (Layer::new(), Layer::new());
         };
-        let atts = entity::trace_box_attachments(&nl.layer, old);
+        let atts = entity::trace_box_attachments(nl.cel(0), old);
         let mut erase = Layer::new();
         let mut draw = Layer::new();
         if atts.is_empty() {
@@ -2150,7 +2153,7 @@ impl App {
         let mut run_colors: HashMap<(i32, i32), Cell> = HashMap::new();
         for att in &atts {
             for p in &att.run {
-                if let Some(c) = nl.layer.get(p.0, p.1) {
+                if let Some(c) = nl.cel(0).get(p.0, p.1) {
                     run_colors.entry(*p).or_insert(c);
                 }
             }
@@ -2171,12 +2174,12 @@ impl App {
                 after,
                 att.out,
                 att.far,
-                nl.layer.get(att.far.0, att.far.1),
+                nl.cel(0).get(att.far.0, att.far.1),
                 &blocked,
                 &run_colors,
             ));
             if att.arrow_into_box && !blocked.contains(&after) {
-                let (fg, bg) = match att.run.first().and_then(|p| nl.layer.get(p.0, p.1)) {
+                let (fg, bg) = match att.run.first().and_then(|p| nl.cel(0).get(p.0, p.1)) {
                     Some(c) => (c.fg, c.bg),
                     None => (PaintColor::theme("foreground"), None),
                 };
@@ -2201,7 +2204,7 @@ impl App {
         let Some(nl) = self.doc.layers.get(layer_idx) else {
             return Layer::new();
         };
-        let committed = &nl.layer;
+        let committed = nl.cel(0);
         let spec = OutlineSpec::detect(committed, start);
         let mut patch = Layer::new();
         let mut old_outline: Vec<((i32, i32), Cell)> = Vec::new();
@@ -2378,7 +2381,7 @@ impl App {
                 continue;
             };
             let blocked = blocked_on(*layer, &dest);
-            for att in entity::trace_box_attachments(&nl.layer, rect) {
+            for att in entity::trace_box_attachments(nl.cel(0), rect) {
                 if att
                     .run
                     .iter()
@@ -2420,7 +2423,7 @@ impl App {
                 let colors: HashMap<(i32, i32), Cell> = att
                     .run
                     .iter()
-                    .filter_map(|p| nl.layer.get(p.0, p.1).map(|c| (*p, c)))
+                    .filter_map(|p| nl.cel(0).get(p.0, p.1).map(|c| (*p, c)))
                     .collect();
                 let layer_conn = conn.entry(*layer).or_default();
                 for p in &att.run {
@@ -2430,12 +2433,12 @@ impl App {
                     new_anchor,
                     att.out,
                     target,
-                    nl.layer.get(att.far.0, att.far.1),
+                    nl.cel(0).get(att.far.0, att.far.1),
                     &blocked,
                     &colors,
                 ));
                 if att.arrow_into_box && !blocked.contains(&new_anchor) {
-                    let (fg, bg) = match att.run.first().and_then(|p| nl.layer.get(p.0, p.1)) {
+                    let (fg, bg) = match att.run.first().and_then(|p| nl.cel(0).get(p.0, p.1)) {
                         Some(c) => (c.fg, c.bg),
                         None => (PaintColor::theme("foreground"), None),
                     };
@@ -2475,13 +2478,13 @@ impl App {
                     if set.contains(&n) {
                         continue;
                     }
-                    let Some(box_ch) = nl.layer.get(n.0, n.1) else {
+                    let Some(box_ch) = nl.cel(0).get(n.0, n.1) else {
                         continue;
                     };
                     if !entity::is_border_glyph(&box_ch.ch) {
                         continue;
                     }
-                    let Some(hit) = entity::find_box(&nl.layer, n.0, n.1) else {
+                    let Some(hit) = entity::find_box(nl.cel(0), n.0, n.1) else {
                         continue;
                     };
                     if hit.rect.w < 2
@@ -2501,7 +2504,7 @@ impl App {
                         e,
                         out,
                         far,
-                        nl.layer.get(e.0, e.1),
+                        nl.cel(0).get(e.0, e.1),
                         &blocked,
                         &empty_colors,
                     ));
@@ -2550,7 +2553,7 @@ impl App {
         let mut ids: Vec<u32> = Vec::new();
         for ent in self.sel.ents() {
             if let Ent::Widget { id, .. } = ent {
-                for member in self.doc.widget_family(*id) {
+                for member in self.doc.node_family(*id) {
                     if !ids.contains(&member) {
                         ids.push(member);
                     }
@@ -2559,14 +2562,15 @@ impl App {
         }
         ids.into_iter()
             .filter_map(|id| {
-                self.doc.widget(id).map(|w| {
+                self.doc.node(id).map(|w| {
+                    let r = w.rect();
                     (
                         id,
                         Rect::new(
-                            w.rect.x.saturating_add(dx),
-                            w.rect.y.saturating_add(dy),
-                            w.rect.w,
-                            w.rect.h,
+                            r.x.saturating_add(dx),
+                            r.y.saturating_add(dy),
+                            r.w,
+                            r.h,
                         ),
                     )
                 })
@@ -2590,27 +2594,27 @@ impl App {
             .collect();
         let mut moving: Vec<u32> = Vec::new();
         for id in &selected_widgets {
-            for member in self.doc.widget_family(*id) {
+            for member in self.doc.node_family(*id) {
                 if !moving.contains(&member) {
                     moving.push(member);
                 }
             }
         }
-        let widgets_before = (!moving.is_empty()).then(|| self.doc.widgets.clone());
-        if patches.is_empty() && widgets_before.is_none() {
+        let nodes_before = (!moving.is_empty()).then(|| self.doc.nodes.clone());
+        if patches.is_empty() && nodes_before.is_none() {
             self.set_status("move · nothing to move");
             return;
         }
         for id in &moving {
-            if let Some(w) = self.doc.widget_mut(*id) {
-                w.rect.x = w.rect.x.saturating_add(dx);
-                w.rect.y = w.rect.y.saturating_add(dy);
+            if let Some(r) = self.doc.node_mut(*id).and_then(|w| w.rect_mut()) {
+                r.x = r.x.saturating_add(dx);
+                r.y = r.y.saturating_add(dy);
             }
         }
         let before = self.gesture_sel.clone();
         if self
             .history
-            .commit_multi(&mut self.doc, &patches, before, widgets_before)
+            .commit_multi(&mut self.doc, &patches, before, nodes_before)
         {
             self.dirty = true;
         }
@@ -2718,21 +2722,21 @@ impl App {
             let mut remove = std::collections::HashSet::new();
             for ent in self.sel.ents() {
                 if let Ent::Widget { id, .. } = ent {
-                    for member in self.doc.widget_family(*id) {
+                    for member in self.doc.node_family(*id) {
                         remove.insert(member);
                     }
                 }
             }
-            let widgets_before = (!remove.is_empty()).then(|| self.doc.widgets.clone());
-            if patches.is_empty() && widgets_before.is_none() {
+            let nodes_before = (!remove.is_empty()).then(|| self.doc.nodes.clone());
+            if patches.is_empty() && nodes_before.is_none() {
                 self.set_status("nothing to delete");
                 self.clear_selection_state();
                 return;
             }
-            self.doc.widgets.retain(|w| !remove.contains(&w.id));
+            self.doc.nodes.retain(|w| !remove.contains(&w.id));
             if self
                 .history
-                .commit_multi(&mut self.doc, &patches, before, widgets_before)
+                .commit_multi(&mut self.doc, &patches, before, nodes_before)
             {
                 self.dirty = true;
                 self.set_status("selection cut");
@@ -2759,8 +2763,13 @@ impl App {
     /// Select every entity on the visible layers, plus loose cells.
     pub fn select_all(&mut self) {
         let mut bounds = omaframe::model::content_bounds(&self.doc);
-        for w in &self.doc.widgets {
-            let r = w.rect;
+        for r in self
+            .doc
+            .nodes
+            .iter()
+            .filter(|w| w.visible)
+            .filter_map(|w| w.body.rect())
+        {
             bounds = Some(match bounds {
                 None => r,
                 Some(b) => Rect::from_points(
@@ -3070,7 +3079,7 @@ mod tests {
         app.start_stamp(2, 2, false);
         app.update_stroke(8, 5, false);
         app.end_stroke();
-        let start = app.doc.widgets[0].rect;
+        let start = app.doc.nodes[0].rect();
         let (se_x, se_y) = (start.right() + 1, start.bottom() + 1);
         app.start_stroke(se_x, se_y, false);
         app.update_stroke(se_x + 6, se_y + 2, true);
@@ -3079,7 +3088,7 @@ mod tests {
             other => panic!("expected widget resize, got {other:?}"),
         };
         app.end_stroke();
-        assert_eq!(app.doc.widgets[0].rect, current, "widget preview == commit");
+        assert_eq!(app.doc.nodes[0].rect(), current, "widget preview == commit");
         assert_eq!(current.w, current.h, "shift made it square");
 
         let mut app = App::new(test_doc(), None);

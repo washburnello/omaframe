@@ -6,9 +6,10 @@ description: Read, render, and patch omaframe TUI wireframe files (.oframe): sch
 # omaframe skill
 
 An `.oframe` file is a complete TUI wireframe: a fixed grid of
-character cells plus stacked layers. Read it, render it to text, or patch it
-with small scripts. The app (`omaframe`) reads and writes this same schema —
-there is no parallel format.
+character cells plus stacked layers, one cel per frame per layer, and a tree
+of objects (folders, shapes and live widgets). Read it, render it to text, or
+patch it with small scripts. The app (`omaframe`) reads and writes this same
+schema — there is no parallel format.
 
 Reference schema: `skills/omaframe/schema.json` (JSON Schema, draft 2020-12).
 Example wireframe + golden text export: `testdata/demo.oframe`,
@@ -20,20 +21,38 @@ Top-level object:
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `version` | integer | yes | `3` (current). `1`/`2` still load: integer colour slots become theme names and legacy widgets migrate to live objects. |
+| `version` | integer | yes | `4` (current). `1`–`3` still load as one-frame documents: flat `layers[].cells` become the first cel, `widgets[]` becomes widget nodes. |
 | `name` | string | yes | Wireframe name, e.g. `"settings-panel"`. |
 | `grid` | `{w, h}` | yes | Grid size in cells. 1 cell = 1 terminal character. 500x200 is an advisory soft cap; larger files load. |
+| `fps` | integer | no | Playback rate (default 12). A frame without `ms` lasts `1000/fps`. |
+| `loop` | string | no | `"once"` (default), `"loop"` or `"pingpong"`. |
+| `frames` | array | no | Timeline `[{ms, name?}]`. Absent = one frame at `1000/fps`. |
 | `layers` | array | yes | Bottom layer first. Default trio: `Background` + `Frames` (structure) + `Text` (labels). |
-| `widgets` | array | no | Live widget objects (`{id, kind, layer, x, y, w, h, props, roles?, parent?, style_set?}`). Art is rendered from the object; never store it in `layers`. See §6. |
 | `styles` | object | no | Embedded full definitions of the non-built-in widget styles the document uses (`name -> {name, version, roles, skins, widgets}`). Document truth: these render even when the user library differs. See §7. |
 | `preview` | `{dark?}` | no | Dark/light canvas-background hint. Flips the background surface only; wireframe colors never change. |
 | `paletteTab` | string | no | Last-active Palette tab id (`"basic"`, `"blocks"`, `"symbols"`, `"nerds"`). Informational only. |
 | `activeLayer` | integer | no | Paint-target layer index (bottom-first). Absent means the top layer is active. |
 
-Layer: `{name, visible, cells[]}`. `visible: false` layers are skipped when
-composing. Layer order is meaningful: the first layer is the bottom of the
-stack and the last is the top. New files use `Background` (bottom, protected
-in the app), `Frames` and `Text`.
+Layer: `{name, visible, cels[], nodes[]}`. `visible: false` layers are skipped
+when composing. Layer order is meaningful: the first layer is the bottom of
+the stack and the last is the top. New files use `Background` (bottom,
+protected in the app), `Frames` and `Text`.
+
+`cels` is one entry per frame, in frame order:
+
+```jsonc
+"cels": [ [ /* cells of frame 0 */ ], "hold", [ /* cells of frame 2 */ ] ]
+```
+
+`"hold"` reuses the nearest earlier owning frame; a leading `"hold"` is an
+empty canvas. Short lists pad with holds and long ones are truncated (the
+loader reports it, never fails). Every file saved by the app carries exactly
+one cel per frame.
+
+`nodes` holds the layer's objects, nested: a child lives in its parent's
+`nodes` array. Array order is z-order, so a child always follows its parent.
+A folder groups; boxes/ovals/lines are shapes; widgets are live kit objects.
+All four share one id space (ids start at 1 and are unique in the document).
 
 Cell: `{x, y, ch, fg, bg}`.
 
@@ -84,20 +103,23 @@ negative coordinates are included):
 
 ```
 frame = (0, 0, grid.w, grid.h)
-expand frame to include every non-transparent cell in visible layers
+expand frame to include every non-transparent cell in visible layers' frame 0
 for each y from frame.top to frame.bottom:
   for each x from frame.left to frame.right:
     if (x, y) is the continuation cell of a width-2 glyph at (x-1, y):
       emit nothing            # the anchor already occupies both columns
     ch = " "
-    for layer in layers (bottom to top):
-      if layer.visible and layer has entry at (x, y)
+    for layer in layers (bottom to top), using its frame-0 cel:
+      if layer.visible and that cel has entry at (x, y)
          and entry.ch is not space-like:
         ch = entry.ch
     emit ch
   strip trailing spaces from the line (leading spaces are kept)
 skip fully-empty trailing rows
 ```
+
+Frame 0 is the cel at index 0, or the nearest earlier owning frame when it
+holds. Later frames are not exported.
 
 Width rule: terminals are monospace, but some glyphs (CJK, some Nerd icons)
 are 2 cells wide. A wide glyph is stored once at its anchor; the next column
@@ -119,20 +141,23 @@ Flags: `--export {txt|md|ansi}`, `--to OUT` (default stdout),
 `--selection x,y,w,h`, `--copy`, `--theme {default|live|PATH}`, `--no-theme`,
 `--flatten` (write a `.oframe` with every widget baked into paint instead of
 a text export), `--convert` (rewrite the canonically formatted `.oframe`;
-upgrades v1/v2 to v3).
+upgrades v1–v3 to v4). Exports compose **frame 0**; later frames are authored
+data until the timeline lands in the app.
 
 ## 3. How to modify
 
-Edit the JSON (or the file via the app). Widgets are objects: move/resize
-their `{x, y, w, h}` or change `props`; do not add their art to `layers`.
+Edit the JSON (or the file via the app). Widgets are objects inside their
+layer's `nodes` tree: move/resize their `{x, y, w, h}` or change `props`; do
+not add their art to `cels`/cells.
 
 - **Move** = recompute coordinates. Shift every affected cell by `(dx, dy)`
-  and, for a widget, update the object's `{x, y}` (children follow a moved
-  parent at render time, so their own rects stay absolute unless you move them
-  too). Touch all layers that contain parts of the moved hand-drawn object
-  (e.g. brackets in `Frames`, letters in `Text`). A move is a rigid shift:
-  never wrap, clamp or delete cells, even when they end up outside `grid` —
-  the canvas is infinite and the loader preserves out-of-grid cells.
+  and, for a widget, update the object's `{x, y}`. Touch all layers whose cel
+  contains parts of the moved hand-drawn object (e.g. brackets in `Frames`,
+  letters in `Text`). A move is a rigid shift: never wrap, clamp or delete
+  cells, even when they end up outside `grid` — the canvas is infinite and the
+  loader preserves out-of-grid cells. Edit the frame that owns the content
+  (`"hold"` frames are not yours to rewrite; copy the cells into that frame
+  first if the change belongs there).
 - **Widget label** = set `props.label`. **Widget state** = `props.checked`
   (checkbox), `props.focused` (button/input/dropdown), `props.on` (toggle),
   `props.selected` (radio/list/table/tree/menu), `props.value` (progress,
@@ -181,8 +206,9 @@ confirm only the intended lines changed.
     integer slots or hex — v1 integers are read-only legacy. `bg: null`
     unless you mean to paint a background swatch.
 7. **Widgets are objects.** Move/resize/relabel a widget through its
-   `{x,y,w,h,props}`; never write its art into `layers`. The legacy
-   `{kind,x,y,w,h,label,style}` + baked-cell shape is read-only.
+   `{x,y,w,h,props}` node; never write its art into a layer's cels. The legacy
+   `{kind,x,y,w,h,label,style}` + baked-cell shape is read-only and migrates
+   on load.
 8. **Round-trip check.** After patching, validate the JSON parses, re-export
    text, and confirm the diff is exactly what you intended.
 
@@ -191,22 +217,27 @@ confirm only the intended lines changed.
 Goal: inspect the demo, move the `[ OK ]` button one cell right, and verify
 via the golden export. Paths are relative to the repo root.
 
-Read (shape of the file — grid, layers, widgets):
+Read (shape of the file — grid, layers, objects):
 
 ```python
 import json
 doc = json.load(open("testdata/demo.oframe"))
-print(doc["grid"], [l["name"] for l in doc["layers"]], len(doc["widgets"]))
+print(doc["grid"], [l["name"] for l in doc["layers"]])
+objects = [n for layer in doc["layers"] for n in layer.get("nodes", [])]
+print([(n["id"], n["type"], n.get("kind")) for n in objects])
 ```
 
-Patch (the demo's `OK` button is the second widget object; its art is derived,
-so only its rect moves):
+Patch (the demo's `OK` button is a `type: "widget"` node on the `wireframe`
+layer; its art is derived, so only its rect moves):
 
 ```python
 import json
 p = "testdata/demo.oframe"
 doc = json.load(open(p))
-ok = next(w for w in doc["widgets"] if w["kind"] == "button" and w["props"]["label"] == "OK")
+layer = next(l for l in doc["layers"] if l["name"] == "wireframe")
+ok = next(n for n in layer["nodes"]
+          if n["type"] == "widget" and n.get("kind") == "button"
+          and n["props"].get("label") == "OK")
 ok["x"] += 1                              # recompute: rigid shift, no wrap
 json.dump(doc, open(p, "w"), indent=2, ensure_ascii=False)
 ```
@@ -226,21 +257,22 @@ single-line diff is the signal the move was clean and nothing else shifted.
 
 ## 6. Widget objects
 
-`widgets[]` holds live objects. Nothing about a widget's art is stored: the
-loader/save round-trip only carries the object, and every renderer composes
-its art from `kind`, `rect`, `props` and `roles`.
+Widgets are `type: "widget"` nodes nested in their layer's `nodes` tree (and,
+for a child, inside its parent's `nodes`). Nothing about a widget's art is
+stored: the loader/save round-trip only carries the object, and every
+renderer composes its art from `kind`, `rect`, `props` and `roles`.
 
 ```jsonc
-{ "id": 2, "kind": "checkbox", "layer": "Frames",
+{ "type": "widget", "id": 2, "kind": "checkbox",
   "x": 3, "y": 5, "w": 12, "h": 1,
   "props": { "label": "Dark mode", "fg": "yellow", "checked": true },
-  "roles": {},
-  "parent": 1 }
+  "roles": {} }
 ```
 
-- `id`: stable, unique in the document; selection and `parent` use it.
-- `layer`: a layer **name** (resolved on load). Put the object on the layer
-  whose paint should be able to win over it.
+- `id`: stable, unique across the whole document; selection uses it.
+- Nesting: an object placed inside a container's `nodes` array is that
+  container's child. Moving the parent moves the family in the editor;
+  deleting/flattening it takes the family.
 - `props`: validated against the kind's field schema on load and stamp.
   Missing fields get defaults, wrong types fall back to the default, integers
   clamp, unknown keys are kept but ignored. `fg` (theme name) and `bg` (theme
@@ -261,6 +293,9 @@ its art from `kind`, `rect`, `props` and `roles`.
   deleting/flattening it takes the family.
 - `style_set`: widget style name (absent = `omarchy`). Independent of the
   kind's `style` prop, which is shape state (`bracket`, `rounded`, …). See §7.
+- `anim`: property keyframes (`{ "prop": { "keys": [{"frame":0,"value":…}],
+  "interp": "hold" | "linear" } }`). Authored data until the app gains a
+  timeline; nothing plays them yet.
 - Deprecated aliases map on load: `panel` → `window` (its `style` becomes
   `border`), `close` → `button` with `{label:"X", style:"compact"}`.
 
@@ -369,7 +404,7 @@ style its widgets use in the top-level `styles` map:
 
 ```jsonc
 {
-  "version": 3,
+  "version": 4,
   "styles": {
     "amber": {
       "name": "amber", "version": 1,
@@ -377,7 +412,13 @@ style its widgets use in the top-level `styles` map:
       "skins": { "window": { "glyphs": { "...": "..." }, "roles": {} } }
     }
   },
-  "widgets": [{ "id": 1, "kind": "window", "style_set": "amber", "...": "..." }]
+  "layers": [
+    { "name": "Frames", "visible": true,
+      "cels": [ [ /* cells */ ] ],
+      "nodes": [
+        { "id": 1, "type": "widget", "kind": "window", "style_set": "amber", "...": "..." }
+      ] }
+  ]
 }
 ```
 

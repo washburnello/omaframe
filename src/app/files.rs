@@ -1,9 +1,16 @@
-//! File dialog types and path helpers: the modal picker's own state and
-//! navigation, `~`/config/last-dir path resolution, and the File menu label.
+//! File dialog types and path helpers: the picker's single path field, its
+//! navigation and inline new-folder row, recent files, `~`/config/last-dir
+//! path resolution, and the File-row title parts.
 
-use std::time::SystemTime;
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime};
+
+use omaframe::model::{width_of, FILE_EXTENSION};
 
 use super::*;
+
+/// Recent-files cap (newest first, missing files skipped).
+pub const RECENT_MAX: usize = 5;
 
 // ---------------------------------------------------------------------------
 // File dialog
@@ -22,8 +29,8 @@ pub enum DialogPurpose {
 }
 
 /// Pending intent behind an unsaved-work choice. `unsaved` parks it while
-/// the Save/Discard/Cancel modal is up; `after_save` parks it again while a
-/// pathless Save chains through the SaveAs dialog.
+/// the Save/Discard/Cancel modal is up; `after_save` / `after_discard` park
+/// it again while a picker chains to it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AfterSave {
     Load,
@@ -43,10 +50,54 @@ pub struct DirEntry {
     pub modified: String,
 }
 
+/// One Places row: a group header, a recent file or a folder shortcut. A
+/// header carries no path and is never clickable.
+#[derive(Clone, Debug)]
+pub struct Place {
+    pub label: String,
+    pub icon: String,
+    pub path: Option<PathBuf>,
+    pub is_dir: bool,
+}
+
+/// Inline new-folder name row in a Save picker.
+#[derive(Clone, Debug)]
+pub struct NewFolderRow {
+    pub buf: String,
+    pub cursor: usize,
+    /// The buffer still holds the suggestion: the first keystroke replaces it.
+    pub suggested: bool,
+}
+
+/// The path field as rendered: the visible text, how many display cells were
+/// dropped from its head, the char index it starts at and the caret's cell
+/// offset inside it.
+#[derive(Clone, Debug, Default)]
+pub struct PathView {
+    pub text: String,
+    pub start: usize,
+    pub skip: usize,
+    /// Char index of the caret inside `text`.
+    pub caret_char: usize,
+}
+
 /// Byte index of char `at` in `s`, clamped to the end so a stale cursor can
 /// never split a glyph.
 fn char_byte(s: &str, at: usize) -> usize {
     s.char_indices().nth(at).map(|(i, _)| i).unwrap_or(s.len())
+}
+
+/// Char index whose cells contain `cell` (clamped to the end).
+fn char_at_cells(s: &str, cell: usize) -> usize {
+    let mut used = 0;
+    for (i, c) in s.chars().enumerate() {
+        let w = width_of(&c.to_string()).max(1);
+        if used + w > cell {
+            return i;
+        }
+        used += w;
+    }
+    s.chars().count()
 }
 
 fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
@@ -62,32 +113,96 @@ fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
     norm(a) == norm(b)
 }
 
-/// Modal file picker state. `ui.rs` renders it while `App::file_dialog` is
-/// `Some`; `main.rs` forwards keys/mouse to the `dialog_*` delegates.
+/// `.oframe` name for a typed stem, or why it cannot be one. A foreign
+/// extension is refused instead of rewritten.
+pub fn oframe_name(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err("type a file name".to_string());
+    }
+    if name.contains('/') {
+        return Err("a file name cannot contain /".to_string());
+    }
+    match Path::new(name).extension().and_then(|e| e.to_str()) {
+        None => Ok(format!("{name}.{FILE_EXTENSION}")),
+        Some(e) if e.eq_ignore_ascii_case(FILE_EXTENSION) => {
+            let stem = Path::new(name)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            Ok(format!("{stem}.{FILE_EXTENSION}"))
+        }
+        Some(e) => Err(format!("only .{FILE_EXTENSION} files · remove .{e}")),
+    }
+}
+
+/// Local wall clock `HH:MM` (UTC when the platform has no local-time call).
+fn clock_label(t: SystemTime) -> String {
+    let secs = t
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    #[cfg(unix)]
+    {
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        // SAFETY: `tm` is writable storage of the right type and
+        // `localtime_r` only writes through it.
+        let p = unsafe { libc::localtime_r(&(secs as libc::time_t), &mut tm) };
+        if !p.is_null() {
+            return format!("{:02}:{:02}", tm.tm_hour, tm.tm_min);
+        }
+    }
+    let mins = (secs / 60) % (24 * 60);
+    format!("{:02}:{:02}", mins / 60, mins % 60)
+}
+
+/// One-line reason for an I/O failure, lowercase and free of Rust's wrapper
+/// text, so status messages can carry a next step.
+pub fn io_text(e: &std::io::Error) -> &'static str {
+    use std::io::ErrorKind as K;
+    match e.kind() {
+        K::NotFound => "folder no longer exists",
+        K::PermissionDenied => "permission denied",
+        K::AlreadyExists => "already exists",
+        K::InvalidInput | K::InvalidFilename => "name not allowed",
+        K::IsADirectory => "that is a folder",
+        _ => "i/o error",
+    }
+}
+
+/// Modal file picker state. `ui/dialog.rs` renders it while
+/// `App::file_dialog` is `Some`; `event/dialogs.rs` routes keys and mouse.
 pub struct FileDialog {
     pub mode: DialogMode,
     pub purpose: DialogPurpose,
     pub cwd: PathBuf,
     pub entries: Vec<DirEntry>,
     pub selected: Option<usize>,
-    pub filename: String,
-    /// Cursor into `filename`, in chars (names may hold wide glyphs). Always
-    /// clamped on use, so writes that leave it stale stay safe.
-    pub filename_cursor: usize,
-    /// `(label, icon, path)` sidebar shortcuts: existing user dirs plus Root.
-    pub sidebar: Vec<(String, String, PathBuf)>,
-    /// Inline failure line (failed load/save, unreadable folder); `None`
-    /// shows the contextual hint. Cleared on navigation/typing/confirm.
+    /// The exact target, `~`-shortened. The single source of truth: the list,
+    /// the field and the confirm button all read it.
+    pub path: String,
+    /// Caret into `path`, in chars (always clamped on use).
+    pub cursor: usize,
+    /// Selected char range; a prefilled stem starts selected so the first
+    /// keystroke replaces it.
+    pub select: Option<(usize, usize)>,
+    /// The field owns the keyboard while focused.
+    pub focused: bool,
+    /// Places: optional `Recent` header + recent files, then folder shortcuts.
+    pub sidebar: Vec<Place>,
+    /// Recent files snapshot (newest first) the Places list is built from.
+    pub recent: Vec<PathBuf>,
+    /// Inline failure line; its row is always reserved.
     pub error: Option<String>,
-    /// Editable path field while the path row is being edited; `None` shows
-    /// the derived path. Enter resolves it (folder → navigate, file → target).
-    pub path_edit: Option<(String, usize)>,
-    /// Uncommitted completion of the typed prefix, rendered after the cursor;
-    /// Tab inserts it.
-    pub path_ghost: Option<String>,
-    /// Last entry name a prefix matched, so a later miss stays put instead of
-    /// jumping to `..`.
-    pub last_path_match: Option<String>,
+    /// Inline new-folder row (Save pickers only).
+    pub new_folder: Option<NewFolderRow>,
+    /// Armed overwrite: the exact path and the field epoch it was armed at.
+    pub overwrite: Option<(PathBuf, u64)>,
+    /// Bumped by every field change, so re-typing the same text cannot carry
+    /// an arm across an edit.
+    pub epoch: u64,
+    /// Last list-row press, for the real double-click window.
+    pub last_click: Option<(usize, Instant)>,
 }
 
 /// `(folder, file)` row glyphs from `assets/nerd.txt`, with ASCII fallbacks
@@ -160,33 +275,10 @@ pub fn place_icon(label: &str) -> Option<String> {
     Some(g.to_string())
 }
 
-fn default_sidebar() -> Vec<(String, String, PathBuf)> {
-    let (folder_icon, _) = fs_glyphs();
-    let icon = |label: &str| place_icon(label).unwrap_or_else(|| folder_icon.clone());
-    let home: Option<PathBuf> = std::env::var("HOME").map(PathBuf::from).ok();
-    let mut out = Vec::new();
-    // Root first, then Home and the usual user folders.
-    out.push(("Root".to_string(), icon("Root"), PathBuf::from("/")));
-    if let Some(h) = &home {
-        if h.is_dir() {
-            out.push(("Home".to_string(), icon("Home"), h.clone()));
-        }
-    }
-    if let Some(h) = &home {
-        for sub in ["Documents", "Downloads", "Music", "Pictures", "Videos", "Work"] {
-            let p = h.join(sub);
-            if p.is_dir() {
-                out.push((sub.to_string(), icon(sub), p));
-            }
-        }
-    }
-    out
-}
-
 impl FileDialog {
     /// Build a dialog over `start`, absolutized against the process cwd. A
     /// file path starts in its parent; anything else is used as the folder.
-    pub fn new(mode: DialogMode, purpose: DialogPurpose, start: PathBuf) -> Self {
+    pub fn new(mode: DialogMode, purpose: DialogPurpose, start: PathBuf, recent: Vec<PathBuf>) -> Self {
         let start = if start.is_absolute() {
             start
         } else if let Ok(cwd) = std::env::current_dir() {
@@ -205,33 +297,68 @@ impl FileDialog {
         let mut d = Self {
             mode,
             purpose,
+            path: App::short_path(&cwd),
             cwd,
             entries: Vec::new(),
             selected: None,
-            filename: String::new(),
-            filename_cursor: 0,
+            cursor: 0,
+            select: None,
+            focused: false,
             sidebar: Vec::new(),
             error: None,
-            path_edit: None,
-            path_ghost: None,
-            last_path_match: None,
+            new_folder: None,
+            overwrite: None,
+            epoch: 0,
+            last_click: None,
+            recent,
         };
+        d.cursor = d.path.chars().count();
         d.refresh();
         d
     }
 
+    /// Point the field at `cwd/name` with the file stem selected, so typing
+    /// replaces the suggestion instead of appending to it.
+    pub fn set_target(&mut self, name: &str) {
+        self.path = format!(
+            "{}/{}",
+            App::short_path(&self.cwd),
+            name.trim_start_matches('/')
+        );
+        self.cursor = self.path.chars().count();
+        self.select_stem();
+    }
+
+    /// Select the file stem of the field's path (extension left out).
+    fn select_stem(&mut self) {
+        let name_start = self
+            .path
+            .rfind('/')
+            .map(|i| self.path[..=i].chars().count())
+            .unwrap_or(0);
+        let name: String = self.path.chars().skip(name_start).collect();
+        let stem = match name.rfind('.') {
+            Some(i) if name[i..].eq_ignore_ascii_case(&format!(".{FILE_EXTENSION}")) => {
+                name[..i].chars().count()
+            }
+            Some(_) if !name.starts_with('.') => name[..name.rfind('.').unwrap()].chars().count(),
+            _ => name.chars().count(),
+        };
+        self.select = Some((name_start, name_start + stem));
+        self.cursor = name_start + stem;
+    }
+
     /// Re-read `cwd`: directories first, then `*.oframe` files, each sorted
-    /// case-insensitively; other files are hidden. An out-of-range selection
-    /// resets, and an unreadable `cwd` yields an empty list plus an inline
-    /// error rather than panicking.
+    /// case-insensitively; other files are hidden. An unreadable `cwd` yields
+    /// an empty list plus an inline error rather than panicking.
     pub fn refresh(&mut self) {
-        self.sidebar = default_sidebar();
+        self.rebuild_sidebar();
         let Ok(rd) = std::fs::read_dir(&self.cwd) else {
             self.entries = Vec::new();
             self.selected = None;
             self.error = Some(format!(
-                "cannot read {}",
-                self.cwd.display()
+                "can't read {} · pick another folder",
+                App::short_path(&self.cwd)
             ));
             return;
         };
@@ -273,19 +400,9 @@ impl FileDialog {
                 });
             }
         }
-        dirs.sort_by(|a, b| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-        });
-        files.sort_by(|a, b| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-        });
-        // Conventional virtual parent row, first, except at the root. It is
-        // a normal directory entry for selection/enter; `enter_selected`
-        // special-cases the name to climb out instead of joining "..".
+        dirs.sort_by_key(|a| a.name.to_lowercase());
+        files.sort_by_key(|a| a.name.to_lowercase());
+        // Conventional virtual parent row, first, except at the root.
         if self.cwd.parent().is_some() {
             dirs.insert(
                 0,
@@ -299,268 +416,317 @@ impl FileDialog {
         }
         dirs.extend(files);
         self.entries = dirs;
-        if self
-            .selected
-            .is_some_and(|s| s >= self.entries.len())
-        {
+        if self.selected.is_some_and(|s| s >= self.entries.len()) {
             self.selected = None;
         }
     }
 
-    // --- editable path field -------------------------------------------
-
-    /// Path shown in the path row: `cwd/selected` (Open) or `cwd/filename`.
-    pub fn current_path_display(&self) -> String {
-        let cwd = self.cwd.display().to_string();
-        match self.mode {
-            DialogMode::Open => match self.selected.and_then(|s| self.entries.get(s)) {
-                Some(e) => format!("{cwd}/{}", e.name),
-                None => cwd,
-            },
-            DialogMode::Save => {
-                let name = self.filename.trim();
-                if name.is_empty() {
-                    cwd
-                } else {
-                    format!("{cwd}/{name}")
-                }
-            }
-        }
-    }
-
-    /// Start editing the path row (no-op if already editing). `append`
-    /// types the key that opened the editor; with nothing selected the
-    /// display is the folder itself, so a new path component is started
-    /// instead of gluing the char onto the directory name.
-    pub fn path_begin(&mut self, append: Option<char>) {
-        if self.path_edit.is_none() {
-            let mut buf = self.current_path_display();
-            if let Some(c) = append {
-                if !c.is_control() {
-                    if self.selected.is_none() && !buf.ends_with('/') {
-                        buf.push('/');
-                    }
-                    buf.push(c);
-                }
-            }
-            let cur = buf.chars().count();
-            self.path_edit = Some((buf, cur));
-            self.error = None;
-            self.sync_path_match();
-        } else if let Some(c) = append {
-            self.path_insert(c);
-        }
-    }
-
-    pub fn path_editing(&self) -> bool {
-        self.path_edit.is_some()
-    }
-
-    pub fn path_cancel(&mut self) {
-        self.path_edit = None;
-        self.path_ghost = None;
-    }
-
-    pub fn path_insert(&mut self, c: char) {
-        if self.path_insert_raw(c) {
-            self.error = None;
-            self.sync_path_match();
-        }
-    }
-
-    pub fn path_backspace(&mut self) {
-        if let Some((buf, cur)) = self.path_edit.as_mut() {
-            let at = (*cur).min(buf.chars().count());
-            if at == 0 {
-                return;
-            }
-            let start = char_byte(buf, at - 1);
-            let end = char_byte(buf, at);
-            buf.replace_range(start..end, "");
-            *cur = at - 1;
-            self.error = None;
-            self.sync_path_match();
-        }
-    }
-
-    pub fn path_delete(&mut self) {
-        if let Some((buf, cur)) = self.path_edit.as_mut() {
-            let chars = buf.chars().count();
-            let at = (*cur).min(chars);
-            if at >= chars {
-                return;
-            }
-            let start = char_byte(buf, at);
-            let end = char_byte(buf, at + 1);
-            buf.replace_range(start..end, "");
-            self.error = None;
-            self.sync_path_match();
-        }
-    }
-
-    pub fn path_move_cursor(&mut self, dir: i32) {
-        if let Some((buf, cur)) = self.path_edit.as_mut() {
-            let len = buf.chars().count() as i32;
-            *cur = ((*cur as i32) + dir).clamp(0, len) as usize;
-            self.sync_path_match();
-        }
-    }
-
-    /// Insert `c` at the cursor without re-matching. False when filtered out
-    /// or not editing.
-    fn path_insert_raw(&mut self, c: char) -> bool {
-        if c.is_control() {
-            return false;
-        }
-        let Some((buf, cur)) = self.path_edit.as_mut() else {
-            return false;
-        };
-        let at = (*cur).min(buf.chars().count());
-        let byte = char_byte(buf, at);
-        buf.insert(byte, c);
-        *cur = at + 1;
-        true
-    }
-
-    /// Match the text before the cursor against the folder it names. A hit
-    /// highlights that row and sets `path_ghost` to the untyped remainder; a
-    /// miss keeps the last real match, else highlights `..`.
-    pub fn sync_path_match(&mut self) {
-        let Some((buf, cur)) = self.path_edit.clone() else {
-            self.path_ghost = None;
-            return;
-        };
-        let at = cur.min(buf.chars().count());
-        let typed: String = buf.chars().take(at).collect();
-        let trimmed = typed.trim();
-        if trimmed.is_empty() {
-            self.path_ghost = None;
-            self.focus_unmatched();
-            return;
-        }
-        let expanded = App::expand_path(trimmed);
-        let path = if expanded.is_absolute() {
-            expanded
-        } else {
-            self.cwd.join(expanded)
-        };
-        let ends_slash = trimmed.ends_with('/');
-        let (dir, prefix) = if ends_slash {
-            (path, String::new())
-        } else {
-            let prefix = path
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let dir = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .map(|p| p.to_path_buf())
-                .unwrap_or_else(|| self.cwd.clone());
-            (dir, prefix)
-        };
-        if dir.is_dir() && !same_dir(&dir, &self.cwd) {
-            self.cwd = dir;
-            self.refresh();
-        }
-        if prefix.is_empty() {
-            self.path_ghost = None;
-            self.focus_unmatched();
-            return;
-        }
-        if let Some(idx) = self
-            .entries
+    fn rebuild_sidebar(&mut self) {
+        let (folder_icon, file_icon) = fs_glyphs();
+        let icon = |label: &str| place_icon(label).unwrap_or_else(|| folder_icon.clone());
+        let mut out = Vec::new();
+        let recent: Vec<PathBuf> = self
+            .recent
             .iter()
-            .position(|e| e.name != ".." && e.name.starts_with(&prefix))
-        {
-            self.selected = Some(idx);
-            self.last_path_match = Some(self.entries[idx].name.clone());
-            let ghost: String = self.entries[idx]
-                .name
-                .chars()
-                .skip(prefix.chars().count())
-                .collect();
-            self.path_ghost = if ghost.is_empty() { None } else { Some(ghost) };
-            self.error = None;
-        } else {
-            self.path_ghost = None;
-            self.focus_unmatched();
-        }
-    }
-
-    /// No prefix hit: stay on the last real match, else `..`.
-    fn focus_unmatched(&mut self) {
-        if let Some(name) = self.last_path_match.clone() {
-            if let Some(idx) = self.entries.iter().position(|e| e.name == name) {
-                self.selected = Some(idx);
-                return;
+            .filter(|p| p.is_file())
+            .take(RECENT_MAX)
+            .cloned()
+            .collect();
+        if !recent.is_empty() {
+            out.push(Place {
+                label: "Recent".to_string(),
+                icon: String::new(),
+                path: None,
+                is_dir: false,
+            });
+            for p in recent {
+                let label = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| App::short_path(&p));
+                out.push(Place {
+                    label,
+                    icon: file_icon.clone(),
+                    path: Some(p),
+                    is_dir: false,
+                });
             }
         }
-        self.selected = self.entries.iter().position(|e| e.name == "..");
+        out.push(Place {
+            label: "Root".to_string(),
+            icon: icon("Root"),
+            path: Some(PathBuf::from("/")),
+            is_dir: true,
+        });
+        if let Some(home) = std::env::var("HOME").ok().map(PathBuf::from) {
+            if home.is_dir() {
+                out.push(Place {
+                    label: "Home".to_string(),
+                    icon: icon("Home"),
+                    path: Some(home.clone()),
+                    is_dir: true,
+                });
+            }
+            for sub in ["Documents", "Downloads", "Music", "Pictures", "Videos", "Work"] {
+                let p = home.join(sub);
+                if p.is_dir() {
+                    out.push(Place {
+                        label: sub.to_string(),
+                        icon: icon(sub),
+                        path: Some(p),
+                        is_dir: true,
+                    });
+                }
+            }
+        }
+        self.sidebar = out;
     }
 
-    /// Resolve the edited path. A directory navigates there; an existing
-    /// file navigates to its parent and (Open) selects it so the caller can
-    /// confirm/load it (returns true) or (Save) targets it as the filename.
-    /// Missing paths error in Open, become the Save target otherwise.
-    pub fn path_commit(&mut self) -> bool {
-        let Some((buf, _)) = self.path_edit.take() else {
-            return false;
-        };
-        self.path_ghost = None;
-        let raw = buf.trim().to_string();
-        if raw.is_empty() {
-            self.error = Some("enter a path".to_string());
-            return false;
+    // --- the single path field ------------------------------------------
+
+    pub fn editing(&self) -> bool {
+        self.focused
+    }
+
+    pub fn begin_edit(&mut self, at: Option<usize>) {
+        self.focused = true;
+        if let Some(at) = at {
+            self.cursor = at;
+            self.select = None;
         }
-        let expanded = App::expand_path(&raw);
-        let path = if expanded.is_absolute() {
-            expanded
+    }
+
+    pub fn blur(&mut self) {
+        self.focused = false;
+    }
+
+    /// The typed path expanded and made absolute against `cwd`.
+    pub fn resolved_path(&self) -> PathBuf {
+        let raw = App::expand_path(self.path.trim());
+        if raw.is_absolute() {
+            raw
         } else {
-            self.cwd.join(expanded)
-        };
-        if path.is_dir() {
-            self.cwd = path;
-            self.refresh();
-            self.selected = None;
-            return false;
+            self.cwd.join(raw)
         }
-        let name = path
+    }
+
+    /// Path shown as written when the field omits the `.oframe` extension.
+    pub fn implied_extension(&self) -> Option<&'static str> {
+        if self.mode == DialogMode::Open || self.path.trim().is_empty() {
+            return None;
+        }
+        let path = self.resolved_path();
+        // A folder is never written as a file, so it grows no suffix.
+        if path.is_dir() {
+            return None;
+        }
+        let name = path.file_name()?.to_string_lossy().into_owned();
+        if name.starts_with('.') && !name[1..].contains('.') {
+            return None;
+        }
+        match Path::new(&name).extension() {
+            None => Some(FILE_EXTENSION),
+            Some(e) if e.eq_ignore_ascii_case(FILE_EXTENSION) => None,
+            Some(_) => None,
+        }
+    }
+
+    /// The exact target, or the inline reason the field is not usable yet.
+    pub fn target(&self) -> Result<PathBuf, String> {
+        let raw = self.path.trim();
+        if raw.is_empty() {
+            return Err("type a path".to_string());
+        }
+        let path = self.resolved_path();
+        let label = path
             .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let parent = path.parent().map(|p| p.to_path_buf());
-        let exists = path.is_file();
-        if let Some(parent) = parent {
-            if parent.is_dir() {
-                self.cwd = parent;
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| App::short_path(&path));
+        if path.is_dir() {
+            return Err(match self.mode {
+                DialogMode::Open => format!("{label} is a folder · open it first"),
+                DialogMode::Save => format!("{label} is a folder · add a file name"),
+            });
+        }
+        match self.mode {
+            DialogMode::Open => {
+                if path.is_file() {
+                    Ok(path)
+                } else {
+                    Err(format!("{} not found · pick a file", App::short_path(&path)))
+                }
+            }
+            DialogMode::Save => {
+                if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                    if !ext.eq_ignore_ascii_case(FILE_EXTENSION) {
+                        return Err(format!(
+                            "only .{FILE_EXTENSION} files · remove .{ext}"
+                        ));
+                    }
+                }
+                Ok(match self.implied_extension() {
+                    Some(ext) => PathBuf::from(format!("{}.{ext}", path.display())),
+                    None => path,
+                })
+            }
+        }
+    }
+
+    pub fn confirm_path(&self) -> Option<PathBuf> {
+        self.target().ok()
+    }
+
+    /// True while the confirm button would replace an existing file.
+    pub fn target_exists(&self) -> bool {
+        self.target().is_ok_and(|p| p.exists())
+    }
+
+    /// Arm the overwrite for the exact target at the current field epoch.
+    pub fn arm_overwrite(&mut self) {
+        if let Ok(path) = self.target() {
+            self.overwrite = Some((path, self.epoch));
+        }
+    }
+
+    pub fn overwrite_armed(&self) -> Option<PathBuf> {
+        let (path, epoch) = self.overwrite.as_ref()?;
+        if *epoch != self.epoch {
+            return None;
+        }
+        let target = self.target().ok()?;
+        (target == *path).then(|| path.clone())
+    }
+
+    /// Any field change disarm the guard, drops the selection and follows
+    /// the typed folder into view.
+    fn changed(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.overwrite = None;
+        self.select = None;
+        self.error = None;
+        self.sync_cwd();
+    }
+
+    /// Follow the field's directory: typing (or pasting) a path into an
+    /// existing folder lists it without rewriting what was typed.
+    fn sync_cwd(&mut self) {
+        let path = self.resolved_path();
+        let dir = if path.is_dir() {
+            Some(path)
+        } else {
+            path.parent().map(|p| p.to_path_buf())
+        };
+        if let Some(dir) = dir {
+            if dir.is_dir() && !same_dir(&dir, &self.cwd) {
+                self.cwd = dir;
+                self.selected = None;
                 self.refresh();
             }
         }
-        self.selected = self
-            .entries
-            .iter()
-            .position(|e| !e.is_dir && e.name == name);
-        if exists && self.mode == DialogMode::Open {
-            if self.selected.is_some() {
-                self.error = None;
-                return true;
-            }
-            self.error = Some(format!("not an .oframe file: {name}"));
-            return false;
-        }
-        if self.mode == DialogMode::Save {
-            self.filename = name;
-            self.filename_cursor = self.filename.chars().count();
-            self.error = None;
-            return false;
-        }
-        self.error = Some(format!("not found: {raw}"));
-        false
     }
 
-    /// Move the highlight by `dir` rows, wrapping. Empty list → `None`; no
-    /// selection yet → first (or last for `dir < 0`).
+    fn delete_selection(&mut self) -> bool {
+        let Some((a, b)) = self.select.take() else {
+            return false;
+        };
+        let chars = self.path.chars().count();
+        let (a, b) = (a.min(chars), b.min(chars));
+        let (start, end) = (char_byte(&self.path, a), char_byte(&self.path, b));
+        self.path.replace_range(start..end, "");
+        self.cursor = a;
+        true
+    }
+
+    pub fn insert(&mut self, c: char) {
+        if c.is_control() || !self.focused {
+            return;
+        }
+        self.delete_selection();
+        let at = self.cursor.min(self.path.chars().count());
+        let byte = char_byte(&self.path, at);
+        self.path.insert(byte, c);
+        self.cursor = at + 1;
+        self.changed();
+    }
+
+    pub fn backspace(&mut self) {
+        if !self.focused {
+            return;
+        }
+        if self.delete_selection() {
+            self.changed();
+            return;
+        }
+        let at = self.cursor.min(self.path.chars().count());
+        if at == 0 {
+            return;
+        }
+        let (start, end) = (char_byte(&self.path, at - 1), char_byte(&self.path, at));
+        self.path.replace_range(start..end, "");
+        self.cursor = at - 1;
+        self.changed();
+    }
+
+    pub fn delete(&mut self) {
+        if !self.focused {
+            return;
+        }
+        if self.delete_selection() {
+            self.changed();
+            return;
+        }
+        let chars = self.path.chars().count();
+        let at = self.cursor.min(chars);
+        if at >= chars {
+            return;
+        }
+        let (start, end) = (char_byte(&self.path, at), char_byte(&self.path, at + 1));
+        self.path.replace_range(start..end, "");
+        self.changed();
+    }
+
+    pub fn move_cursor(&mut self, dir: i32) {
+        self.select = None;
+        let len = self.path.chars().count();
+        let at = self.cursor.min(len) as i32;
+        self.cursor = (at + dir).clamp(0, len as i32) as usize;
+    }
+
+    /// The visible slice of the field for a `budget`-wide row: the head drops
+    /// (left truncation) only as far as the caret needs it to.
+    pub fn path_view(&self, budget: usize) -> PathView {
+        let chars: Vec<char> = self.path.chars().collect();
+        let at = self.cursor.min(chars.len());
+        let head: String = chars[..at].iter().collect();
+        let head_w = width_of(&head);
+        let total = width_of(&self.path);
+        let want = if total > budget {
+            (total - budget).min(head_w)
+        } else {
+            0
+        };
+        let start = char_at_cells(&self.path, want);
+        let skip: usize = chars[..start].iter().map(|c| width_of(&c.to_string())).sum();
+        let text: String = chars[start..].iter().collect();
+        let caret_cells = head_w.saturating_sub(skip);
+        PathView {
+            caret_char: char_at_cells(&text, caret_cells),
+            text,
+            start,
+            skip,
+        }
+    }
+
+    /// Char index of the caret for a click `off` cells into a `budget`-wide
+    /// field.
+    pub fn caret_at(&self, budget: usize, off: usize) -> usize {
+        let view = self.path_view(budget);
+        char_at_cells(&self.path, view.skip + off)
+    }
+
+    // --- list and navigation --------------------------------------------
+
+    /// Move the highlight by `dir` rows, wrapping. Empty list → `None`.
     pub fn move_selection(&mut self, dir: i32) {
         if self.entries.is_empty() {
             self.selected = None;
@@ -601,30 +767,72 @@ impl FileDialog {
         self.selected = Some(next as usize);
     }
 
-    /// Descend into the selected directory (selection resets). No-op when
-    /// nothing or a file is selected.
-    pub fn enter_selected(&mut self) {
-        let Some(s) = self.selected else { return };
-        let Some(e) = self.entries.get(s) else { return };
-        if !e.is_dir {
+    /// Single click: select the row and put its path in the field. Folders
+    /// are not entered and files are not confirmed until a real double-click
+    /// (or the confirm button).
+    pub fn click_row(&mut self, idx: usize) {
+        self.selected = Some(idx);
+        self.focused = false;
+        self.new_folder = None;
+        self.error = None;
+        self.select = None;
+        self.overwrite = None;
+        self.epoch = self.epoch.wrapping_add(1);
+        let Some(entry) = self.entries.get(idx) else {
             return;
+        };
+        let name = entry.name.clone();
+        let is_dir = entry.is_dir;
+        if name == ".." {
+            if let Some(parent) = self.cwd.parent() {
+                self.path = App::short_path(parent);
+            }
+        } else {
+            let path = self.cwd.join(&name);
+            self.path = App::short_path(&path);
+            if is_dir {
+                self.path.push('/');
+            }
         }
-        // ".." is a virtual row: climb rather than joining a literal "..".
-        if e.name == ".." {
+        self.cursor = self.path.chars().count();
+    }
+
+    /// True when this press is a real double-click on the same row (≤ 500 ms).
+    pub fn row_press(&mut self, idx: usize) -> bool {
+        let double = matches!(
+            self.last_click,
+            Some((prev, at)) if prev == idx && at.elapsed().as_millis() <= 500
+        );
+        self.last_click = Some((idx, Instant::now()));
+        double
+    }
+
+    /// Clear the double-click latch (navigation and field edits break it).
+    pub fn reset_click(&mut self) {
+        self.last_click = None;
+    }
+
+    /// Navigate into the selected folder. No-op on a file.
+    pub fn enter_selected(&mut self) -> bool {
+        let Some(entry) = self.selected.and_then(|s| self.entries.get(s)) else {
+            return false;
+        };
+        let name = entry.name.clone();
+        if !entry.is_dir {
+            return false;
+        }
+        if name == ".." {
             self.go_up();
-            return;
+        } else {
+            self.set_cwd(self.cwd.join(&name), true);
         }
-        self.cwd = self.cwd.join(&e.name);
-        self.refresh();
-        self.selected = None;
+        true
     }
 
     /// Go to the parent directory (selection resets). No-op at the root.
     pub fn go_up(&mut self) {
-        if let Some(p) = self.cwd.parent().map(|p| p.to_path_buf()) {
-            self.cwd = p;
-            self.refresh();
-            self.selected = None;
+        if let Some(parent) = self.cwd.parent().map(|p| p.to_path_buf()) {
+            self.set_cwd(parent, true);
         }
     }
 
@@ -632,9 +840,7 @@ impl FileDialog {
     /// parent and selects the file when it is listed.
     pub fn goto(&mut self, path: PathBuf) {
         if path.is_dir() {
-            self.cwd = path;
-            self.refresh();
-            self.selected = None;
+            self.set_cwd(path, true);
         } else if let Some(parent) = path.parent().map(|p| p.to_path_buf()) {
             if parent.is_dir() {
                 let name = path
@@ -642,108 +848,154 @@ impl FileDialog {
                     .map(|s| s.to_string_lossy().into_owned());
                 self.cwd = parent;
                 self.refresh();
-                self.selected = name
-                    .and_then(|n| {
-                        self.entries
-                            .iter()
-                            .position(|e| !e.is_dir && e.name == n)
-                    });
+                self.selected = name.and_then(|n| {
+                    self.entries
+                        .iter()
+                        .position(|e| !e.is_dir && e.name == n)
+                });
+                self.path = App::short_path(&path);
+                self.cursor = self.path.chars().count();
             }
         }
     }
 
-    /// Type into the Save filename box at the cursor; control chars are
-    /// ignored.
-    pub fn type_char(&mut self, c: char) {
-        if !c.is_control() {
-            let at = self.filename_cursor.min(self.filename.chars().count());
-            let byte = char_byte(&self.filename, at);
-            self.filename.insert(byte, c);
-            self.filename_cursor = at + 1;
-            self.error = None;
+    /// Change folders, keeping the field's file name so Save keeps its target.
+    fn set_cwd(&mut self, dir: PathBuf, keep_name: bool) {
+        let name = if keep_name {
+            let resolved = self.resolved_path();
+            (!resolved.is_dir())
+                .then(|| resolved.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .flatten()
+        } else {
+            None
+        };
+        self.cwd = dir;
+        self.refresh();
+        self.selected = None;
+        let kept_name = name.is_some();
+        self.path = match name {
+            Some(name) => format!("{}/{}", App::short_path(&self.cwd), name),
+            None => App::short_path(&self.cwd),
+        };
+        self.cursor = self.path.chars().count();
+        self.select = None;
+        if kept_name && self.mode == DialogMode::Save {
+            self.select_stem();
+        }
+        self.epoch = self.epoch.wrapping_add(1);
+        self.overwrite = None;
+        self.error = None;
+        self.reset_click();
+    }
+
+    /// Sidebar click: a folder jumps there, a recent file becomes the target.
+    pub fn goto_place(&mut self, idx: usize) {
+        let Some(place) = self.sidebar.get(idx).cloned() else {
+            return;
+        };
+        let Some(path) = place.path else {
+            return;
+        };
+        if place.is_dir {
+            self.set_cwd(path, true);
+        } else {
+            self.goto(path);
+            self.focused = false;
         }
     }
 
-    pub fn backspace(&mut self) {
-        let at = self.filename_cursor.min(self.filename.chars().count());
+    // --- inline new folder ----------------------------------------------
+
+    pub fn begin_new_folder(&mut self) {
+        if self.mode != DialogMode::Save || self.new_folder.is_some() {
+            return;
+        }
+        self.new_folder = Some(NewFolderRow {
+            buf: "New Folder".to_string(),
+            cursor: 10,
+            suggested: true,
+        });
+        self.focused = false;
+        self.error = None;
+    }
+
+    pub fn new_folder_push(&mut self, c: char) {
+        let Some(row) = self.new_folder.as_mut() else {
+            return;
+        };
+        if c.is_control() {
+            return;
+        }
+        if std::mem::take(&mut row.suggested) {
+            row.buf.clear();
+            row.cursor = 0;
+        }
+        let at = row.cursor.min(row.buf.chars().count());
+        let byte = char_byte(&row.buf, at);
+        row.buf.insert(byte, c);
+        row.cursor = at + 1;
+    }
+
+    pub fn new_folder_pop(&mut self) {
+        let Some(row) = self.new_folder.as_mut() else {
+            return;
+        };
+        if std::mem::take(&mut row.suggested) {
+            row.buf.clear();
+            row.cursor = 0;
+            return;
+        }
+        let at = row.cursor.min(row.buf.chars().count());
         if at == 0 {
             return;
         }
-        let start = char_byte(&self.filename, at - 1);
-        let end = char_byte(&self.filename, at);
-        self.filename.drain(start..end);
-        self.filename_cursor = at - 1;
-        self.error = None;
+        let (start, end) = (char_byte(&row.buf, at - 1), char_byte(&row.buf, at));
+        row.buf.replace_range(start..end, "");
+        row.cursor = at - 1;
     }
 
-    pub fn delete_char(&mut self) {
-        let chars = self.filename.chars().count();
-        let at = self.filename_cursor.min(chars);
-        if at >= chars {
+    pub fn new_folder_move(&mut self, dir: i32) {
+        let Some(row) = self.new_folder.as_mut() else {
             return;
-        }
-        let start = char_byte(&self.filename, at);
-        let end = char_byte(&self.filename, at + 1);
-        self.filename.drain(start..end);
-        self.error = None;
-    }
-
-    pub fn move_filename_cursor(&mut self, dir: i32) {
-        let len = self.filename.chars().count();
-        let at = self.filename_cursor.min(len) as i32;
-        self.filename_cursor = (at + dir).clamp(0, len as i32) as usize;
-    }
-
-    pub fn filename_cursor_end(&mut self) {
-        self.filename_cursor = self.filename.chars().count();
-    }
-
-    /// Create `New Folder`, `New Folder 2`, …, then refresh and select it.
-    pub fn make_folder(&mut self) {
-        let mut n = 1u32;
-        let name = loop {
-            let cand = if n == 1 {
-                "New Folder".to_string()
-            } else {
-                format!("New Folder {n}")
-            };
-            if !self.cwd.join(&cand).exists() {
-                break cand;
-            }
-            n += 1;
         };
-        let _ = std::fs::create_dir(self.cwd.join(&name));
-        self.refresh();
-        self.selected = self
-            .entries
-            .iter()
-            .position(|e| e.is_dir && e.name == name);
+        let len = row.buf.chars().count();
+        let at = row.cursor.min(len) as i32;
+        row.cursor = (at + dir).clamp(0, len as i32) as usize;
     }
 
-    /// The path to confirm, or `None` when there is nothing valid: Open →
-    /// the selected file (directories and empty selection give `None`); Save
-    /// → `cwd/filename`, appending `.oframe` when the extension differs.
-    pub fn confirm_path(&self) -> Option<PathBuf> {
-        use omaframe::model::FILE_EXTENSION;
-        match self.mode {
-            DialogMode::Open => self
-                .selected
-                .and_then(|s| self.entries.get(s))
-                .filter(|e| !e.is_dir)
-                .map(|e| self.cwd.join(&e.name)),
-            DialogMode::Save => {
-                let name = self.filename.trim();
-                if name.is_empty() {
-                    None
-                } else {
-                    let mut p = PathBuf::from(name);
-                    if p.extension().and_then(|e| e.to_str())
-                        != Some(FILE_EXTENSION)
-                    {
-                        p.set_extension(FILE_EXTENSION);
-                    }
-                    Some(self.cwd.join(p))
-                }
+    pub fn new_folder_cancel(&mut self) {
+        self.new_folder = None;
+    }
+
+    /// Create and enter the named folder. False keeps the row so the typed
+    /// name is not lost.
+    pub fn new_folder_commit(&mut self) -> bool {
+        let Some(row) = self.new_folder.take() else {
+            return false;
+        };
+        let name = row.buf.trim().to_string();
+        if name.is_empty() || name.contains('/') {
+            self.new_folder = Some(row);
+            self.error = Some("folder name: not empty, no slashes".to_string());
+            return false;
+        }
+        let path = self.cwd.join(&name);
+        if path.exists() {
+            self.new_folder = Some(row);
+            self.error = Some(format!("{name} already exists · pick another name"));
+            return false;
+        }
+        match std::fs::create_dir(&path) {
+            Ok(()) => {
+                self.set_cwd(path, true);
+                // Back to the name: the folder is ready for it.
+                self.focused = true;
+                true
+            }
+            Err(e) => {
+                self.new_folder = Some(row);
+                self.error = Some(format!("can't create {name} ({})", io_text(&e)));
+                false
             }
         }
     }
@@ -755,43 +1007,162 @@ pub fn config_file(name: &str) -> Option<PathBuf> {
     App::config_dir().map(|d| d.join(name))
 }
 
+/// File-row title parts: the label role, the dim folder, the name, a dim
+/// suffix and the right-aligned note.
+pub struct FileTitle {
+    pub label: &'static str,
+    pub dir: String,
+    pub name: String,
+    pub suffix: String,
+    pub star: bool,
+    pub note: String,
+}
+
+/// Inline File-row editor kind.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TitleEditKind {
+    /// Rename the target (Save As into the same folder).
+    Name,
+    /// Type the whole `~`-shortened folder path.
+    Folder,
+    /// Rename the file on disk (Edit menu).
+    Rename,
+}
+
+/// The File-row field. A name edit writes into `dir`; a folder edit types the
+/// whole path; a rename moves the file on disk instead of saving a copy.
+#[derive(Clone, Debug)]
+pub struct TitleEdit {
+    pub kind: TitleEditKind,
+    pub buf: String,
+    pub cursor: usize,
+    /// The whole buffer is selected: the first keystroke replaces it.
+    pub select_all: bool,
+    pub dir: PathBuf,
+}
+
 impl App {
-    /// `File: …` menu row: full path (`~`-shortened) with dirty star. In
-    /// style-template mode it names the style and the mode instead.
-    pub fn full_path_label(&self) -> String {
+    /// `~`-shortened path for chrome and status messages (one format
+    /// everywhere). Only a real home prefix abbreviates: `/home/u2/x` under
+    /// `/home/u` is not `~2/x`.
+    pub fn short_path(path: &std::path::Path) -> String {
+        let s = path.display().to_string();
+        match std::env::var("HOME")
+            .ok()
+            .and_then(|home| s.strip_prefix(&home).map(str::to_string))
+        {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
+            _ => s,
+        }
+    }
+
+    /// File-row title: the mode's label, the folder (dim), the name, the dim
+    /// suffix and the right-aligned note.
+    pub fn file_title(&self) -> FileTitle {
         if let Some(builder) = &self.builder {
-            return format!(
-                "widget: {} → {} (builder){}",
-                builder.name,
-                builder.style,
-                if self.dirty { "*" } else { "" }
-            );
+            return FileTitle {
+                label: "Widget",
+                dir: String::new(),
+                name: builder.name.clone(),
+                suffix: " (builder)".to_string(),
+                star: self.dirty,
+                note: String::new(),
+            };
         }
         if let Some(template) = &self.template {
-            return format!(
-                "style: {} (template){}",
-                template.style,
-                if self.dirty { "*" } else { "" }
-            );
+            return FileTitle {
+                label: "Style",
+                dir: String::new(),
+                name: template.style.clone(),
+                suffix: " (template)".to_string(),
+                star: self.dirty,
+                note: String::new(),
+            };
         }
-        let base = match &self.file_path {
-            Some(p) => {
-                let s = p.display().to_string();
-                // Only a real home prefix abbreviates: `/home/u2/x` under
-                // `/home/u` is not `~2/x`.
-                match std::env::var("HOME")
-                    .ok()
-                    .and_then(|home| s.strip_prefix(&home).map(str::to_string))
-                {
-                    Some(rest) if rest.is_empty() || rest.starts_with('/') => {
-                        format!("~{rest}")
-                    }
-                    _ => s,
-                }
-            }
+        let dir = self
+            .file_path
+            .as_ref()
+            .map(|p| self.absolutize(p))
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| self.dialog_start_dir());
+        let name = match &self.file_path {
+            Some(p) => p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "untitled".to_string()),
             None => "untitled".to_string(),
         };
-        format!("{base}{}", if self.dirty { "*" } else { "" })
+        let written = self.saved_at.is_some();
+        let star = self.dirty || (self.file_path.is_some() && !written);
+        let note = if !written {
+            "not saved yet".to_string()
+        } else if self.dirty {
+            String::new()
+        } else {
+            format!("saved {}", clock_label(self.saved_at.unwrap_or(SystemTime::UNIX_EPOCH)))
+        };
+        FileTitle {
+            label: "File",
+            dir: format!("{}/", Self::short_path(&dir)),
+            name,
+            suffix: String::new(),
+            star,
+            note,
+        }
+    }
+
+    /// Full `~`-shortened path for hover hints and statuses.
+    pub fn title_path(&self) -> String {
+        let title = self.file_title();
+        if title.label == "File" {
+            format!("{}{}", title.dir, title.name)
+        } else {
+            format!("{}{}", title.name, title.suffix)
+        }
+    }
+
+    // --- recent files ----------------------------------------------------
+
+    fn recent_file() -> Option<PathBuf> {
+        config_file("recent")
+    }
+
+    pub(super) fn read_recent() -> Vec<PathBuf> {
+        let Some(f) = Self::recent_file() else {
+            return Vec::new();
+        };
+        let Ok(text) = std::fs::read_to_string(f) else {
+            return Vec::new();
+        };
+        text.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .take(RECENT_MAX)
+            .collect()
+    }
+
+    fn write_recent(list: &[PathBuf]) {
+        if cfg!(test) {
+            return;
+        }
+        if let Some(f) = Self::recent_file() {
+            if let Some(parent) = f.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let body: String = list.iter().map(|p| format!("{}\n", p.display())).collect();
+            let _ = std::fs::write(f, body);
+        }
+    }
+
+    /// Newest first, no duplicates, capped; missing files drop out on read.
+    pub(super) fn record_recent(&mut self, path: &std::path::Path) {
+        let abs = self.absolutize(path);
+        self.recent.retain(|p| p != &abs);
+        self.recent.insert(0, abs);
+        self.recent.truncate(RECENT_MAX);
+        Self::write_recent(&self.recent);
     }
 
     /// Expand `~` and relative paths against the current directory.
@@ -891,9 +1262,8 @@ impl App {
             .unwrap_or_else(|| PathBuf::from("."))
     }
 
-    /// SaveAs filename: the bound file's actual name when bound (so a
-    /// SaveAs on `concepts/tool_picker.oframe` proposes that, not
-    /// `untitled.oframe`), else `<doc name>.oframe`.
+    /// SaveAs filename: the bound file's actual name when bound, else
+    /// `<doc name>.oframe`.
     pub(super) fn save_dialog_filename(&self) -> String {
         if let Some(p) = &self.file_path {
             if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
@@ -904,6 +1274,324 @@ impl App {
         }
         format!("{}.oframe", self.doc.name)
     }
+
+    // --- File-row inline editor -----------------------------------------
+
+    pub fn title_edit_active(&self) -> bool {
+        self.title_edit.is_some()
+    }
+
+    /// Click the title's name: edit the stem, preselected, saving into the
+    /// current (or last-used) folder.
+    pub fn title_begin_name(&mut self) {
+        let (dir, name) = match &self.file_path {
+            Some(p) => {
+                let abs = self.absolutize(p);
+                (
+                    abs.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| self.dialog_start_dir()),
+                    abs.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                )
+            }
+            None => (self.dialog_start_dir(), String::new()),
+        };
+        let stem = if self.file_path.is_none() {
+            String::new()
+        } else {
+            Path::new(&name)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        self.title_edit = Some(TitleEdit {
+            kind: TitleEditKind::Name,
+            buf: stem,
+            cursor: 0,
+            select_all: true,
+            dir,
+        });
+        self.set_status("name the file · Enter saves as · Esc cancels");
+    }
+
+    /// Click the dim folder: edit the whole path, which Save As follows.
+    pub fn title_begin_folder(&mut self) {
+        let dir = self
+            .file_path
+            .as_ref()
+            .map(|p| {
+                self.absolutize(p)
+                    .parent()
+                    .map(|d| d.to_path_buf())
+                    .unwrap_or_else(|| self.dialog_start_dir())
+            })
+            .unwrap_or_else(|| self.dialog_start_dir());
+        let buf = Self::short_path(&dir);
+        self.title_edit = Some(TitleEdit {
+            kind: TitleEditKind::Folder,
+            cursor: buf.chars().count(),
+            buf,
+            select_all: false,
+            dir,
+        });
+        self.set_status("folder · Enter uses it · Esc cancels");
+    }
+
+    /// Edit menu → rename the file on disk (keeps the document bound).
+    pub fn title_begin_rename(&mut self) {
+        let Some(path) = self.file_path.clone() else {
+            self.set_error("not saved yet · save the file first");
+            return;
+        };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let stem = name
+            .strip_suffix(&format!(".{FILE_EXTENSION}"))
+            .unwrap_or(&name)
+            .to_string();
+        self.title_edit = Some(TitleEdit {
+            kind: TitleEditKind::Rename,
+            buf: stem,
+            cursor: 0,
+            select_all: true,
+            dir: path.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| self.dialog_start_dir()),
+        });
+        self.set_status("rename on disk · Enter moves the file · Esc cancels");
+    }
+
+    pub fn title_insert(&mut self, c: char) {
+        let Some(edit) = self.title_edit.as_mut() else {
+            return;
+        };
+        if c.is_control() {
+            return;
+        }
+        if std::mem::take(&mut edit.select_all) {
+            edit.buf.clear();
+            edit.cursor = 0;
+        }
+        let at = edit.cursor.min(edit.buf.chars().count());
+        let byte = char_byte(&edit.buf, at);
+        edit.buf.insert(byte, c);
+        edit.cursor = at + 1;
+    }
+
+    pub fn title_pop(&mut self) {
+        let Some(edit) = self.title_edit.as_mut() else {
+            return;
+        };
+        if std::mem::take(&mut edit.select_all) {
+            edit.buf.clear();
+            edit.cursor = 0;
+            return;
+        }
+        let at = edit.cursor.min(edit.buf.chars().count());
+        if at == 0 {
+            return;
+        }
+        let (start, end) = (char_byte(&edit.buf, at - 1), char_byte(&edit.buf, at));
+        edit.buf.replace_range(start..end, "");
+        edit.cursor = at - 1;
+    }
+
+    pub fn title_delete(&mut self) {
+        let Some(edit) = self.title_edit.as_mut() else {
+            return;
+        };
+        if std::mem::take(&mut edit.select_all) {
+            edit.buf.clear();
+            edit.cursor = 0;
+            return;
+        }
+        let chars = edit.buf.chars().count();
+        let at = edit.cursor.min(chars);
+        if at >= chars {
+            return;
+        }
+        let (start, end) = (char_byte(&edit.buf, at), char_byte(&edit.buf, at + 1));
+        edit.buf.replace_range(start..end, "");
+    }
+
+    pub fn title_move_cursor(&mut self, dir: i32) {
+        if let Some(edit) = self.title_edit.as_mut() {
+            edit.select_all = false;
+            let len = edit.buf.chars().count();
+            let at = edit.cursor.min(len) as i32;
+            edit.cursor = (at + dir).clamp(0, len as i32) as usize;
+        }
+    }
+
+    pub fn title_cancel(&mut self) {
+        if self.title_edit.take().is_some() {
+            self.set_status("cancelled");
+        }
+    }
+
+    /// Commit the File-row field: name → Save As, folder → use it, rename →
+    /// move the file. Failures keep the typed text in the field.
+    pub fn title_commit(&mut self) -> bool {
+        let Some(edit) = self.title_edit.take() else {
+            return false;
+        };
+        match edit.kind {
+            TitleEditKind::Name => self.title_name_commit(edit),
+            TitleEditKind::Folder => self.title_folder_commit(edit),
+            TitleEditKind::Rename => self.title_rename_commit(edit),
+        }
+    }
+
+    fn title_name_commit(&mut self, edit: TitleEdit) -> bool {
+        let name = match oframe_name(&edit.buf) {
+            Ok(name) => name,
+            Err(msg) => {
+                self.title_edit = Some(edit);
+                self.set_error(msg);
+                return false;
+            }
+        };
+        let target = edit.dir.join(&name);
+        if self.save_as_path(target) {
+            true
+        } else {
+            self.title_edit = Some(edit);
+            false
+        }
+    }
+
+    fn title_folder_commit(&mut self, edit: TitleEdit) -> bool {
+        let dir = self.absolutize(&App::expand_path(edit.buf.trim()));
+        if !dir.is_dir() {
+            self.title_edit = Some(edit);
+            self.set_error(format!(
+                "{} does not exist · click create folder",
+                Self::short_path(&dir)
+            ));
+            return false;
+        }
+        if self.use_folder(dir) {
+            true
+        } else {
+            self.title_edit = Some(edit);
+            false
+        }
+    }
+
+    /// Make `dir` the document's folder: an unbound document only remembers
+    /// it; a bound one is written there under its current name (Save As).
+    fn use_folder(&mut self, dir: PathBuf) -> bool {
+        self.remember_dir(&dir);
+        let Some(path) = self.file_path.clone() else {
+            self.set_status(format!(
+                "folder set to {} · click the name to save",
+                Self::short_path(&dir)
+            ));
+            return true;
+        };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let target = dir.join(&name);
+        if target == path {
+            self.set_status(format!("folder {} · unchanged", Self::short_path(&dir)));
+            return true;
+        }
+        if target.exists() {
+            self.set_error(format!(
+                "{} exists there · use Save as",
+                Self::short_path(&target)
+            ));
+            return false;
+        }
+        self.save_as_path(target)
+    }
+
+    fn title_rename_commit(&mut self, edit: TitleEdit) -> bool {
+        let Some(current) = self.file_path.clone() else {
+            self.set_error("not saved yet · nothing to rename");
+            return false;
+        };
+        let name = match oframe_name(&edit.buf) {
+            Ok(name) => name,
+            Err(msg) => {
+                self.title_edit = Some(edit);
+                self.set_error(msg);
+                return false;
+            }
+        };
+        let target = edit.dir.join(&name);
+        if target == current {
+            self.set_status("file name unchanged");
+            return true;
+        }
+        if target.exists() {
+            self.title_edit = Some(edit);
+            self.set_error(format!(
+                "{} exists · rename cancelled",
+                Self::short_path(&target)
+            ));
+            return false;
+        }
+        match std::fs::rename(&current, &target) {
+            Ok(()) => {
+                self.file_path = Some(target.clone());
+                self.remember_dir(&edit.dir);
+                self.record_recent(&target);
+                self.set_status(format!("renamed to {}", Self::short_path(&target)));
+                true
+            }
+            Err(e) => {
+                self.title_edit = Some(edit);
+                self.set_error(format!(
+                    "can't rename {} ({}) · still {}",
+                    Self::short_path(&current),
+                    io_text(&e),
+                    Self::short_path(&current)
+                ));
+                false
+            }
+        }
+    }
+
+    /// Inline `create folder` affordance: make the typed folder, then use it.
+    pub fn title_create_folder(&mut self) {
+        let Some(edit) = self.title_edit.clone() else {
+            return;
+        };
+        if edit.kind != TitleEditKind::Folder {
+            return;
+        }
+        let dir = self.absolutize(&App::expand_path(edit.buf.trim()));
+        if dir.as_os_str().is_empty() {
+            return;
+        }
+        match std::fs::create_dir_all(&dir) {
+            Ok(()) => {
+                self.title_edit = None;
+                self.use_folder(dir);
+            }
+            Err(e) => {
+                self.set_error(format!(
+                    "can't create {} ({})",
+                    Self::short_path(&dir),
+                    io_text(&e)
+                ));
+            }
+        }
+    }
+
+    /// True when the folder the File-row editor names does not exist yet.
+    pub fn title_folder_missing(&self) -> bool {
+        match &self.title_edit {
+            Some(edit) if edit.kind == TitleEditKind::Folder => {
+                let dir = self.absolutize(&App::expand_path(edit.buf.trim()));
+                !dir.as_os_str().is_empty() && !dir.is_dir()
+            }
+            _ => false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -912,14 +1600,14 @@ mod tests {
     use crate::app::test_support::*;
 
     #[test]
-    fn dialog_navigation_make_folder_and_confirm_paths() {
+    fn dialog_navigation_and_targets() {
         let root = tempdir("dlg");
         std::fs::create_dir_all(root.join("sub").join("nested")).unwrap();
         std::fs::write(root.join("sub").join("a.oframe"), "{}").unwrap();
         std::fs::write(root.join("b.oframe"), "{}").unwrap();
         std::fs::write(root.join("ignore.txt"), "x").unwrap();
 
-        let mut d = FileDialog::new(DialogMode::Open, DialogPurpose::Load, root.clone());
+        let mut d = FileDialog::new(DialogMode::Open, DialogPurpose::Load, root.clone(), Vec::new());
         assert_eq!(d.cwd, root);
         let names: Vec<(&str, bool)> = d
             .entries
@@ -931,13 +1619,13 @@ mod tests {
             names,
             vec![("..", true), ("sub", true), ("b.oframe", false)]
         );
-        assert!(d.sidebar.iter().any(|(l, _, _)| l == "Root"));
+        assert!(d.sidebar.iter().any(|p| p.label == "Root"));
         assert_eq!(d.selected, None);
         d.move_selection(1);
         assert_eq!(d.selected, Some(0));
         let sub_idx = d.entries.iter().position(|e| e.name == "sub").unwrap();
         d.selected = Some(sub_idx);
-        d.enter_selected();
+        assert!(d.enter_selected());
         assert_eq!(d.cwd, root.join("sub"));
         assert_eq!(d.selected, None);
         d.go_up();
@@ -947,46 +1635,51 @@ mod tests {
         assert_eq!(d.selected, Some(2));
         d.goto(root.clone());
 
-        d.make_folder();
-        assert!(root.join("New Folder").is_dir());
-        assert_eq!(
-            d.selected.and_then(|s| d.entries.get(s)).map(|e| e.name.clone()),
-            Some("New Folder".to_string())
-        );
-        d.make_folder();
-        assert!(root.join("New Folder 2").is_dir());
-
-        d.goto(root.clone());
         let file_idx = d
             .entries
             .iter()
             .position(|e| !e.is_dir && e.name == "b.oframe")
             .unwrap();
-        d.selected = Some(file_idx);
-        assert_eq!(d.confirm_path(), Some(root.join("b.oframe")));
+        d.click_row(file_idx);
+        assert_eq!(d.target(), Ok(root.join("b.oframe")));
         let dir_idx = d
             .entries
             .iter()
-            .position(|e| e.is_dir && e.name == "New Folder")
+            .position(|e| e.is_dir && e.name == "sub")
             .unwrap();
-        d.selected = Some(dir_idx);
-        assert_eq!(d.confirm_path(), None);
-        d.selected = None;
-        assert_eq!(d.confirm_path(), None);
+        d.click_row(dir_idx);
+        assert!(d.target().is_err(), "a folder is never the target");
 
-        let mut s = FileDialog::new(DialogMode::Save, DialogPurpose::SaveAs, root.clone());
-        assert_eq!(s.confirm_path(), None);
-        for c in "n.oframe".chars() {
-            s.type_char(c);
-        }
-        assert_eq!(s.filename, "n.oframe");
+        // New folders are a Save-mode affordance only.
+        d.begin_new_folder();
+        assert!(d.new_folder.is_none(), "Open pickers never create folders");
+
+        let mut s = FileDialog::new(DialogMode::Save, DialogPurpose::SaveAs, root.clone(), Vec::new());
+        s.begin_new_folder();
+        assert!(s.new_folder.is_some());
+        s.new_folder_cancel();
+        assert!(s.new_folder.is_none());
+        assert!(s.confirm_path().is_none(), "a folder is not a target");
+        s.set_target("n.oframe");
+        s.begin_edit(None);
         assert_eq!(s.confirm_path(), Some(root.join("n.oframe")));
-        s.filename.clear();
-        for c in "   ".chars() {
-            s.type_char(c);
-        }
-        assert_eq!(s.confirm_path(), None, "blank filename confirms nothing");
+        assert_eq!(s.path, App::short_path(&root.join("n.oframe")));
+        // The prefilled stem is selected, so typing replaces it.
+        s.insert('x');
+        assert_eq!(s.path, App::short_path(&root.join("x.oframe")));
+        s.backspace();
+        assert_eq!(s.path, App::short_path(&root.join(".oframe")));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn oframe_names_refuse_foreign_extensions() {
+        assert_eq!(oframe_name("notes").unwrap(), "notes.oframe");
+        assert_eq!(oframe_name("notes.oframe").unwrap(), "notes.oframe");
+        assert_eq!(oframe_name("notes.OFRAME").unwrap(), "notes.oframe");
+        assert!(oframe_name("notes.txt").is_err());
+        assert!(oframe_name("  ").is_err());
+        assert!(oframe_name("a/b").is_err());
     }
 
     #[test]
@@ -1000,7 +1693,7 @@ mod tests {
         .unwrap();
         std::fs::write(root.join("mixed.OfRaMe"), "{}").unwrap();
         std::fs::write(root.join("notes.txt"), "x").unwrap();
-        let d = FileDialog::new(DialogMode::Open, DialogPurpose::Load, root.clone());
+        let d = FileDialog::new(DialogMode::Open, DialogPurpose::Load, root.clone(), Vec::new());
         let names: Vec<&str> = d.entries.iter().map(|e| e.name.as_str()).collect();
         assert!(names.contains(&"lower.oframe"));
         assert!(names.contains(&"upper.OFRAME"));
@@ -1009,3 +1702,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+

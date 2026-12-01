@@ -7,7 +7,7 @@
 //! writes an overrides-only `<name>.json`; the `.oframe` document the canvas
 //! shows is never written.
 
-use omaframe::model::{Document, History, Layer, NamedLayer, Sel};
+use omaframe::model::{Cel, Document, History, Layer, NamedLayer, Sel};
 use omaframe::widgets::template;
 use omaframe::widgets::{self, style};
 
@@ -85,16 +85,16 @@ impl App {
             NamedLayer {
                 name: template::TEMPLATE_LAYER.to_string(),
                 visible: true,
-                layer: art,
+                cels: vec![Cel::Own(art)],
             },
             NamedLayer {
                 name: template::LABELS_LAYER.to_string(),
                 visible: true,
-                layer: labels,
+                cels: vec![Cel::Own(labels)],
             },
         ];
         doc.set_active(0);
-        doc.widgets.clear();
+        doc.nodes.clear();
         doc.styles.clear();
         self.preview_dark = doc.preview_dark;
         self.palette_tab = super::palette_tab_index(&doc.palette_tab);
@@ -171,7 +171,7 @@ impl App {
             .layers
             .iter()
             .find(|layer| layer.name == template::TEMPLATE_LAYER)
-            .map(|layer| layer.layer.clone())
+            .map(|layer| layer.cel(0).clone())
             .ok_or_else(|| "the Template layer is gone".to_string())?;
         let current = self.style_for_name(&template.style).clone();
         let extract = template::extract(&template, &art, &current);

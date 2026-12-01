@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use omaframe::model::{PropValue, WidgetInstance};
+use omaframe::model::{Node, PropValue, WidgetBody};
 use omaframe::theme;
 use omaframe::widgets::{self, ColType, Field, FieldType, ListItem};
 
@@ -76,7 +76,7 @@ pub struct Edit {
     /// Numeric edits select-all on open: the first typed digit replaces the
     /// current value instead of appending to it.
     replace_on_type: bool,
-    base: Option<Vec<WidgetInstance>>,
+    base: Option<Vec<Node>>,
     dirty_before: bool,
 }
 
@@ -95,7 +95,7 @@ pub struct Inspector {
 /// inline their items and an add row), freeform slots, then the Colours
 /// section.
 pub fn rows_for(
-    widget: &WidgetInstance,
+    widget: &WidgetBody,
     expanded: &BTreeSet<String>,
     slots: Option<&[omaframe::widgets::FreeformSlot]>,
 ) -> Vec<InspRow> {
@@ -132,7 +132,7 @@ pub fn rows_for(
 
 /// Roles the kind's renderer reads, in the order the Colours section shows
 /// them.
-pub fn roles_for(widget: &WidgetInstance) -> Vec<String> {
+pub fn roles_for(widget: &WidgetBody) -> Vec<String> {
     widgets::kind_roles(&widget.kind)
         .into_iter()
         .map(str::to_string)
@@ -149,7 +149,7 @@ fn scalar_text(value: &PropValue) -> String {
 }
 
 /// Field value shown on its row.
-pub fn field_display(widget: &WidgetInstance, field: &Field) -> String {
+pub fn field_display(widget: &WidgetBody, field: &Field) -> String {
     match &field.ty {
         FieldType::Bool => {
             if widget.flag(field.key).unwrap_or(false) {
@@ -178,7 +178,7 @@ pub fn field_display(widget: &WidgetInstance, field: &Field) -> String {
     }
 }
 
-fn list_slot<'a>(widget: &'a WidgetInstance, field: &Field, item: usize) -> Option<&'a PropValue> {
+fn list_slot<'a>(widget: &'a WidgetBody, field: &Field, item: usize) -> Option<&'a PropValue> {
     widget
         .props
         .get(field.key)
@@ -197,7 +197,7 @@ fn col_type_of(value: &PropValue) -> ColType {
 /// Editable columns for one list item: schema record columns for `Record`
 /// lists, the row's own keys (ordered by the sibling `columns` titles) for
 /// `TextOrRecord` rows.
-pub fn item_cols(widget: &WidgetInstance, field: &Field, item: usize) -> Vec<(String, ColType)> {
+pub fn item_cols(widget: &WidgetBody, field: &Field, item: usize) -> Vec<(String, ColType)> {
     let FieldType::List(list_item) = &field.ty else {
         return Vec::new();
     };
@@ -241,7 +241,7 @@ pub fn item_cols(widget: &WidgetInstance, field: &Field, item: usize) -> Vec<(St
 }
 
 /// Compact display for one list item (`label · ^N`).
-pub fn item_display(widget: &WidgetInstance, field: &Field, item: usize) -> String {
+pub fn item_display(widget: &WidgetBody, field: &Field, item: usize) -> String {
     match list_slot(widget, field, item) {
         Some(PropValue::Text(s)) => s.clone(),
         Some(PropValue::Int(n)) => n.to_string(),
@@ -273,7 +273,7 @@ pub fn item_display(widget: &WidgetInstance, field: &Field, item: usize) -> Stri
     }
 }
 
-fn item_value(widget: &WidgetInstance, field: &Field, item: usize, col: Option<&str>) -> String {
+fn item_value(widget: &WidgetBody, field: &Field, item: usize, col: Option<&str>) -> String {
     match (list_slot(widget, field, item), col) {
         (Some(PropValue::Record(rec)), Some(col)) => {
             rec.get(col).map(scalar_text).unwrap_or_default()
@@ -294,7 +294,7 @@ fn col_type(field: &Field, col: &str) -> Option<ColType> {
     cols.iter().find(|c| c.key == col).map(|c| c.ty)
 }
 
-fn write_target(widget: &mut WidgetInstance, target: &EditTarget, value: &str) {
+fn write_target(widget: &mut WidgetBody, target: &EditTarget, value: &str) {
     match target {
         EditTarget::Field(field) => match field.ty {
             FieldType::Int { .. } => {
@@ -351,7 +351,7 @@ fn write_target(widget: &mut WidgetInstance, target: &EditTarget, value: &str) {
     }
 }
 
-fn toggle_target(widget: &mut WidgetInstance, target: &EditTarget) {
+fn toggle_target(widget: &mut WidgetBody, target: &EditTarget) {
     match target {
         EditTarget::Field(field) => {
             let next = !widget.flag(field.key).unwrap_or(false);
@@ -374,7 +374,7 @@ fn toggle_target(widget: &mut WidgetInstance, target: &EditTarget) {
     }
 }
 
-fn default_item(widget: &WidgetInstance, field: &Field) -> PropValue {
+fn default_item(widget: &WidgetBody, field: &Field) -> PropValue {
     let FieldType::List(list_item) = &field.ty else {
         return PropValue::Text(String::new());
     };
@@ -437,22 +437,29 @@ impl App {
     /// Id of the single selected widget, when the selection is exactly one.
     pub fn inspected_widget_id(&self) -> Option<u32> {
         match self.sel.single()? {
-            Ent::Widget { id, .. } if self.doc.widget(*id).is_some() => Some(*id),
+            Ent::Widget { id, .. } if self.doc.node(*id).is_some() => Some(*id),
             _ => None,
         }
     }
 
-    pub fn inspected_widget(&self) -> Option<&WidgetInstance> {
-        self.doc.widget(self.inspected_widget_id()?)
+    pub fn inspected_node(&self) -> Option<&Node> {
+        self.doc.node(self.inspected_widget_id()?)
+    }
+
+    pub fn inspected_widget(&self) -> Option<&WidgetBody> {
+        self.inspected_node()?.widget_body()
     }
 
     pub fn inspector_rows(&self) -> Vec<InspRow> {
-        let Some(widget) = self.inspected_widget() else {
+        let Some(node) = self.inspected_node() else {
+            return Vec::new();
+        };
+        let Some(widget) = node.widget_body() else {
             return Vec::new();
         };
         let slots = self
             .style_source()
-            .for_widget(widget)
+            .for_widget(node)
             .freeform(&widget.kind)
             .map(|def| def.slots.as_slice());
         rows_for(widget, &self.inspector.expanded, slots)
@@ -467,7 +474,7 @@ impl App {
         if self
             .inspector
             .widget
-            .is_some_and(|id| self.doc.widget(id).is_some())
+            .is_some_and(|id| self.doc.node(id).is_some())
         {
             self.commit_inspector_edit();
         } else {
@@ -516,15 +523,15 @@ impl App {
 
     /// One widget-props mutation as a single undo entry. `false` when the
     /// closure changed nothing.
-    pub(super) fn widget_edit<F: FnOnce(&mut WidgetInstance)>(&mut self, id: u32, f: F) -> bool {
-        let before = self.doc.widgets.clone();
-        let Some(widget) = self.doc.widget_mut(id) else {
+    pub(super) fn widget_edit<F: FnOnce(&mut WidgetBody)>(&mut self, id: u32, f: F) -> bool {
+        let before = self.doc.nodes.clone();
+        let Some(widget) = self.doc.node_mut(id).and_then(|n| n.widget_body_mut()) else {
             return false;
         };
         f(widget);
         let kind = widget.kind.clone();
         widgets::normalize_props(&kind, &mut widget.props);
-        if before == self.doc.widgets {
+        if before == self.doc.nodes {
             return false;
         }
         self.history
@@ -535,8 +542,8 @@ impl App {
 
     /// Live preview mutation: no history entry, but derived overlays must
     /// re-render (generation bump).
-    fn preview_widget<F: FnOnce(&mut WidgetInstance)>(&mut self, id: u32, f: F) {
-        let Some(widget) = self.doc.widget_mut(id) else {
+    fn preview_widget<F: FnOnce(&mut WidgetBody)>(&mut self, id: u32, f: F) {
+        let Some(widget) = self.doc.node_mut(id).and_then(|n| n.widget_body_mut()) else {
             return;
         };
         f(widget);
@@ -601,7 +608,7 @@ impl App {
             buffer,
             cursor,
             replace_on_type: numeric,
-            base: Some(self.doc.widgets.clone()),
+            base: Some(self.doc.nodes.clone()),
             dirty_before,
         });
     }
@@ -629,7 +636,7 @@ impl App {
             return;
         };
         let Some(base) = edit.base else { return };
-        if base != self.doc.widgets {
+        if base != self.doc.nodes {
             self.history
                 .commit_multi(&mut self.doc, &[], self.sel.clone(), Some(base));
             self.dirty = true;
@@ -640,7 +647,7 @@ impl App {
     pub fn cancel_inspector_edit(&mut self) {
         if let Some(edit) = self.inspector.edit.take() {
             if let Some(base) = edit.base {
-                self.doc.widgets = base;
+                self.doc.nodes = base;
                 self.history.touch();
             }
             self.dirty = edit.dirty_before;
@@ -741,7 +748,7 @@ impl App {
             }) => (*min, *max),
             _ => (i64::MIN, i64::MAX),
         };
-        let Some(widget) = self.doc.widget(id) else {
+        let Some(widget) = self.doc.node(id).and_then(|n| n.widget_body()) else {
             return;
         };
         let typed = self
@@ -822,11 +829,7 @@ impl App {
         let Some(id) = self.inspected_widget_id() else {
             return;
         };
-        let current = self
-            .doc
-            .widget(id)
-            .and_then(|w| w.text(field.key))
-            .unwrap_or("");
+        let current = self.inspected_widget().and_then(|w| w.text(field.key)).unwrap_or("");
         let idx = options
             .iter()
             .position(|o| *o == current)
@@ -846,8 +849,7 @@ impl App {
             return;
         };
         let item = self
-            .doc
-            .widget(id)
+            .inspected_widget()
             .map(|widget| default_item(widget, field))
             .unwrap_or(PropValue::Text("item".to_string()));
         self.widget_edit(id, |widget| {
@@ -884,11 +886,10 @@ impl App {
             return;
         }
         let current = self
-            .doc
-            .widget(id)
-            .map(|w| {
-                let style = self.style_source().for_widget(w);
-                widgets::role_name_in(w, style, role)
+            .inspected_widget()
+            .map(|widget| {
+                let style = self.style_source().resolve(&widget.style_set);
+                widgets::role_name_in(widget, style, role)
             })
             .unwrap_or_else(|| "foreground".to_string());
         let idx = names

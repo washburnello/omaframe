@@ -25,11 +25,34 @@ A live Text tool session is a field too: `Enter` commits, `Shift-Enter` starts
 a new line, `Esc` cancels the session. Terminal (bracketed) paste goes into
 whichever field has focus, and nowhere else.
 
-Fields include the Text tool session, the file dialog filename and path rows,
-the palette and Widgets searches, inspector text/int edits, layer rename, style
+Fields include the Text tool session, the file dialog's path field and
+inline `New Folder` row, the File row's inline name/folder/rename field, the
+palette and Widgets searches, inspector text/int edits, layer rename, style
 names, builder names/categories/slot names, and any other inline editor.
 
-Nothing outside a focused field responds to keys.
+Nothing outside a focused field responds to keys. Clicking a field focuses it
+with the caret where clicked; clicking anywhere else unfocuses it (and
+cancels a live File-row edit).
+
+## File dialog
+
+The dialog has ONE path field, and it always shows exactly the path that will
+be written (an omitted `.oframe` is shown appended in dim text). Clicking the
+field focuses it with the caret where clicked; clicking a list row selects
+that row and puts its path in the field; clicking anywhere else unfocuses the
+field, so typing never lands in a field you are not looking at.
+
+| Key | Action |
+|---|---|
+| characters | type into the field |
+| `Backspace` / `Delete` | edit the field |
+| `Left` / `Right` | move the caret |
+| `Enter` | confirm the field (a folder path navigates into it) |
+| `Esc` | close the dialog (or cancel the inline `New Folder` row) |
+
+A Save picker opens with its field focused and the prefilled stem selected, so
+the first keystroke replaces the suggestion. A real double-click (≤ 500 ms on
+the same row) opens the folder/file; a single click only selects.
 
 ## Menu bar
 

@@ -45,7 +45,9 @@ src/                   # Rust TUI (primary code)
   event/               # input routing: keys, mouse, dialogs, paste
   bin/omaframe.rs      # `omaframe-export` binary: headless export CLI
   lib.rs               # library root (re-exports modules for tests)
-  model.rs             # document model: grid + sparse layers + undo + export
+  model/               # document model (v4): layers with per-frame cels,
+                       # node tree (folders, shapes, widgets), frames,
+                       # canvas-qualified undo, file IO + migration, export
   app/                 # App state: tools, gesture (select/move/resize),
                        # text, clipboard, layers, widgets, palette, files,
                        # dialogs

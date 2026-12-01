@@ -713,6 +713,7 @@ name = "omaframe"
 version = "0.1.0"
 dependencies = [
  "crossterm",
+ "libc",
  "ratatui",
  "serde",
  "serde_json",

@@ -21,6 +21,8 @@ name = "omaframe-export"
 path = "src/bin/omaframe.rs"
 
 [dependencies]
+# Local wall-clock labels (`saved HH:MM`); no date/time crate needed for one call.
+libc = "0.2"
 ratatui = "0.30"
 crossterm = "0.29"
 serde = { version = "1", features = ["derive"] }

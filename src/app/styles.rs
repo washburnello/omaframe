@@ -134,8 +134,9 @@ impl App {
     pub fn sync_embedded_styles(&mut self) {
         let names: Vec<String> = self
             .doc
-            .widgets
+            .nodes
             .iter()
+            .filter_map(|n| n.widget_body())
             .map(|w| w.style_set.clone())
             .filter(|n| n != widgets::BUILTIN_STYLE)
             .collect();
@@ -330,11 +331,10 @@ impl App {
     /// Follow a library rename with the instances and embedded copy that
     /// already used the old name. One undo entry for the widget relabel.
     fn rename_style_in_document(&mut self, old: &str, new: &str) {
-        let before = self.doc.widgets.clone();
+        let before = self.doc.nodes.clone();
         let mut changed = false;
-        for widget in &mut self.doc.widgets {
-            if widget.style_set == old {
-                widget.style_set = new.to_string();
+        for widget in &mut self.doc.nodes {
+            if widget.style_set() == old && widget.set_style_set(new) {
                 changed = true;
             }
         }
@@ -412,8 +412,8 @@ impl App {
         }
         let current = self
             .doc
-            .widget(id)
-            .map(|w| w.style_set.clone())
+            .node(id)
+            .map(|w| w.style_set().to_string())
             .unwrap_or_default();
         let idx = names
             .iter()

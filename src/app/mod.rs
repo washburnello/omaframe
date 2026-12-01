@@ -39,8 +39,8 @@ pub use builder::{BuilderEdit, BuilderEditKind, BuilderStart, WidgetBuilder};
 pub use clipboard::{Clipboard, StyledChar, COPY_FLASH_MS, MAX_COPY_CELLS};
 #[allow(unused_imports)]
 pub use files::{
-    config_file, fs_glyphs, place_icon, AfterSave, DialogMode, DialogPurpose, DirEntry,
-    FileDialog,
+    config_file, fs_glyphs, oframe_name, place_icon, AfterSave, DialogMode, DialogPurpose,
+    DirEntry, FileDialog, FileTitle, Place, TitleEdit, TitleEditKind, RECENT_MAX,
 };
 #[allow(unused_imports)]
 pub use gesture::{Handle, HandleSet, HoverKey, Pick, PickMods, ResizeAxes, SelState, SelectDrag};
@@ -186,6 +186,15 @@ pub struct App {
     pub status_until: Option<Instant>,
     pub text_buffer: String,
     pub file_path: Option<PathBuf>,
+    /// When the bound file was last written (load mtime or save time); the
+    /// File row's `saved HH:MM` and the never-written `not saved yet` state.
+    pub saved_at: Option<std::time::SystemTime>,
+    /// Recent files, newest first (mirrors the config file).
+    pub recent: Vec<PathBuf>,
+    /// Inline File-row field (name / folder / rename-on-disk).
+    pub title_edit: Option<TitleEdit>,
+    /// The pointer is over the File row (status hint).
+    pub file_hover: bool,
     pub dirty: bool,
     pub should_quit: bool,
     pub last_dir: Option<PathBuf>,
@@ -258,14 +267,16 @@ pub struct App {
     /// dialog confirm). Beats `startup_dir`; the bound file's parent beats
     /// both.
     pub session_dir: Option<PathBuf>,
-    pending_overwrite: Option<PathBuf>,
-    /// Unsaved-work choice modal (Save / Discard / Cancel), set when Load,
-    /// New, or Quit is requested with a dirty document. Rendered in the
-    /// dialog chrome; the parked intent runs on Save/Discard.
+    /// Unsaved-work choice modal (Save / Don't save / Cancel), set when
+    /// Open, New, or Quit is requested with a dirty document. Rendered in the
+    /// dialog chrome; the parked intent runs on Save/Don't save.
     pub unsaved: Option<AfterSave>,
     /// SaveAs-chain return: a pathless Save parks the intent here while the
     /// SaveAs dialog runs; a successful confirm resumes it.
     pub after_save: Option<AfterSave>,
+    /// Discard-chain return: a Don't-save choice parks its picker here, so
+    /// cancelling the picker can report that the changes were kept.
+    pub after_discard: Option<AfterSave>,
     /// Stroke anchor on the document grid (press cell for drag tools).
     anchor: Option<(i32, i32)>,
     /// A left-button stroke is in flight.
@@ -332,6 +343,21 @@ impl App {
         let startup_dir = std::env::current_dir()
             .ok()
             .filter(|p| p.is_dir());
+        // A path given on the command line but never written must read as
+        // unsaved; a real file shows when it was last written.
+        let saved_at = file_path
+            .as_ref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok());
+        let status = match &file_path {
+            Some(p) if saved_at.is_none() => {
+                format!("new file {} · not saved yet", Self::short_path(p))
+            }
+            Some(p) => format!("opened {}", Self::short_path(p)),
+            None => {
+                "click-drag draws · wheel scrolls · middle-drag pans · right-click picks".to_string()
+            }
+        };
         Self {
             doc,
             history: History::new(),
@@ -358,12 +384,15 @@ impl App {
             colors_scroll: 0,
             preview_dark,
             file_dialog: None,
-            status_msg: "click-drag draws · wheel scrolls · middle-drag pans · right-click picks"
-                .to_string(),
+            status_msg: status,
             status_kind: StatusKind::Info,
             status_until: Some(Instant::now() + Duration::from_millis(STATUS_MS)),
             text_buffer: String::new(),
             file_path,
+            saved_at,
+            recent: if cfg!(test) { Vec::new() } else { Self::read_recent() },
+            title_edit: None,
+            file_hover: false,
             dirty: false,
             should_quit: false,
             // Tests never read the user's config: stored panel sizes or a
@@ -399,9 +428,9 @@ impl App {
             last_layer_click: None,
             startup_dir,
             session_dir: None,
-            pending_overwrite: None,
             unsaved: None,
             after_save: None,
+            after_discard: None,
             anchor: None,
             drawing: false,
             right_drawing: false,
@@ -529,6 +558,14 @@ impl App {
         }
         if self.resize_hover.is_some() || self.resize_drag.is_some() {
             return Some("drag to resize · double-click resets".to_string());
+        }
+        if self.file_hover {
+            let hint = if self.template.is_some() || self.builder.is_some() {
+                "click to rename"
+            } else {
+                "click name to save as · click folder to change folder"
+            };
+            return Some(format!("{} · {hint}", self.title_path()));
         }
         if let Some(name) = &self.colors_hover {
             return Some(format!("{name} · left-click fg · right-click bg"));

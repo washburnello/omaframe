@@ -34,25 +34,30 @@ variables (`PaintColor::Theme`, resolved per render via `tool_var` /
 - Status exception: the very bottom terminal row is one borderless,
   full-width status line, below every panel (§10). All other layout lives
   in the rows above it.
-- Dialog exception: modal dialogs recede (dark-foreground outer
-  chrome, no panel title). The file dialog's middle band (header, rule,
-  data rows) uses lighter-background borders/dividers; its sidebar
-  places are accent rows and the path row is light-foreground.
-  Unsaved is a fixed 41×8 box: title, blank, one message line, blank,
-  three 11×3 rounded button boxes (Save | Discard | Cancel).
+- Dialog exception: modal dialogs recede over a dim backdrop — the whole
+  layout behind them is cleared to the app background (the bottom status
+  line stays readable). The file dialog names its verb in the top border
+  (`Open`, `Save as`, `Save and quit`, `Save and open…`, `Save and new`) on
+  dark-foreground chrome. Its middle band (header, rule, data rows) uses
+  lighter-background borders/dividers; its sidebar places are accent rows
+  (plus an optional `~Recent~` group header) and the path row is
+  light-foreground. Unsaved is a fixed 47×10 box titled `Save changes?`
+  (`Quit omaframe?` when nothing is dirty): title, blank, subject, pending
+  action, blank, three 13×3 rounded button boxes (Save | Don't save | Cancel,
+  or Quit | Cancel on a clean doc).
 
 ## 2. Color roles (theme var → usage)
 
 | Theme var | Used for |
 |---|---|
 | `yellow` | Panel frames: top/bottom borders, `│` sides, `├ ┤` divider ends, menu border breaks, tools/palette tabs dividers |
-| `dark_foreground` | Modal dialog frames (file + unsaved: borders, sides, button boxes), `~Group~` headers, canvas label words + numbers (`Origin`, `Cursor`, `Size` digits), status-line hover hint, resting scrollbar ends and thumb |
+| `dark_foreground` | Modal dialog frames (file + unsaved: borders, sides, button boxes), `~Group~` headers, the File row's dim folder + right-aligned note + dim `.oframe` suffix, canvas label words + numbers (`Origin`, `Cursor`, `Size` digits), status-line hover hint, resting scrollbar ends and thumb |
 | `lighter_background` | File-dialog middle band (header/rule/data borders + column dividers) |
 | `light_foreground` | Panel titles (`Tools`, `Colors`, `Layers`, `File:` label), scrollbar `▲ ▼` ends and `┃` thumb, dialog path row + caret ink, inspector field values / resolved colour names |
 | `foreground` | Body text and glyphs: inactive tool rows, layer names/eyes, add row, pot radios (`○ ● ◉`), dialog rows/buttons/message, unsaved title + button labels |
 | `background` | Text sitting ON an accent block (active-row glyphs/labels) |
-| `accent` (field `t.accent` for block fills; resolved var for dialog chrome) | Active/selected full-bleed blocks (active tool, active tab, active layer, selected dialog rows), dialog sidebar places + confirm frame, Save-family menu actions, `-empty-` row text, search magnifier + caret, scroll arrows in palette grid, stepper label, inspector type header / expanders / `+ add` / overridden colour names / edit buffer block |
-| `red` | Hotkey letter on an active block, layer delete `x`, inspector list-item delete `x`, dirty `*` on File/Save, status-line errors (text + `▏` marker) |
+| `accent` (field `t.accent` for block fills; resolved var for dialog chrome) | Active/selected full-bleed blocks (active tool, active tab, active layer, selected dialog rows, inline File-row field buffer), dialog sidebar places + confirm frame + `create folder` affordance, the primary Save button of the unsaved modal, Save-family menu actions, `-empty-` row text, search magnifier + caret, scroll arrows in palette grid, stepper label, inspector type header / expanders / `+ add` / overridden colour names / edit buffer block |
+| `red` | Hotkey letter on an active block, layer delete `x`, inspector list-item delete `x`, dirty `*` on File/Save, the armed `Overwrite` confirm frame + label, status-line errors (text + `▏` marker) |
 | `selection` | Divider `─` runs, scrollbar `│` track, `:` separators in readouts, status-line info/hint marker |
 | `lighter_background` | Canvas doc −1 guides (`┊`/`┄`, vertical wins the crossing) |
 | `dim` | Legacy value, no longer used in chrome (palette + dialogs migrated to the dock standard) |
@@ -102,13 +107,18 @@ Notes:
   rect is not clickable, and the right-aligned tails are reserved before the
   label group clips.
 - Dialog is 75×28 max (`min(75, w-4)` × `min(28, h-2)`, min 53×13);
-  places sidebar 19 wide (accent rows); no title row (confirm label
-  carries Open vs Save); header underline rule across the data columns;
-  three 11×3 bottom button boxes (`Cancel` left, `+Folder` beside
-  confirm, `Open`/`Save` right) at exact hit rects; conditional message
-  row (errors/overwrite alarm only) borrows one list row.
-- Unsaved modal is fixed 41×8 centered: title, blank, one generic message
-  line, blank, three 11×3 rounded button boxes (Save | Discard | Cancel).
+  places sidebar 19 wide (accent rows) then ONE path row; the top border
+  carries the verb; header underline rule across the data columns; a
+  permanently reserved message row (errors, overwrite alarm; blank while
+  clean) so the list never jumps between states; three 11×3 bottom button
+  boxes (`Cancel` left, `+Folder` beside the confirm — Save pickers only,
+  `Open`/`Save`/red `Overwrite` right) at exact hit rects. Under 69 columns
+  the Size and Modified columns are dropped so the name column keeps at
+  least 24 cells. The inline `New Folder` naming row borrows the first list
+  row and the entries scroll under it.
+- Unsaved modal is fixed 47×10 centered over the dim backdrop: title, blank,
+  subject, pending action, blank, three 13×3 rounded button boxes
+  (Save | Don't save | Cancel; Quit | Cancel when the doc is clean).
 - The right column defaults to a quarter of the terminal width, 20–28 outer
   (18–26 inner) and can be dragged to 20–60 outer; 80 columns keep 20 so the
   menu bar keeps Quit, wide terminals get room. Both column widths are stored
@@ -230,15 +240,24 @@ Notes:
   {shown}/{total}` when filtering unfocused, ` search… {total}` when
   empty (whole empty row in `selection`, counts `dark_foreground`
   otherwise).
-- Dialog list: no type column (Name / Size / Modified only); sizes
-  `—` for dirs, `{n} b` / integer-or-1dp `kb` / `mb` / `gb`
-  (`14kb`, `1mb`); modified is a `YYYY-MM-DD` UTC date; header
-  `Name ▼`, `Size ▼`, `Modified ▼` (muted, static indicators).
+- Dialog list: no type column (Name / Size / Modified; Size and Modified
+  drop before the name goes under 24 cells); sizes `—` for dirs,
+  `{n} b` / integer-or-1dp `kb` / `mb` / `gb` (`14kb`, `1mb`); modified is a
+  `YYYY-MM-DD` UTC date; header `Name ▼`, `Size ▼`, `Modified ▼` (muted,
+  static indicators).
+- File row: the label follows the document mode (`File`, `Style`,
+  `Widget`), then the folder in `dark_foreground` truncated from the LEFT
+  with a `…` (the deepest part survives), the name in `foreground` (never
+  truncated before the folder), a red `*` straight after the name when
+  dirty, and a right-aligned `dark_foreground` note when it fits:
+  `saved HH:MM` on a clean written file, `not saved yet` for a bound path
+  that has never been written. An unbound document shows `untitled`.
+  Directory/name/`*` never push the note below eight folder cells; the note
+  gives way first.
 - Headers: ` ~{Group}~` (one leading space, tildes, `dark_foreground`);
   `  -empty-` transparent-bg row; `  ~add_layer~` action row.
-- Menu File row: `File: {~shortened path}{*}`, path truncated to fit;
-  `untitled` when pathless; `~` shortens `$HOME`. In style-template mode the
-  row names the style and the mode instead: `File: style: {name} (template){*}`.
+- Paths everywhere use the same `~`-shortened form (`~` replaces `$HOME`
+  only at a real home prefix).
 
 ## 7. Radio / toggle / active-row conventions
 
@@ -291,8 +310,25 @@ Notes:
   dropdown), `Settings` (options overlay), `Quit`.
   Grouping: write actions carry accent, navigate actions (`New`, `Open`,
   `Edit`, `Settings`, `Quit`) carry foreground.
-- File row: `│`(yellow frame) `File`(title role: `light_foreground` BOLD)
-  `:`(`muted`) path (`foreground`, truncated) dirty-`*` (`red` BOLD).
+- File row: `│`(yellow frame) `{label}`(title role: `light_foreground`
+  BOLD) `:`(`muted`) folder (`dark_foreground`, left-truncated with `…`)
+  name (`foreground`) dirty-`*` (`red` BOLD) … `saved HH:MM`
+  (`dark_foreground`, right-aligned). The label is `File` normally, `Style`
+  in style-template mode and `Widget` in the widget builder, where the mode
+  is named after the value (`Style: name (template)`).
+- File-row interactions (all mouse): clicking the name edits it in place —
+  a one-line field with the stem preselected and the `.oframe` extension
+  shown dim after it; `Enter` = Save As that name in the same folder (the
+  old file is untouched), `Esc` / click-away cancels. Clicking the dim
+  folder edits the whole `~`-shortened path in the same field; `Enter` uses
+  it as the document's folder (a bound document is written there under its
+  name, an unbound one only remembers it), and a missing folder shows a
+  clickable `create folder` affordance instead of failing silently. In
+  style-template and builder modes a click runs their style/widget rename.
+  Hover shows the full path plus
+  `click name to save as · click folder to change folder` on the status
+  line. An on-disk rename is the Edit menu's `Rename file on disk…` (moves
+  the file and keeps the document bound; refuses to overwrite).
 - Frame: yellow concept chrome — `╭─┐` start, `┌─┐` breaks between items,
   `╮` end; yellow `│` sides; `╰──╯` bottom via the shared `tools_bottom`.
 - Edge buttons (concept `filebar.oframe`): a button ON a window edge hangs
@@ -309,7 +345,7 @@ Notes:
   Items: Undo, Redo, Cut, Copy, Paste, Delete, Select all, Export to
   clipboard, divider, Flatten widget, Save selection as widget, Cycle box
   style, Toggle arrowheads, Swap pots, Toggle preview light/dark, Update
-  styles from library.
+  styles from library, Rename file on disk…
 - Settings overlay: centered 56-wide dock frame titled `Options`, one row per
   option (`label` left, `on`/`off` right), a right-aligned ` close ` accent
   row under them. Click a row to toggle it, right-click to cycle back, click
@@ -359,6 +395,20 @@ Notes:
   dialog is open; failures raised there are mirrored to a sticky status
   error, so a message raised behind a modal is never invisible. The press
   that closes the dialog starts the next message lifecycle.
+- File paths use one `~`-shortened form everywhere — the File row, hover
+  hints and statuses all read `~/Work/x.oframe`. A failed write or read
+  names the path and the next step (`can't write ~/ro (permission denied) ·
+  use Save as`, `can't open ~/x (not valid .oframe JSON) · pick another
+  file`), and a failed plain Save opens the Save As picker with that line
+  inline.
+- File-row hover: `~/Work/x.oframe · click name to save as · click folder to
+  change folder` (template/builder modes: `{name} (template) · click to
+  rename`). The hint obeys the usual message/overlay suppression.
+- Chained flows keep the final truthful message: a cancelled chained Save As
+  says `quit cancelled · nothing saved` (`open cancelled · nothing saved`,
+  `new cancelled · nothing saved`); `discarded` is never claimed up front — a
+  cancelled Open after Don't save says `open cancelled · changes kept`, and a
+  successful replacement just reports `opened …` / `new blank canvas`.
 - Wording: short, lowercase, ` · ` between clauses. Do not echo state the
   panels already show (active tool, palette tab, active glyph category,
   active layer); keep onboarding hints and mutation confirmations.
@@ -493,7 +543,8 @@ the style's editor and the Widgets box into the slot panel. The built-in
   left-to-right inside ~74 cells in registry order, grouped Containers /
   Data / Controls with a blank row between groups. The drawing tools,
   palette, colors, layers and the rest of the chrome are unchanged.
-- File row: `File: style: {name} (template){*}`; the dirty `*` marks edits.
+- File row: `Style: {name} (template){*}`; the dirty `*` marks edits, and
+  clicking the row edits the style name (rendered in the File row itself).
   Menu `Save` writes the style file instead of an `.oframe`; menu `SaveAs`
   asks for a new style name. New/Open/quit leave template mode through the
   usual unsaved guard.
@@ -533,7 +584,8 @@ through the usual unsaved-work guard.
   They are screen chrome, never cells.
 - Slot guides: each text slot's rect is dashed (`┄`/`┊`, `dark_foreground`)
   only where the cell is otherwise empty, so the art stays readable.
-- File row: `File: widget: {name} → {style} (builder){*}`.
+- File row: `Widget: {name} (builder){*}`; clicking the row opens the
+  builder's inline name editor.
 - Right column: the palette keeps its share of the column (never below its
   minimum chrome); the builder box takes the rest (the layers box is hidden).
   Same 20-outer frame, title `Widget`, inner rows:

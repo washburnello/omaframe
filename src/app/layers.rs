@@ -3,8 +3,6 @@
 
 use std::time::Instant;
 
-use omaframe::model::Layer;
-
 use super::*;
 
 /// How long a layer-delete arm stays live (the x stays lit awaiting
@@ -54,11 +52,7 @@ impl App {
             n += 1;
         };
         let before = (self.doc.layers.clone(), self.doc.active());
-        self.doc.layers.push(omaframe::model::NamedLayer {
-            name: name.clone(),
-            visible: true,
-            layer: Layer::new(),
-        });
+        self.doc.layers.push(omaframe::model::NamedLayer::new(name.clone()));
         self.doc.set_active(self.doc.layers.len() - 1);
         // The selection belongs to the layer it was made on.
         self.clear_selection_state();
@@ -89,10 +83,10 @@ impl App {
             return false;
         };
         let before = (self.doc.layers.clone(), self.doc.active());
-        let widgets_before = self.doc.widgets.clone();
+        let nodes_before = self.doc.nodes.clone();
         self.doc.layers.swap(idx, target);
         self.doc.set_active(target);
-        for w in &mut self.doc.widgets {
+        for w in &mut self.doc.nodes {
             if w.layer == idx {
                 w.layer = target;
             } else if w.layer == target {
@@ -107,7 +101,7 @@ impl App {
             before.0,
             before.1,
             Sel::None,
-            Some(widgets_before),
+            Some(nodes_before),
         );
         self.dirty = true;
         self.set_status(format!(
@@ -137,7 +131,7 @@ impl App {
             self.pending_delete_layer = None;
             self.pending_delete_at = None;
             let before = (self.doc.layers.clone(), self.doc.active());
-            let widgets_before = self.doc.widgets.clone();
+            let nodes_before = self.doc.nodes.clone();
             self.doc.layers.remove(idx);
             if self.doc.layers.is_empty() {
                 // Unreachable (index 0 is protected, so len >= 1 always has
@@ -149,19 +143,19 @@ impl App {
             // their descendants), then shift the indices above it.
             let dropped: Vec<u32> = self
                 .doc
-                .widgets
+                .nodes
                 .iter()
                 .filter(|w| w.layer == idx)
                 .map(|w| w.id)
                 .collect();
             let mut remove = std::collections::HashSet::new();
             for id in dropped {
-                for member in self.doc.widget_family(id) {
+                for member in self.doc.node_family(id) {
                     remove.insert(member);
                 }
             }
-            self.doc.widgets.retain(|w| !remove.contains(&w.id));
-            for w in &mut self.doc.widgets {
+            self.doc.nodes.retain(|w| !remove.contains(&w.id));
+            for w in &mut self.doc.nodes {
                 if w.layer > idx {
                     w.layer -= 1;
                 }
@@ -178,7 +172,7 @@ impl App {
                 before.0,
                 before.1,
                 Sel::None,
-                Some(widgets_before),
+                Some(nodes_before),
             );
             self.dirty = true;
             self.set_status("layer deleted");

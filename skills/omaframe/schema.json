@@ -1,181 +1,56 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "omaframe wireframe",
-  "description": "Schema for .oframe wireframe files (plan.md sections 3.2 and 4.4, Appendix C). A fixed cell grid with stacked sparse layers, optional live widget objects and a dark/light preview hint.",
+  "description": "Schema for .oframe wireframe files (version 4). A fixed cell grid with stacked layers, each layer holding one cel per frame and a nested object tree (folders, boxes, ovals, lines and widgets share one id space), plus a document timeline, embedded widget styles and a dark/light preview hint.",
   "type": "object",
   "required": ["version", "name", "grid", "layers"],
   "additionalProperties": false,
   "properties": {
     "version": {
-      "enum": [1, 2, 3],
-      "description": "File format version. 3 is current and always written. Versions 1 and 2 still load: v1 integer colour slots (0-15) convert to theme names (`bg: -1` to null), and v1/v2 widget records are migrated to live v3 objects (their baked cells are removed from layers, cells that still match; hand edits stay as paint)."
+      "enum": [4],
+      "description": "File format version. 4 is current and always written. Versions 1-3 still load as a single-frame v4 document: their flat `layers[].cells` become the layer's first cel, and their `widgets` list becomes widget nodes on the same layers in the same z-order (v1/v2 widget records are migrated first)."
     },
     "name": {
       "type": "string",
       "description": "Human-readable wireframe name, e.g. \"settings-panel\". Sanitized on load/save: newlines become spaces, backticks become apostrophes, other control characters are dropped (an all-control name therefore loads as \"\")."
     },
     "grid": {
-      "type": "object",
-      "description": "Fixed cell grid. 1 cell = 1 terminal character cell. 500x200 are advisory soft caps only (the app warns); the loader accepts larger grids and the viewport clips at render time.",
-      "required": ["w", "h"],
-      "additionalProperties": false,
-      "properties": {
-        "w": {"type": "integer", "minimum": 1, "maximum": 4294967295},
-        "h": {"type": "integer", "minimum": 1, "maximum": 4294967295}
-      }
+      "$ref": "#/$defs/grid"
+    },
+    "fps": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 12,
+      "description": "Playback rate. A frame without `ms` lasts 1000/fps. Absent means 12."
+    },
+    "loop": {
+      "enum": ["once", "loop", "pingpong"],
+      "default": "once",
+      "description": "What playback does after the last frame. Absent means once."
+    },
+    "frames": {
+      "type": "array",
+      "description": "Timeline, in order. Absent or empty means one frame of 1000/fps ms. Every layer cel list is read against this length: short lists pad with \"hold\", long ones are truncated (the loader reports it, it never fails).",
+      "items": {"$ref": "#/$defs/frame"}
     },
     "layers": {
       "type": "array",
       "minItems": 1,
       "description": "Stacked layers, bottom first (index 0 = bottom). Suggested default: [Background, Frames, Text].",
-      "items": {
-        "type": "object",
-        "required": ["name", "visible", "cells"],
-        "additionalProperties": false,
-        "properties": {
-          "name": {"type": "string"},
-          "visible": {"type": "boolean"},
-          "cells": {
-            "type": "array",
-            "description": "Sparse storage: only non-transparent cells are listed.",
-            "items": {
-              "type": "object",
-              "required": ["x", "y", "ch", "fg", "bg"],
-              "additionalProperties": false,
-              "properties": {
-                "x": {"type": "integer"},
-                "y": {"type": "integer"},
-                "ch": {
-                  "type": "string",
-                  "description": "One spacing character, or a base char plus one combining mark (at most two chars, and two only when the pair still occupies one cell). Empty, space and NUL are transparent spellings: accepted on load, dropped, never written. Control characters are rejected."
-                },
-                "fg": {
-                  "type": "string",
-                  "pattern": "^[a-z][a-z0-9_]*$",
-                  "description": "Foreground colour: a live Omarchy theme variable name (\"red\", \"background\", \"accent\", …) resolved against the active theme, so the wireframe re-tints on theme switch. Legacy v1 files may use an integer slot 0-15; the loader converts it to its theme name (muted, red, green, yellow, blue, magenta, cyan, foreground, then dark_foreground, bright_red, bright_green, bright_yellow, bright_blue, bright_magenta, bright_cyan, bright_foreground). Never written. Hex \"#rrggbb\" is rejected."
-                },
-                "bg": {
-                  "type": ["string", "null"],
-                  "pattern": "^[a-z][a-z0-9_]*$",
-                  "description": "Background colour: a theme variable name like fg, or null for transparent. Legacy v1 files may use -1 for transparent or an integer slot 0-15; the loader converts both. Hex \"#rrggbb\" is rejected."
-                },
-                "bold": {
-                  "type": "boolean",
-                  "default": false,
-                  "description": "Bold text attribute (text tool Bold toggle). Omitted = false."
-                },
-                "italic": {
-                  "type": "boolean",
-                  "default": false,
-                  "description": "Italic text attribute (text tool Italic toggle). Omitted = false."
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "widgets": {
-      "type": "array",
-      "description": "Live widget objects in z-order (a child always follows its parent). Their art is rendered at compose time and is never stored in `layers`; hand paint on the object's layer wins over its art. v1/v2 files hold the legacy shape {kind,x,y,w,h,label?,style?} plus baked cells; those load by migration.",
-      "items": {
-        "type": "object",
-        "required": ["id", "kind", "layer", "x", "y", "w", "h"],
-        "additionalProperties": false,
-        "properties": {
-          "id": {
-            "type": "integer",
-            "minimum": 1,
-            "description": "Stable id, unique within the document. Selections and `parent` reference this."
-          },
-          "kind": {
-            "type": "string",
-            "description": "Widget kind. The 24 kit kinds: window, dialog, tabs, group (containers); list, table, tree, menu, menubar, statusbar, keyhints, breadcrumb (data); input, button, checkbox, radio, toggle, dropdown, slider, progress, sparkline, spinner, scrollbar, divider (controls). Deprecated aliases load and are mapped: panel -> window, close -> button (compact [X])."
-          },
-          "layer": {
-            "type": "string",
-            "description": "Name of the layer the object belongs to (resolved to an index on load; saved by name so renaming a layer keeps its widgets)."
-          },
-          "x": {"type": "integer"},
-          "y": {"type": "integer"},
-          "w": {"type": "integer", "minimum": 1},
-          "h": {"type": "integer", "minimum": 1},
-          "props": {
-            "type": "object",
-            "description": "Kind fields and paint, validated against the kind's declarative schema on load and stamp: missing fields get defaults, wrong types fall back to the default, integers clamp to range, and unknown keys are kept but ignored. Common keys: label (string; an enum on progress), style (kind-specific enum), fg (theme name, default foreground), bg (theme name or absent). Lists are arrays of strings or arrays of records (objects with named Text/Int/Bool columns): tabs items, dialog buttons [{label,focused}], table columns [{title,w,align}] and rows (strings split by col_sep, or records keyed by column title), tree items [{depth,label,expanded}], menu items [{label,hotkey,sep}], statusbar segments [{text,role}], keyhints hints [{key,label}], sparkline values (ints).",
-            "additionalProperties": {
-              "type": ["string", "boolean", "integer", "array", "object"]
-            }
-          },
-          "roles": {
-            "type": "object",
-            "description": "Per-instance role overrides: role name -> theme variable name. Roles include border, title, text, dim, accent, selected_fg, selected_bg, ok, warn, err, separator, fill, empty, thumb, track, cursor, placeholder, hotkey, mode_fg, mode_bg, bar_bg, header, close. Resolution: instance roles > kind skin > style roles > kind defaults.",
-            "additionalProperties": {"type": "string"}
-          },
-          "parent": {
-            "type": "integer",
-            "minimum": 1,
-            "description": "id of the containing widget (window, dialog, tabs or group). The parent must precede this entry. Moving a parent moves descendants; deleting it deletes them."
-          },
-          "style_set": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9_-]+$",
-            "description": "Widget style name this instance draws with. Absent means the built-in `omarchy`. Unrelated to the kind's `style` prop (shape state such as bracket/rounded). Non-built-in styles must have an entry in the top-level `styles` map (or resolve from the user library when editing); exports use the embedded map only."
-          }
-        }
-      }
+      "items": {"$ref": "#/$defs/layer"}
     },
     "styles": {
       "type": "object",
-      "description": "Embedded full definitions of the non-built-in widget styles used by instances, keyed by style name. Document truth: these take precedence over the user library. Shape is described by styles.schema.json.",
+      "description": "Embedded full definitions of the non-built-in widget styles used by widget nodes, keyed by style name. Document truth: these take precedence over the user library. Shape is described by styles.schema.json.",
       "propertyNames": {"pattern": "^[A-Za-z0-9_-]+$"},
-      "additionalProperties": {
-        "type": "object",
-        "required": ["name"],
-        "additionalProperties": false,
-        "properties": {
-          "name": {"type": "string"},
-          "version": {"type": "integer", "const": 1},
-          "roles": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "string",
-              "pattern": "^[a-z][a-z0-9_]*$"
-            }
-          },
-          "skins": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "glyphs": {
-                  "type": "object",
-                  "additionalProperties": {"type": "string"}
-                },
-                "roles": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "string",
-                    "pattern": "^[a-z][a-z0-9_]*$"
-                  }
-                }
-              }
-            }
-          },
-          "widgets": {
-            "type": "object",
-            "description": "Freeform user widgets owned by the style, keyed by widget name (`custom:<name>` instances). Each value is a FreeformDef: category, size {w,h}, cells rows, repeat_rows, repeat_cols and slots; see styles.schema.json for the full shape."
-          }
-        }
-      }
+      "additionalProperties": {"$ref": "#/$defs/style"}
     },
     "preview": {
       "type": "object",
       "description": "Preview hint. Flips the canvas background surface only; wireframe colours never change.",
       "additionalProperties": false,
       "properties": {
-        "dark": {"type": "boolean"}
+        "dark": {"type": "boolean", "default": true}
       }
     },
     "paletteTab": {
@@ -186,6 +61,289 @@
       "type": "integer",
       "minimum": 0,
       "description": "Optional paint-target layer index (bottom-first). Absent in older files, which load with the top layer active; out-of-range values clamp to the top."
+    }
+  },
+  "$defs": {
+    "grid": {
+      "type": "object",
+      "description": "Fixed cell grid. 1 cell = 1 terminal character cell. 500x200 are advisory soft caps only (the app warns); the loader accepts larger grids and the viewport clips at render time.",
+      "required": ["w", "h"],
+      "additionalProperties": false,
+      "properties": {
+        "w": {"type": "integer", "minimum": 1, "maximum": 4294967295},
+        "h": {"type": "integer", "minimum": 1, "maximum": 4294967295}
+      }
+    },
+    "frame": {
+      "type": "object",
+      "required": ["ms"],
+      "additionalProperties": false,
+      "properties": {
+        "ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Duration in milliseconds. 0 loads as 1000/fps."
+        },
+        "name": {
+          "type": "string",
+          "description": "Optional author label. Omitted when empty."
+        }
+      }
+    },
+    "cell": {
+      "type": "object",
+      "required": ["x", "y", "ch", "fg", "bg"],
+      "additionalProperties": false,
+      "properties": {
+        "x": {"type": "integer"},
+        "y": {"type": "integer"},
+        "ch": {
+          "type": "string",
+          "description": "One spacing character, or a base char plus one combining mark (at most two chars, and two only when the pair still occupies one cell). Empty, space and NUL are transparent spellings: accepted on load, dropped, never written. Control characters are rejected."
+        },
+        "fg": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "description": "Foreground colour: a live Omarchy theme variable name (\"red\", \"background\", \"accent\", …) resolved against the active theme, so the wireframe re-tints on theme switch. Legacy v1 files may use an integer slot 0-15; the loader converts it to its theme name (muted, red, green, yellow, blue, magenta, cyan, foreground, then dark_foreground, bright_red, bright_green, bright_yellow, bright_blue, bright_magenta, bright_cyan, bright_foreground). Never written. Hex \"#rrggbb\" is rejected."
+        },
+        "bg": {
+          "type": ["string", "null"],
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "description": "Background colour: a theme variable name like fg, or null for transparent. Legacy v1 files may use -1 for transparent or an integer slot 0-15; the loader converts both. Hex \"#rrggbb\" is rejected."
+        },
+        "bold": {
+          "type": "boolean",
+          "default": false,
+          "description": "Bold text attribute (text tool Bold toggle). Omitted = false."
+        },
+        "italic": {
+          "type": "boolean",
+          "default": false,
+          "description": "Italic text attribute (text tool Italic toggle). Omitted = false."
+        }
+      }
+    },
+    "cel": {
+      "description": "One canvas's content on one frame: either a sparse cell array (this frame owns its content) or the literal \"hold\" (reuse the nearest earlier owning frame; a leading hold is an empty canvas).",
+      "oneOf": [
+        {"type": "array", "items": {"$ref": "#/$defs/cell"}},
+        {"type": "string", "const": "hold"}
+      ]
+    },
+    "layer": {
+      "type": "object",
+      "required": ["name", "visible"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "visible": {"type": "boolean"},
+        "cels": {
+          "type": "array",
+          "description": "One cel per frame, in frame order. Omitted or short pads with \"hold\"; extra entries are ignored (the loader reports both). Layers saved by the app always carry exactly one cel per frame.",
+          "items": {"$ref": "#/$defs/cel"}
+        },
+        "nodes": {
+          "type": "array",
+          "description": "This layer's root objects, bottom first. Children are nested inside their parent's `nodes`, so array order is z-order and nesting is parentage. Omitted means the layer has no objects.",
+          "items": {"$ref": "#/$defs/node"}
+        }
+      }
+    },
+    "point": {
+      "type": "object",
+      "required": ["x", "y"],
+      "additionalProperties": false,
+      "properties": {
+        "x": {"type": "integer"},
+        "y": {"type": "integer"}
+      }
+    },
+    "keyframe": {
+      "type": "object",
+      "required": ["frame", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "frame": {"type": "integer", "minimum": 0},
+        "value": {
+          "type": ["string", "boolean", "integer", "array", "object"],
+          "description": "The property value from this frame on."
+        }
+      }
+    },
+    "track": {
+      "type": "object",
+      "description": "One animated widget property. The app does not play tracks yet (they are authored data until the timeline lands).",
+      "required": ["keys"],
+      "additionalProperties": false,
+      "properties": {
+        "keys": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Keyframes, sorted by frame on load.",
+          "items": {"$ref": "#/$defs/keyframe"}
+        },
+        "interp": {
+          "enum": ["hold", "linear"],
+          "default": "hold",
+          "description": "Between keyframes: hold the earlier value (integers' default) or ramp (linear). Absent means hold."
+        }
+      }
+    },
+    "style": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "version": {"type": "integer", "const": 1},
+        "roles": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          }
+        },
+        "skins": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "glyphs": {
+                "type": "object",
+                "additionalProperties": {"type": "string"}
+              },
+              "roles": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]*$"
+                }
+              }
+            }
+          }
+        },
+        "widgets": {
+          "type": "object",
+          "description": "Freeform user widgets owned by the style, keyed by widget name (`custom:<name>` instances). Each value is a FreeformDef: category, size {w,h}, cells rows, repeat_rows, repeat_cols and slots; see styles.schema.json for the full shape."
+        }
+      }
+    },
+    "node": {
+      "type": "object",
+      "description": "One object. Shapes, folders and widgets share one id space. Box/oval/widget use x,y,w,h; lines use a,b; widgets add kind/props/roles/style_set/anim. `cels` holds interior canvases (one per frame) for objects that own content; node coordinates are absolute in this version and become parent-interior-local when interiors land.",
+      "required": ["id", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Stable id, unique across every node in the document (0 is reserved). Selection uses it."
+        },
+        "type": {
+          "enum": ["folder", "box", "oval", "line", "widget"],
+          "description": "Object kind: folder (grouping only), box or oval (shape rect + glyph style), line (two ends + arrow/route), widget (live kit object)."
+        },
+        "name": {
+          "type": "string",
+          "description": "Optional author label. Omitted when empty; control characters are stripped on load."
+        },
+        "visible": {
+          "type": "boolean",
+          "default": true,
+          "description": "Omitted = true (shown)."
+        },
+        "locked": {
+          "type": "boolean",
+          "default": false,
+          "description": "Omitted = false (editable)."
+        },
+        "x": {"type": "integer"},
+        "y": {"type": "integer"},
+        "w": {"type": "integer", "minimum": 1},
+        "h": {"type": "integer", "minimum": 1},
+        "a": {
+          "$ref": "#/$defs/point",
+          "description": "Line start end."
+        },
+        "b": {
+          "$ref": "#/$defs/point",
+          "description": "Line finish end."
+        },
+        "arrow": {
+          "type": "boolean",
+          "default": false,
+          "description": "Line only: draw an arrowhead at `b`."
+        },
+        "route": {
+          "enum": ["orthogonal", "straight"],
+          "default": "orthogonal",
+          "description": "Line only: axis-aligned elbow (default) or one diagonal run."
+        },
+        "style": {
+          "type": "string",
+          "description": "Box/oval/line glyph set: light (default), heavy, double, rounded or ascii."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Widget kind. The 24 kit kinds: window, dialog, tabs, group (containers); list, table, tree, menu, menubar, statusbar, keyhints, breadcrumb (data); input, button, checkbox, radio, toggle, dropdown, slider, progress, sparkline, spinner, scrollbar, divider (controls); plus `custom:<name>` freeform widgets from the instance's style set. Deprecated aliases load and are mapped: panel -> window, close -> button (compact [X])."
+        },
+        "props": {
+          "type": "object",
+          "description": "Widget kind fields and paint, validated against the kind's declarative schema on load and stamp: missing fields get defaults, wrong types fall back to the default, integers clamp to range, and unknown keys are kept but ignored. Common keys: label (string; an enum on progress), style (kind-specific enum), fg (theme name, default foreground), bg (theme name or absent). Lists are arrays of strings or arrays of records (objects with named Text/Int/Bool columns): tabs items, dialog buttons [{label,focused}], table columns [{title,w,align}] and rows (strings split by col_sep, or records keyed by column title), tree items [{depth,label,expanded}], menu items [{label,hotkey,sep}], statusbar segments [{text,role}], keyhints hints [{key,label}], sparkline values (ints).",
+          "additionalProperties": {
+            "type": ["string", "boolean", "integer", "array", "object"]
+          }
+        },
+        "roles": {
+          "type": "object",
+          "description": "Per-instance role overrides: role name -> theme variable name. Roles include border, title, text, dim, accent, selected_fg, selected_bg, ok, warn, err, separator, fill, empty, thumb, track, cursor, placeholder, hotkey, mode_fg, mode_bg, bar_bg, header, close. Resolution: instance roles > kind skin > style roles > kind defaults.",
+          "additionalProperties": {"type": "string"}
+        },
+        "style_set": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "description": "Widget style name this object draws with. Absent means the built-in `omarchy`. Unrelated to the kind's `style` prop (shape state such as bracket/rounded). Non-built-in styles must have an entry in the top-level `styles` map (or resolve from the user library when editing); exports use the embedded map only."
+        },
+        "anim": {
+          "type": "object",
+          "description": "Widget property keyframes, keyed by property name. Distinct from kind state such as spinner.frame: this is timeline data.",
+          "additionalProperties": {"$ref": "#/$defs/track"}
+        },
+        "cels": {
+          "type": "array",
+          "description": "Interior canvases, one cel per frame, same grammar as a layer's cels. Omitted means the object has no interior.",
+          "items": {"$ref": "#/$defs/cel"}
+        },
+        "nodes": {
+          "type": "array",
+          "description": "Child objects, nested (not flattened). A child follows its parent and its coordinates are relative to the parent's interior once interiors land; until then they are absolute.",
+          "items": {"$ref": "#/$defs/node"}
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {"type": {"enum": ["box", "oval", "widget"]}},
+            "required": ["type"]
+          },
+          "then": {"required": ["x", "y", "w", "h"]}
+        },
+        {
+          "if": {
+            "properties": {"type": {"const": "widget"}},
+            "required": ["type"]
+          },
+          "then": {"required": ["kind"]}
+        },
+        {
+          "if": {
+            "properties": {"type": {"const": "line"}},
+            "required": ["type"]
+          },
+          "then": {"required": ["a", "b"]}
+        }
+      ]
     }
   }
 }

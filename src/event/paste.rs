@@ -32,6 +32,12 @@ pub(crate) fn handle_paste(app: &mut App, s: &str) {
         }
         return;
     }
+    if app.title_edit_active() {
+        for c in printable(s) {
+            app.title_insert(c);
+        }
+        return;
+    }
     if app.style_edit_active() {
         for c in printable(s) {
             app.style_edit_push(c);

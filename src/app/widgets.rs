@@ -1,7 +1,7 @@
 //! Widget objects: arming, stamping, resize previews, flattening and the
 //! create/delete helpers shared with selection gestures.
 
-use omaframe::model::{PropValue, Rect, Sel, WidgetInstance};
+use omaframe::model::{Node, PropValue, Rect, Sel};
 use omaframe::widgets;
 
 use super::*;
@@ -352,18 +352,19 @@ impl App {
     /// Innermost container on `layer` fully enclosing `rect`.
     fn container_for(&self, rect: Rect, layer: usize) -> Option<u32> {
         let mut best: Option<(usize, u32)> = None;
-        for w in self.doc.widgets.iter().rev() {
-            if w.layer != layer || !widgets::is_container(&w.kind) {
+        for w in self.doc.nodes.iter().rev() {
+            if !w.visible || w.layer != layer || !widgets::is_container(w.kind()) {
                 continue;
             }
-            if w.rect.x > rect.x
-                || w.rect.y > rect.y
-                || w.rect.right() < rect.right()
-                || w.rect.bottom() < rect.bottom()
+            let wr = w.rect();
+            if wr.x > rect.x
+                || wr.y > rect.y
+                || wr.right() < rect.right()
+                || wr.bottom() < rect.bottom()
             {
                 continue;
             }
-            let depth = self.doc.widget_depth(w.id);
+            let depth = self.doc.node_depth(w.id);
             if best.is_none_or(|(d, _)| depth > d) {
                 best = Some((depth, w.id));
             }
@@ -386,17 +387,17 @@ impl App {
         let rect = Rect::new(r.x, r.y, r.w.max(1), r.h.max(1));
         let layer = self.doc.active();
         let parent = self.container_for(rect, layer);
-        let id = self.doc.next_widget_id();
-        let mut widget = WidgetInstance::new(id, kind.clone(), layer, rect, props);
+        let id = self.doc.next_node_id();
+        let mut widget = Node::widget(id, kind.clone(), layer, rect, props);
         widget.parent = parent;
-        widget.style_set = self.widget_style.clone();
+        widget.set_style_set(&self.widget_style);
         let style = self.widget_style.clone();
         self.embed_style_for(&style);
-        let widgets_before = Some(self.doc.widgets.clone());
-        self.doc.widgets.push(widget);
+        let nodes_before = Some(self.doc.nodes.clone());
+        self.doc.nodes.push(widget);
         if self
             .history
-            .commit_multi(&mut self.doc, &[], self.gesture_sel.clone(), widgets_before)
+            .commit_multi(&mut self.doc, &[], self.gesture_sel.clone(), nodes_before)
         {
             self.dirty = true;
         }
@@ -446,23 +447,25 @@ impl App {
     /// Commit a widget resize: the object's rect changes, nothing else. A
     /// no-op resize must not touch history.
     pub(super) fn commit_widget_resize(&mut self, id: u32, r: Rect) {
-        let Some(old_rect) = self.doc.widget(id).map(|w| w.rect) else {
+        let Some(old_rect) = self.doc.node(id).map(|w| w.rect()) else {
             return;
         };
         if r == old_rect {
             return;
         }
-        let widgets_before = Some(self.doc.widgets.clone());
-        if let Some(w) = self.doc.widget_mut(id) {
-            w.rect = Rect::new(r.x, r.y, r.w.max(1), r.h.max(1));
+        let nodes_before = Some(self.doc.nodes.clone());
+        if let Some(w) = self.doc.node_mut(id) {
+            if let Some(rect) = w.rect_mut() {
+                *rect = Rect::new(r.x, r.y, r.w.max(1), r.h.max(1));
+            }
         }
         if self
             .history
-            .commit_multi(&mut self.doc, &[], self.gesture_sel.clone(), widgets_before)
+            .commit_multi(&mut self.doc, &[], self.gesture_sel.clone(), nodes_before)
         {
             self.dirty = true;
         }
-        let Some(rect) = self.doc.widget(id).map(|w| w.rect) else {
+        let Some(rect) = self.doc.node(id).map(|w| w.rect()) else {
             return;
         };
         self.set_sel(Sel::Set(vec![Ent::Widget { id, rect }]));
@@ -493,17 +496,17 @@ impl App {
         let patches = widgets::flatten_patches_with(&self.doc, &ids, self.style_source());
         let mut remove = std::collections::HashSet::new();
         for id in &ids {
-            for member in self.doc.widget_family(*id) {
+            for member in self.doc.node_family(*id) {
                 remove.insert(member);
             }
         }
         let removed = remove.len();
-        let widgets_before = Some(self.doc.widgets.clone());
-        self.doc.widgets.retain(|w| !remove.contains(&w.id));
+        let nodes_before = Some(self.doc.nodes.clone());
+        self.doc.nodes.retain(|w| !remove.contains(&w.id));
         let selection = self.sel.clone();
         if self
             .history
-            .commit_multi(&mut self.doc, &patches, selection, widgets_before)
+            .commit_multi(&mut self.doc, &patches, selection, nodes_before)
         {
             self.dirty = true;
         }
@@ -569,12 +572,16 @@ mod tests {
         let before = app.history.undo_len();
         app.end_stroke();
         assert_eq!(app.history.undo_len(), before + 1, "single entry");
-        assert_eq!(app.doc.widgets.len(), 1);
-        let w = &app.doc.widgets[0];
-        assert_eq!(w.kind, "button");
-        assert_eq!((w.rect.x, w.rect.y, w.rect.w), (0, 0, 12));
+        assert_eq!(app.doc.nodes.len(), 1);
+        let w = &app.doc.nodes[0];
+        assert_eq!(w.kind(), "button");
+        let wr = w.rect();
+        assert_eq!((wr.x, wr.y, wr.w), (0, 0, 12));
         assert_eq!(w.layer, app.doc.active());
-        assert_eq!(w.props.get("label").and_then(PropValue::as_str), Some("OK"));
+        assert_eq!(
+            w.props().and_then(|p| p.get("label")).and_then(PropValue::as_str),
+            Some("OK")
+        );
         // Art is derived, never stored: the layer stays empty.
         assert_eq!(app.doc.cell(0, 0), None);
         let overlays = app.styled_overlays();
@@ -582,7 +589,7 @@ mod tests {
             overlays[app.doc.active()].get(0, 0).map(|c| c.ch),
             Some("[".to_string())
         );
-        assert_eq!(app.history.selection().bbox(), Some(w.rect));
+        assert_eq!(app.history.selection().bbox(), Some(wr));
         assert!(matches!(app.sel.single(), Some(Ent::Widget { .. })));
         // A click (no drag) falls back to the catalog default size, and
         // Shift keeps the kind armed.
@@ -591,7 +598,7 @@ mod tests {
         app2.start_stamp(5, 5, false);
         app2.end_stroke();
         assert_eq!(
-            (app2.doc.widgets[0].rect.w, app2.doc.widgets[0].rect.h),
+            (app2.doc.nodes[0].rect().w, app2.doc.nodes[0].rect().h),
             (9, 1)
         );
         let mut app3 = App::new(test_doc(), None);
@@ -601,9 +608,9 @@ mod tests {
         assert_eq!(app3.pending_widget, Some("toggle".to_string()));
         // Undo removes the object; redo restores it.
         app.undo();
-        assert!(app.doc.widgets.is_empty());
+        assert!(app.doc.nodes.is_empty());
         app.redo();
-        assert_eq!(app.doc.widgets.len(), 1);
+        assert_eq!(app.doc.nodes.len(), 1);
     }
 
     #[test]
@@ -614,20 +621,20 @@ mod tests {
         app.start_stamp(0, 0, false);
         app.update_stroke(7, 0, false);
         app.end_stroke();
-        let r = app.doc.widgets[0].rect;
+        let r = app.doc.nodes[0].rect();
         app.start_stroke(r.x + r.w as i32, r.y + r.h as i32, false);
         app.update_stroke(11, 0, false);
         let undo_before = app.history.undo_len();
         app.end_stroke();
         assert_eq!(app.history.undo_len(), undo_before + 1, "single entry");
-        assert_eq!(app.doc.widgets[0].rect.w, 11);
-        assert_eq!(app.doc.layers[app.doc.active()].layer.len(), 0);
-        let r = app.doc.widgets[0].rect;
+        assert_eq!(app.doc.nodes[0].rect().w, 11);
+        assert_eq!(app.doc.layers[app.doc.active()].cel(0).len(), 0);
+        let r = app.doc.nodes[0].rect();
         app.start_stroke(r.x + 2, r.y, false);
         app.update_stroke(r.x + 4, r.y + 2, false);
         app.end_stroke();
-        assert_eq!((app.doc.widgets[0].rect.x, app.doc.widgets[0].rect.y), (r.x + 2, r.y + 2));
+        assert_eq!((app.doc.nodes[0].rect().x, app.doc.nodes[0].rect().y), (r.x + 2, r.y + 2));
         app.undo();
-        assert_eq!(app.doc.widgets[0].rect, r, "undo restores rect");
+        assert_eq!(app.doc.nodes[0].rect(), r, "undo restores rect");
     }
 }

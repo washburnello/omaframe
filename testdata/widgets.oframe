@@ -1,296 +1,308 @@
 {
-  "version": 3,
+  "version": 4,
   "name": "widget-bake",
   "grid": {
     "w": 24,
     "h": 9
   },
+  "fps": 12,
+  "loop": "once",
+  "frames": [
+    {
+      "ms": 83
+    }
+  ],
   "layers": [
     {
       "name": "wireframe",
       "visible": true,
-      "cells": [
+      "cels": [
+        [
+          {
+            "x": 3,
+            "y": 0,
+            "ch": "─",
+            "fg": "blue",
+            "bg": null
+          },
+          {
+            "x": 4,
+            "y": 0,
+            "ch": "─",
+            "fg": "blue",
+            "bg": null
+          },
+          {
+            "x": 5,
+            "y": 0,
+            "ch": "─",
+            "fg": "blue",
+            "bg": null
+          },
+          {
+            "x": 6,
+            "y": 0,
+            "ch": "─",
+            "fg": "blue",
+            "bg": null
+          },
+          {
+            "x": 7,
+            "y": 0,
+            "ch": "─",
+            "fg": "blue",
+            "bg": null
+          },
+          {
+            "x": 8,
+            "y": 0,
+            "ch": "─",
+            "fg": "blue",
+            "bg": null
+          },
+          {
+            "x": 9,
+            "y": 0,
+            "ch": "─",
+            "fg": "blue",
+            "bg": null
+          },
+          {
+            "x": 14,
+            "y": 0,
+            "ch": "─",
+            "fg": "blue",
+            "bg": null
+          },
+          {
+            "x": 15,
+            "y": 0,
+            "ch": "─",
+            "fg": "blue",
+            "bg": null
+          },
+          {
+            "x": 16,
+            "y": 0,
+            "ch": "─",
+            "fg": "blue",
+            "bg": null
+          },
+          {
+            "x": 5,
+            "y": 4,
+            "ch": "█",
+            "fg": "green",
+            "bg": null
+          },
+          {
+            "x": 6,
+            "y": 4,
+            "ch": "█",
+            "fg": "green",
+            "bg": null
+          },
+          {
+            "x": 7,
+            "y": 4,
+            "ch": "░",
+            "fg": "green",
+            "bg": null
+          },
+          {
+            "x": 8,
+            "y": 4,
+            "ch": "░",
+            "fg": "green",
+            "bg": null
+          },
+          {
+            "x": 9,
+            "y": 4,
+            "ch": "░",
+            "fg": "green",
+            "bg": null
+          },
+          {
+            "x": 10,
+            "y": 4,
+            "ch": "]",
+            "fg": "green",
+            "bg": null
+          }
+        ]
+      ],
+      "nodes": [
         {
+          "id": 1,
+          "type": "widget",
+          "x": 1,
+          "y": 0,
+          "w": 18,
+          "h": 6,
+          "kind": "window",
+          "props": {
+            "border": "rounded",
+            "close": "box",
+            "fg": "blue",
+            "footer": "",
+            "label": "Tools",
+            "padding": 0
+          }
+        },
+        {
+          "id": 2,
+          "type": "widget",
           "x": 3,
-          "y": 0,
-          "ch": "─",
-          "fg": "blue",
-          "bg": null
+          "y": 2,
+          "w": 6,
+          "h": 1,
+          "kind": "button",
+          "props": {
+            "fg": "cyan",
+            "focused": false,
+            "label": "OK",
+            "style": "bracket"
+          }
         },
         {
-          "x": 4,
-          "y": 0,
-          "ch": "─",
-          "fg": "blue",
-          "bg": null
+          "id": 3,
+          "type": "widget",
+          "x": 3,
+          "y": 3,
+          "w": 3,
+          "h": 1,
+          "kind": "checkbox",
+          "props": {
+            "checked": true,
+            "fg": "yellow",
+            "label": "Grid",
+            "style": "checked"
+          }
         },
         {
-          "x": 5,
-          "y": 0,
-          "ch": "─",
-          "fg": "blue",
-          "bg": null
-        },
-        {
-          "x": 6,
-          "y": 0,
-          "ch": "─",
-          "fg": "blue",
-          "bg": null
-        },
-        {
-          "x": 7,
-          "y": 0,
-          "ch": "─",
-          "fg": "blue",
-          "bg": null
-        },
-        {
-          "x": 8,
-          "y": 0,
-          "ch": "─",
-          "fg": "blue",
-          "bg": null
-        },
-        {
-          "x": 9,
-          "y": 0,
-          "ch": "─",
-          "fg": "blue",
-          "bg": null
-        },
-        {
-          "x": 14,
-          "y": 0,
-          "ch": "─",
-          "fg": "blue",
-          "bg": null
-        },
-        {
-          "x": 15,
-          "y": 0,
-          "ch": "─",
-          "fg": "blue",
-          "bg": null
-        },
-        {
-          "x": 16,
-          "y": 0,
-          "ch": "─",
-          "fg": "blue",
-          "bg": null
-        },
-        {
-          "x": 5,
+          "id": 4,
+          "type": "widget",
+          "x": 3,
           "y": 4,
-          "ch": "█",
-          "fg": "green",
-          "bg": null
-        },
-        {
-          "x": 6,
-          "y": 4,
-          "ch": "█",
-          "fg": "green",
-          "bg": null
-        },
-        {
-          "x": 7,
-          "y": 4,
-          "ch": "░",
-          "fg": "green",
-          "bg": null
-        },
-        {
-          "x": 8,
-          "y": 4,
-          "ch": "░",
-          "fg": "green",
-          "bg": null
-        },
-        {
-          "x": 9,
-          "y": 4,
-          "ch": "░",
-          "fg": "green",
-          "bg": null
-        },
-        {
-          "x": 10,
-          "y": 4,
-          "ch": "]",
-          "fg": "green",
-          "bg": null
+          "w": 8,
+          "h": 1,
+          "kind": "progress",
+          "props": {
+            "fg": "green",
+            "label": "inline",
+            "style": "bar",
+            "text": "",
+            "value": 50
+          }
         }
       ]
     },
     {
       "name": "labels",
       "visible": true,
-      "cells": [
-        {
-          "x": 3,
-          "y": 0,
-          "ch": "T",
-          "fg": "foreground",
-          "bg": null
-        },
-        {
-          "x": 4,
-          "y": 0,
-          "ch": "o",
-          "fg": "foreground",
-          "bg": null
-        },
-        {
-          "x": 5,
-          "y": 0,
-          "ch": "o",
-          "fg": "foreground",
-          "bg": null
-        },
-        {
-          "x": 6,
-          "y": 0,
-          "ch": "l",
-          "fg": "foreground",
-          "bg": null
-        },
-        {
-          "x": 7,
-          "y": 0,
-          "ch": "s",
-          "fg": "foreground",
-          "bg": null
-        },
-        {
-          "x": 5,
-          "y": 2,
-          "ch": "O",
-          "fg": "foreground",
-          "bg": null
-        },
-        {
-          "x": 6,
-          "y": 2,
-          "ch": "K",
-          "fg": "foreground",
-          "bg": null
-        },
-        {
-          "x": 7,
-          "y": 3,
-          "ch": "G",
-          "fg": "foreground",
-          "bg": null
-        },
-        {
-          "x": 8,
-          "y": 3,
-          "ch": "r",
-          "fg": "foreground",
-          "bg": null
-        },
-        {
-          "x": 9,
-          "y": 3,
-          "ch": "i",
-          "fg": "foreground",
-          "bg": null
-        },
-        {
-          "x": 10,
-          "y": 3,
-          "ch": "d",
-          "fg": "foreground",
-          "bg": null
-        },
-        {
-          "x": 12,
-          "y": 4,
-          "ch": "5",
-          "fg": "foreground",
-          "bg": null
-        },
-        {
-          "x": 13,
-          "y": 4,
-          "ch": "0",
-          "fg": "foreground",
-          "bg": null
-        },
-        {
-          "x": 14,
-          "y": 4,
-          "ch": "%",
-          "fg": "foreground",
-          "bg": null
-        }
+      "cels": [
+        [
+          {
+            "x": 3,
+            "y": 0,
+            "ch": "T",
+            "fg": "foreground",
+            "bg": null
+          },
+          {
+            "x": 4,
+            "y": 0,
+            "ch": "o",
+            "fg": "foreground",
+            "bg": null
+          },
+          {
+            "x": 5,
+            "y": 0,
+            "ch": "o",
+            "fg": "foreground",
+            "bg": null
+          },
+          {
+            "x": 6,
+            "y": 0,
+            "ch": "l",
+            "fg": "foreground",
+            "bg": null
+          },
+          {
+            "x": 7,
+            "y": 0,
+            "ch": "s",
+            "fg": "foreground",
+            "bg": null
+          },
+          {
+            "x": 5,
+            "y": 2,
+            "ch": "O",
+            "fg": "foreground",
+            "bg": null
+          },
+          {
+            "x": 6,
+            "y": 2,
+            "ch": "K",
+            "fg": "foreground",
+            "bg": null
+          },
+          {
+            "x": 7,
+            "y": 3,
+            "ch": "G",
+            "fg": "foreground",
+            "bg": null
+          },
+          {
+            "x": 8,
+            "y": 3,
+            "ch": "r",
+            "fg": "foreground",
+            "bg": null
+          },
+          {
+            "x": 9,
+            "y": 3,
+            "ch": "i",
+            "fg": "foreground",
+            "bg": null
+          },
+          {
+            "x": 10,
+            "y": 3,
+            "ch": "d",
+            "fg": "foreground",
+            "bg": null
+          },
+          {
+            "x": 12,
+            "y": 4,
+            "ch": "5",
+            "fg": "foreground",
+            "bg": null
+          },
+          {
+            "x": 13,
+            "y": 4,
+            "ch": "0",
+            "fg": "foreground",
+            "bg": null
+          },
+          {
+            "x": 14,
+            "y": 4,
+            "ch": "%",
+            "fg": "foreground",
+            "bg": null
+          }
+        ]
       ]
-    }
-  ],
-  "widgets": [
-    {
-      "id": 1,
-      "kind": "panel",
-      "layer": "wireframe",
-      "x": 1,
-      "y": 0,
-      "w": 18,
-      "h": 6,
-      "props": {
-        "fg": "blue",
-        "label": "Tools",
-        "style": "rounded"
-      },
-      "roles": {}
-    },
-    {
-      "id": 2,
-      "kind": "button",
-      "layer": "wireframe",
-      "x": 3,
-      "y": 2,
-      "w": 6,
-      "h": 1,
-      "props": {
-        "fg": "cyan",
-        "focused": false,
-        "label": "OK",
-        "style": "default"
-      },
-      "roles": {}
-    },
-    {
-      "id": 3,
-      "kind": "checkbox",
-      "layer": "wireframe",
-      "x": 3,
-      "y": 3,
-      "w": 3,
-      "h": 1,
-      "props": {
-        "checked": true,
-        "fg": "yellow",
-        "label": "Grid",
-        "style": "checked"
-      },
-      "roles": {}
-    },
-    {
-      "id": 4,
-      "kind": "progress",
-      "layer": "wireframe",
-      "x": 3,
-      "y": 4,
-      "w": 8,
-      "h": 1,
-      "props": {
-        "fg": "green",
-        "label": "50%",
-        "style": "default"
-      },
-      "roles": {}
     }
   ],
   "preview": {

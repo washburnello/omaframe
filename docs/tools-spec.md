@@ -429,12 +429,13 @@ One gesture pushes at most one entry, at release (or on commit keys).
 
 ## 11. Widgets
 
-A widget is a live object, not paint: `WidgetInstance { id, kind, layer,
-rect, props, roles, parent, style_set }`. Its art is rendered at compose
-time by the kind registry in `src/widgets/`; the model stores no widget
-cells. Paint on the object's layer wins over its art. Undo snapshots the
-whole widget list. `style_set` names the widget style (default `omarchy`);
-the kind's own `style` prop is unrelated shape state.
+A widget is a live object, not paint: a `Node { id, layer, parent, name,
+visible, locked, body: Body::Widget(WidgetBody { kind, rect, props, roles,
+style_set, anim }), cels }`. Its art is rendered at compose time by the kind
+registry in `src/widgets/`; the model stores no widget cells. Paint on the
+object's layer wins over its art. Undo snapshots the whole node list.
+`style_set` names the widget style (default `omarchy`); the kind's own
+`style` prop is unrelated shape state.
 
 ### 11.1 Module layout
 
@@ -596,8 +597,8 @@ cannot be reparented from the inspector in this phase).
 - Field rows: Text and Int edit inline (Int starts empty, digits type,
   Left/Right or the wheel steps within `min..max`); Bool toggles; Enum
   cycles forward and right-click cycles backwards. Each committed change
-  is one `commit_multi` with the pre-change widget list as
-  `widgets_before`.
+  is one `commit_multi` with the pre-change node list as
+  `nodes_before`.
 - List fields (`items (n)`) expand inline. Items edit like Text; record
   columns edit one at a time with Tab, display compactly
   (`New · ^N`, true bools as their column label), and carry a trailing

@@ -1,7 +1,8 @@
 # Model API
 
-The document model in `src/model.rs`: cells, layers, compose, undo,
-unicode width, the `.oframe` schema and text export.
+The document model in `src/model/` (`mod.rs`, `frames.rs`, `node.rs`,
+`history.rs`, `io.rs`, `export.rs`): cells, layers, cels and frames, compose,
+nodes, undo, unicode width, the `.oframe` schema and text export.
 
 ## 1. Core types
 
@@ -39,7 +40,8 @@ pub struct Document {
     pub grid: (u32, u32),        // (w, h); new files default 80x24
     pub layers: Vec<NamedLayer>, // >= 1
     active: usize,               // private; read with active()
-    pub widgets: Vec<WidgetInstance>, // live objects in z-order (§6)
+    pub nodes: Vec<Node>,        // objects in z-order (§6)
+    pub frames: Frames,          // document timeline (§5.1)
     pub styles: BTreeMap<String, Style>, // embedded non-built-in style defs
     pub preview_dark: bool,      // background-surface hint, never cells
     pub palette_tab: String,     // last-active tab id, informative
@@ -49,8 +51,12 @@ pub struct Document {
 pub struct NamedLayer {
     pub name: String,
     pub visible: bool,
-    pub layer: Layer,
+    pub cels: Vec<Cel>,          // one per frame
 }
+
+/// One canvas's content on one frame: its own cells, or a hold.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Cel { #[default] Hold, Own(Layer) }
 ```
 
 `Document::new` creates `Background` / `Frames` / `Text` with `Frames`
@@ -58,6 +64,20 @@ active (index 1). `active` is private: `active()` clamps the reported index,
 `set_active()` clamps the write, and `active_layer()`/`active_layer_mut()`
 never panic. `layers` stays public; every add/remove/reorder path clamps the
 active index through `set_active`.
+
+Layer content is read through cels:
+
+```rust
+impl NamedLayer {
+    pub fn cel(&self, frame: u32) -> &Layer;          // resolves a hold
+    pub fn cel_mut(&mut self, frame: u32) -> &mut Layer; // materializes a hold
+    pub fn cel_source_frame(&self, frame: u32) -> Option<usize>;
+}
+```
+
+The app paints, composes and exports **frame 0** in this phase; a hold at
+index 0 resolves to an empty canvas. Frames (§5.1) exist in the type and the
+file so later phases need no format change.
 
 Validation: `fg` is a theme variable name (`[a-z][a-z0-9_]*`); `bg` is the
 same or transparent (`None`, written as `null`); `ch` is at most one spacing
@@ -72,12 +92,11 @@ impl Layer {
     pub fn get(&self, x: i32, y: i32) -> Option<Cell>;   // None = absent OR transparent
     pub fn get_raw(&self, x: i32, y: i32) -> Option<&Cell>; // markers included
     pub fn set(&mut self, x: i32, y: i32, c: Cell);      // stores verbatim
-    pub fn has(&self, x: i32, y: i32) -> bool;
     pub fn keys(&self) -> impl Iterator<Item = (i32, i32)> + '_;
     pub fn entries(&self) -> impl Iterator<Item = ((i32,i32), Cell)> + '_;
+    pub fn entries_ref(&self) -> impl Iterator<Item = ((i32,i32), &Cell)> + '_;
     pub fn len(&self) -> usize;                         // raw entries, markers incl.
     pub fn clear(&mut self);
-    pub fn compact(&mut self);                          // drop transparent markers
     pub fn set_from(&mut self, other: &Layer);          // merge raw entries
     pub fn apply(&mut self, patch: &Layer) -> Option<Layer>;
 }
@@ -86,7 +105,7 @@ impl Layer {
 `set` stores cells verbatim, including transparent deletion markers, so the
 eraser can build scratch layers this way. Committed layers stay sparse
 because `apply` turns transparent patch values into key removals and load
-drops transparent entries. `get` / `has` / compose filter markers out;
+drops transparent entries. `get` / compose filter markers out;
 `keys` / `entries` / `len` count raw entries.
 
 `apply` is the undo atom: fold `patch` into the layer and return the inverse
@@ -117,22 +136,34 @@ impl Document {
 
 Order: `layers[0]` bottom → top layer → `scratch` topmost. Invisible layers
 are skipped. The first non-transparent cell from the top wins. There are no
-blend modes.
+blend modes. Every layer read goes through its frame-0 cel (`cel(0)`).
 
 Widget art is a derived overlay: `widgets::render(doc)` builds one `Layer`
 per document layer, and `*_with` inserts it under that layer's own cells and
 above the layer beneath (hand paint wins over a widget). The TUI caches the
 overlay on the history generation plus a live resize preview; exporters build
-it per call. Widget art is never stored in `layers`.
+it per call. Widget art is never stored in cels.
 
 ## 5. Undo
 
 ```rust
+/// Which canvas a diff applies to, and on which frame.
+pub enum Owner { Layer(usize), Interior(u32) }
+pub struct CanvasId { pub owner: Owner, pub frame: u32 }
+
+pub enum FramesOp {
+    Timeline { frames: Frames },            // restore this state (self-inverse)
+    Insert { at: usize, frame: Frame },
+    Remove { at: usize, frame: Frame },
+}
+
 pub struct HistoryEntry {
-    pub diffs: Vec<(usize, Layer)>,   // inverse patches, one per touched layer
-    pub selection: Sel,               // pre-gesture selection (same value)
-    pub widgets_before: Option<Vec<WidgetInstance>>,
+    pub diffs: Vec<(CanvasId, Layer)>, // inverse patches, one per touched canvas
+    pub selection: Sel,                // pre-gesture selection (same value)
+    pub nodes_before: Option<Vec<Node>>,
     pub layers_before: Option<(Vec<NamedLayer>, usize)>,
+    pub styles_before: Option<BTreeMap<String, Style>>,
+    pub frames_op: Option<FramesOp>,   // inverse timeline change
 }
 
 pub struct History {
@@ -144,26 +175,33 @@ pub struct History {
 }
 ```
 
-- `commit(doc, patch)` commits to the active layer.
-- `commit_layer(doc, idx, patch, selection)` commits to one layer.
-- `commit_multi(doc, patches, selection, widgets_before)` commits one patch
-  per layer as a single entry (a move can span layers).
-- `commit_full(..., widgets_before)` is the one-layer form and also snapshots
-  the widget list.
+- `commit(doc, patch)` commits to the active layer on frame 0.
+- `commit_layer(doc, idx, patch, selection)` commits to one layer on frame 0.
+- `commit_multi(doc, patches, selection, nodes_before)` commits one patch per
+  layer as a single entry (a move can span layers).
+- `commit_full(..., nodes_before)` is the one-layer form and also snapshots
+  the object list.
 - `commit_structure(doc, layers_before, active_before, selection)` records a
   whole-stack change (layer add/delete/rename/reorder) with an empty diff;
-  `commit_structure_full` also snapshots the widget list (layer delete/reorder
-  remap or drop widgets, so their indices must revert with the stack).
+  `commit_structure_full` also snapshots the object list (layer delete/reorder
+  remap or drop objects, so their indices must revert with the stack).
+- `commit_styles` snapshots the embedded style map (update-from-library).
+- `commit_frames(op, selection)` records a timeline change; the op is its own
+  inverse (`FramesOp::apply` applies and returns the reverse). No op pushes
+  frames yet — the type exists for the timeline phase.
 - `generation()` is the cheap invalidation key for derived state that scans
   the document (the select-tool hover pick); `touch()` bumps it for structural
   toggles that change what is drawn without an undo entry (layer visibility).
+- `CanvasId` resolve: `Owner::Layer(i)` reads `layers[i].cel_mut(frame)`,
+  `Owner::Interior(id)` reads `node(id).cel_mut(frame)`. An entry whose canvas
+  vanished stays on the stack and the undo reports false.
 
-Rules: an entry is pushed only when the diff is non-empty — except a widget
+Rules: an entry is pushed only when the diff is non-empty — except an object
 change with identical cells, which still needs an entry. Any commit clears
 redo, even a no-op one. The stack is truncated to 50 (`drain(..len-50)`).
-Undo restores the captured selection, widgets and stack. `selection` is a
-`Sel` (a set of entities/loose cells, see `tools-spec.md` §7), so a set never
-widens into its bbox across an undo.
+Undo restores the captured selection, objects, stack, styles and timeline.
+`selection` is a `Sel` (a set of entities/loose cells, see
+`tools-spec.md` §7), so a set never widens into its bbox across an undo.
 
 ```rust
 pub enum Sel { None, Set(Vec<Ent>) }
@@ -176,19 +214,56 @@ pub enum Ent {
 }
 ```
 
-## 6. Widgets
+## 5.1 Timeline
 
 ```rust
-pub struct WidgetInstance {
-    pub id: u32,                          // stable, unique in the doc
-    pub kind: String,                     // registry key ("button", "window", …)
-    pub layer: usize,                     // runtime index; persisted by name
+pub enum LoopMode { Once, Loop, PingPong }       // "once" | "loop" | "pingpong"
+pub struct Frame { pub ms: u32, pub name: String }
+pub struct Frames { pub list: Vec<Frame>, pub fps: u32, pub loop_mode: LoopMode }
+```
+
+`Frames::default()` is one frame at `1000/12 = 83 ms`, 12 fps, loop once. A
+cel holds (reuses the nearest earlier `Own` cel); a hold at frame 0 resolves
+to an empty canvas. The loader pads a short `cels` list with holds and
+truncates a long one, reporting it as a load warning rather than failing.
+`load_json` / `load_file` discard warnings; `load_json_with_warnings` /
+`load_file_with_warnings` return them (the CLI prints them to stderr).
+
+## 6. Objects and widgets
+
+```rust
+pub struct Node {
+    pub id: u32,               // stable, unique across the doc (>= 1)
+    pub layer: usize,          // runtime index; the file nests by layer
+    pub parent: Option<u32>,   // runtime id; the file nests by array position
+    pub name: String,
+    pub visible: bool,
+    pub locked: bool,
+    pub body: Body,
+    pub cels: Vec<Cel>,        // interior canvases (empty in P1)
+}
+
+pub enum Body {
+    Folder,
+    Box  { rect: Rect, style: String },
+    Oval { rect: Rect, style: String },
+    Line { ends: [LineEnd; 2], arrow: bool, style: String, route: Route },
+    Widget(WidgetBody),
+}
+
+pub struct WidgetBody {
+    pub kind: String,                        // registry key ("button", …)
     pub rect: Rect,
     pub props: BTreeMap<String, PropValue>,  // kind fields + fg/bg
     pub roles: BTreeMap<String, String>,     // role -> theme-name overrides
-    pub parent: Option<u32>,                 // container id; must precede it
-    pub style_set: String,                   // widget style name; "omarchy" default
+    pub style_set: String,                   // style name; "omarchy" default
+    pub anim: Tracks,                        // property keyframes
 }
+
+pub struct Tracks { pub props: BTreeMap<String, Track> }
+pub struct Track { pub keys: Vec<Keyframe>, pub interp: Interp }
+pub struct Keyframe { pub frame: u32, pub value: PropValue }
+pub enum Interp { Hold, Linear }
 
 pub enum PropValue {
     Bool(bool),
@@ -199,9 +274,21 @@ pub enum PropValue {
 }
 ```
 
-Widgets are live objects in `widgets[]`, in z-order (a child always follows
-its parent). Their art is rendered at compose time from the kind registry in
-`src/widgets/` and is never written into layers.
+Objects live in `Document::nodes`, flat, in z-order: a child always follows
+its parent (preorder). The file nests them instead — a layer's `nodes` array
+holds its roots, and each object's `nodes` array holds its children. Ids are
+unique across shapes, folders and widgets; `Document::node(id)` /
+`node_mut(id)` / `next_node_id()` and `node_depth` / `node_descendants` /
+`node_family` work on that one space. `Node::widget_body()` /
+`widget_body_mut()` are the typed access into a widget; `kind()`, `rect()`,
+`props()`, `roles()`, `style_set()`, `tracks()` and the `prop`/`text`/`flag`/
+`int` readers are conveniences that answer for widget nodes and are empty /
+zero for the rest. Coordinates are absolute today; body rects are the
+projection used at runtime, so parent-interior-local coordinates can land
+without changing the file format.
+
+Widgets are live objects. Their art is rendered at compose time from the kind
+registry in `src/widgets/` and is never written into cels.
 
 - **Kinds.** The 24-kind kit: `window`, `dialog`, `tabs`, `group` (containers);
   `list`, `table`, `tree`, `menu`, `menubar`, `statusbar`, `keyhints`,
@@ -241,27 +328,32 @@ its parent). Their art is rendered at compose time from the kind registry in
   path; `widgets::render` is the hermetic document path.
 - History entries also snapshot `styles_before` for the
   `update widget styles from library` action (`History::commit_styles`).
-- A stamp creates one instance on the active layer and, when a container
+- A stamp creates one widget node on the active layer and, when a container
   (`window`, `dialog`, `tabs`, `group`) on that layer fully contains its rect,
-  sets `parent` to the innermost such container. One undo entry.
+  sets `parent` to the innermost such container. One undo entry. Saving
+  nests the node under that parent.
 - Moving a selected widget translates its rect and every descendant's rect in
   the same entry. Resizing changes only the object's rect (a parent's frame
   re-renders; children keep absolute rects). Single-row kinds resize
   horizontally only.
 - Deleting or flattening a parent takes its whole family with it.
-- `widgets::flatten_patches` bakes art into layer cells; the editor commits
-  those patches and the widget-list snapshot as one entry, so undo restores
-  both. The CLI exposes the same operation as `--flatten`.
+- `widgets::flatten_patches` bakes art into the layer's frame-0 cel; the
+  editor commits those patches and the object-list snapshot as one entry, so
+  undo restores both. The CLI exposes the same operation as `--flatten`.
 - The eraser only deletes layer cells; widget art survives and the status line
   suggests selecting and deleting or flattening.
 - `Ent::Widget { id, rect }` references the stable id, so undo/redo and
   pruning can never point at a shifted Vec index. A pick resolves the
   innermost widget (deepest child, newest on a tie) on a visible layer.
-- Zero-size widgets and duplicate ids are loud load errors; a `parent` that
-  does not precede its child is one too.
+- Zero-size box/oval/widget bodies, duplicate ids and id 0 are loud load
+  errors. A v3 `parent` that does not precede its child is one too; v4
+  nesting makes parentage structural (children are inside their parent).
 - Rendering clamps `w`/`h` at `MAX_BAKE_DIM` (256) and caps list walks, so a
   hostile rect or list cannot allocate or loop without bound; 1×1 and huge
   rects render without panicking.
+- Shapes are typed, loaded and saved, but no tool creates them yet and none
+  render: a `box`/`oval`/`line` node in a file contributes no cells until the
+  shape phase.
 
 ## 7. Unicode width
 
@@ -280,29 +372,39 @@ its parent). Their art is rendered at compose time from the kind registry in
 
 ```jsonc
 {
-  "version": 3,
+  "version": 4,
   "name": "settings-screen",
   "grid": { "w": 80, "h": 24 },
-  "layers": [
-    { "name": "Background", "visible": true, "cells": [] },
-    { "name": "Frames", "visible": true,
-      "cells": [{ "x": 2, "y": 1, "ch": "╭", "fg": "blue", "bg": null }] },
-    { "name": "Text", "visible": true, "cells": [] }
+  "fps": 12,
+  "loop": "once",
+  "frames": [
+    { "ms": 500, "name": "empty" },
+    { "ms": 500 }
   ],
-  "widgets": [
-    { "id": 1, "kind": "window", "layer": "Frames", "x": 2, "y": 1,
-      "w": 40, "h": 12,
-      "props": { "label": "Settings", "border": "rounded", "fg": "blue" },
-      "roles": {} },
-    { "id": 2, "kind": "button", "layer": "Frames", "x": 4, "y": 3,
-      "w": 8, "h": 1,
-      "props": { "label": "OK", "style": "bracket", "fg": "foreground",
-                 "focused": false },
-      "roles": {}, "parent": 1 },
-    { "id": 3, "kind": "list", "layer": "Frames", "x": 4, "y": 5,
-      "w": 20, "h": 5,
-      "props": { "items": ["Alpha", "Beta", "Gamma"], "selected": 1 },
-      "roles": { "selected_bg": "green" }, "parent": 1 }
+  "layers": [
+    { "name": "Background", "visible": true,
+      "cels": [ [ /* cells of frame 0 */ ], "hold" ] },
+    { "name": "Frames", "visible": true,
+      "cels": [ "hold", [ /* cells of frame 1 */ ] ],
+      "nodes": [
+        { "type": "folder", "id": 10, "name": "Form", "nodes": [
+          { "type": "box", "id": 11, "x": 2, "y": 1, "w": 40, "h": 12,
+            "style": "rounded" },
+          { "type": "widget", "id": 12, "kind": "window",
+            "x": 2, "y": 1, "w": 40, "h": 12,
+            "props": { "label": "Settings", "border": "rounded" },
+            "nodes": [
+              { "type": "widget", "id": 13, "kind": "button",
+                "x": 4, "y": 3, "w": 8, "h": 1,
+                "props": { "label": "OK", "style": "bracket" },
+                "roles": {},
+                "anim": { "focused": {
+                  "keys": [ { "frame": 0, "value": false },
+                            { "frame": 1, "value": true } ] } } }
+            ] }
+        ] }
+      ] },
+    { "name": "Text", "visible": true, "cels": [ [ /* cells */ ], "hold" ] }
   ],
   "preview": { "dark": true },
   "paletteTab": "basic",
@@ -312,40 +414,55 @@ its parent). Their art is rendered at compose time from the kind registry in
 
 Field rules:
 
-- `version` is `3` when written; `1`, `2` and `3` load. A v1 file's integer
-  colour slots convert to exact theme names on load. v1/v2 widgets migrate to
-  live objects: the historic bake is compared cell-by-cell against every
-  layer, the best-matching layer is chosen (lowest index on a tie), only cells
-  that still equal the bake are removed (hand edits stay as paint) and the
-  matched art's colours become `props.fg`/`bg`. Any other version is a loud
-  error.
+- `version` is `4` when written; `1`–`3` load. A v1 file's integer colour
+  slots convert to exact theme names. v1/v2 widgets migrate to live objects
+  first: the historic bake is compared cell-by-cell against every layer, the
+  best-matching layer is chosen (lowest index on a tie), only cells that still
+  equal the bake are removed (hand edits stay as paint) and the matched art's
+  colours become `props.fg`/`bg`. v1–v3 then take the v3 path: flat
+  `layers[].cells` become `cels[0]`, the `widgets` list becomes widget nodes on
+  the same layers in the same z-order, and `frames` is absent so the document
+  has one frame. Any other version is a loud error.
 - `grid.w`/`grid.h` must be at least 1. `500×200` is an advisory soft cap
   only: larger grids load and clip at render.
-- `fg` is a theme variable name; `bg` is a theme variable name or `null` for
-  transparent. v1 integer slots `0–15` and `bg: -1` are legacy-on-read only.
-  Hex colours are rejected (theme colours resolve live, so a frozen value has
-  no faithful match). Invalid colours and multi-character cells are loud
-  errors.
-- `cells` order is insignificant except that duplicate `(x, y)` and
+- `fps` defaults to 12 (a stored 0 reads as 12); `loop` defaults to `once`
+  and rejects unknown spellings; `frames` absent means one frame of
+  `1000/fps` ms. A frame whose `ms` is 0 reads as the nominal duration.
+- `cels` is one entry per frame: either a cell array or the string `"hold"`.
+  Short lists pad with holds; extra entries are truncated; both are reported
+  as load warnings, never failures. Any other string is a loud error.
+- Cells: `fg` is a theme variable name; `bg` is a theme variable name or
+  `null` for transparent. v1 integer slots `0–15` and `bg: -1` are
+  legacy-on-read only. Hex colours are rejected (theme colours resolve live,
+  so a frozen value has no faithful match). Invalid colours and
+  multi-character cells are loud errors.
+- Cell order within a cel is insignificant except that duplicate `(x, y)` and
   overlapping wide anchors resolve last-wins in file order. Transparent and
   zero-width entries are dropped on load (they compose as absent).
-- `widgets` is optional (default `[]`). Each entry is `{id, kind, layer, x, y,
-  w, h, props?, roles?, parent?, style_set?}`; `layer` is a layer name, ids
-  must be unique, `parent` must refer to an earlier entry, and `fg`/`bg` props
-  must be theme names. `style_set` names a widget style (absent = `omarchy`);
-  it is unrelated to the kind's `style` prop. `styles` is an optional map of
-  full style definitions for the non-built-in styles the document uses; embedded
-  copies are document truth and take precedence over the user library.
-  `props` are validated and defaulted against the kind's field schema
-  on load (missing → default, wrong type → default, ints clamp); list fields
-  are JSON arrays of strings/ints or of records (objects). `roles` maps role
-  names to theme names. `preview` and `paletteTab` are optional hints.
-  `activeLayer` is optional (absent means the top layer; out-of-range clamps
-  to the top; saves always write it).
+- `nodes` is optional per layer/object. Ids are unique across the whole
+  document and must be >= 1; nesting is parentage, so a parent always precedes
+  its descendants. Box/oval/widget bodies need `x,y,w,h` (at least 1x1);
+  lines need `a`,`b`; widgets need `kind`. `style` names a shape glyph set
+  (`light` default); `route` is `orthogonal` (default) or `straight`.
+- Widget nodes: `props` are validated and defaulted against the kind's field
+  schema on load (missing → default, wrong type → default, ints clamp); list
+  fields are JSON arrays of strings/ints or of records (objects). `roles` maps
+  role names to theme names. `style_set` names a widget style (absent =
+  `omarchy`); it is unrelated to the kind's `style` prop. `anim` maps a
+  property to `{keys, interp}`; keys sort by frame on load. `cels` on a node
+  is its interior, same grammar as a layer's.
+- `styles` is an optional map of full style definitions for the non-built-in
+  styles the document uses; embedded copies are document truth and take
+  precedence over the user library. `preview` and `paletteTab` are optional
+  hints. `activeLayer` is optional (absent means the top layer; out-of-range
+  clamps to the top; saves always write it).
 - Unknown top-level keys are ignored for forward compatibility.
 - Out-of-grid and negative coordinates are preserved on load; the viewport
   clips at render. Nothing is clamped into the grid.
-- Writes are canonical: schema field order, cells sorted by `(y, x)`.
+- Writes are canonical: schema field order, cells sorted by `(y, x)`, one cel
+  per frame, objects nested under their parent.
+
+`omaframe-export --convert` loads any readable version and writes v4.
 
 File ops are explicit save anywhere (menu Save / Save As); there is
 no autosave. The `.oframe` extension is enforced before reading.
@@ -354,6 +471,7 @@ no autosave. The `.oframe` extension is enforced before reading.
 
 The canvas is infinite: the export frame is `Document.grid` expanded to the
 content bounds (stored cells plus rendered widget art), never shrunk below it.
+Exports compose frame 0 only.
 
 - `.txt` (`export_txt`): for each row in the frame, compose each column
   (`None` → space), emit nothing for a wide char's continuation guard, trim

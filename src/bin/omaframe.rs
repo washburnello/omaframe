@@ -40,7 +40,7 @@ fn usage() -> String {
         "  --flatten      bake every widget into its layer and write the",
         "                 resulting .oframe JSON (no text export).",
         "  --convert      load and rewrite the canonically formatted .oframe",
-        "                 JSON (upgrades v1/v2 to v3; no text export).",
+        "                 JSON (upgrades v1/v2/v3 to v4; no text export).",
         "  --to OUT       write output to OUT instead of stdout.",
         "  --selection x,y,w,h  export only a rect (unbounded canvas).",
         "  --copy         also pipe output through the clipboard backend.",
@@ -214,8 +214,11 @@ pub fn run(args: &[String]) -> Result<RunResult, String> {
         return Err(format!("bad --export {export_fmt:?} (want txt|md|ansi)"));
     }
 
-    let mut doc =
-        model::load_file(&open_path).map_err(|e| format!("cannot load {open_path}: {e}"))?;
+    let (mut doc, warnings) = model::load_file_with_warnings(&open_path)
+        .map_err(|e| format!("cannot load {open_path}: {e}"))?;
+    for warning in &warnings {
+        eprintln!("omaframe: {open_path}: {warning}");
+    }
     if flatten || convert {
         if flatten {
             omaframe::widgets::flatten_doc(&mut doc);

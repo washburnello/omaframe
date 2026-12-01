@@ -22,10 +22,11 @@ pub enum EditItem {
     SwapPots,
     TogglePreview,
     UpdateStyles,
+    RenameFile,
 }
 
 /// Dropdown rows in display order. Render and hit-testing share it.
-pub const EDIT_ITEMS: [EditItem; 16] = [
+pub const EDIT_ITEMS: [EditItem; 17] = [
     EditItem::Undo,
     EditItem::Redo,
     EditItem::Cut,
@@ -42,6 +43,7 @@ pub const EDIT_ITEMS: [EditItem; 16] = [
     EditItem::SwapPots,
     EditItem::TogglePreview,
     EditItem::UpdateStyles,
+    EditItem::RenameFile,
 ];
 
 impl EditItem {
@@ -63,6 +65,7 @@ impl EditItem {
             EditItem::SwapPots => "Swap pots",
             EditItem::TogglePreview => "Toggle preview light/dark",
             EditItem::UpdateStyles => "Update styles from library",
+            EditItem::RenameFile => "Rename file on disk…",
         }
     }
 
@@ -76,6 +79,7 @@ impl EditItem {
             EditItem::Paste => true,
             EditItem::SelectAll => omaframe::model::content_bounds(&app.doc).is_some(),
             EditItem::SaveSelectionAsWidget | EditItem::Flatten => !app.sel.is_empty(),
+            EditItem::RenameFile => app.file_path.is_some(),
             EditItem::Divider => false,
             _ => true,
         }
@@ -133,6 +137,7 @@ impl App {
             EditItem::SwapPots => self.swap_pots(),
             EditItem::TogglePreview => self.toggle_preview(),
             EditItem::UpdateStyles => self.update_styles_from_library(),
+            EditItem::RenameFile => self.title_begin_rename(),
             EditItem::Divider => {}
         }
     }

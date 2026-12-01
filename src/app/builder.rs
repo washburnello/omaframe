@@ -9,7 +9,7 @@
 
 use std::time::Instant;
 
-use omaframe::model::{Cell, Document, History, Layer, NamedLayer, Rect, Sel};
+use omaframe::model::{Cel, Cell, Document, History, Layer, NamedLayer, Rect, Sel};
 use omaframe::widgets::{
     self, freeform, style, FreeformCell, FreeformDef, FreeformSize, FreeformSlot, SlotAlign,
 };
@@ -215,12 +215,12 @@ impl App {
             NamedLayer {
                 name: ART_LAYER.to_string(),
                 visible: true,
-                layer: art,
+                cels: vec![Cel::Own(art)],
             },
             NamedLayer {
                 name: GUIDE_LAYER.to_string(),
                 visible: true,
-                layer: guides,
+                cels: vec![Cel::Own(guides)],
             },
         ];
         doc.set_active(0);
@@ -293,7 +293,7 @@ impl App {
             .layers
             .iter()
             .find(|l| l.name == ART_LAYER)
-            .map(|l| &l.layer)?;
+            .map(|l| l.cel(0))?;
         let mut x0 = i32::MAX;
         let mut y0 = i32::MAX;
         let mut x1 = i32::MIN;
@@ -719,7 +719,7 @@ impl App {
             .layers
             .iter()
             .find(|l| l.name == ART_LAYER)
-            .map(|l| &l.layer)?;
+            .map(|l| l.cel(0))?;
         let mut x0 = i32::MAX;
         let mut y0 = i32::MAX;
         let mut x1 = i32::MIN;

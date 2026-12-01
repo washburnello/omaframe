@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use crate::model::{Cell, Layer, LegacyWidget, NamedLayer, PaintColor, PropValue, WidgetInstance};
+use crate::model::{Cell, Layer, LegacyWidget, NamedLayer, Node, PaintColor, PropValue};
 
 use super::cellbuf::fit_line;
 use super::schema;
@@ -220,7 +220,7 @@ pub(crate) fn migrate_legacy(
     active: usize,
     legacy: &[LegacyWidget],
     first_id: u32,
-) -> Vec<WidgetInstance> {
+) -> Vec<Node> {
     let mut out = Vec::new();
     for (next_id, old) in (first_id..).zip(legacy.iter()) {
         let bake = legacy_bake(
@@ -238,7 +238,7 @@ pub(crate) fn migrate_legacy(
                 let score = cells
                     .iter()
                     .filter(|((dx, dy), c)| {
-                        nl.layer
+                        nl.cel(0)
                             .get(old.rect.x + dx, old.rect.y + dy)
                             .is_some_and(|lc| lc.ch == c.ch)
                     })
@@ -258,7 +258,7 @@ pub(crate) fn migrate_legacy(
             let mut first: Option<(PaintColor, Option<PaintColor>)> = None;
             for ((dx, dy), baked) in cells {
                 let (x, y) = (old.rect.x + dx, old.rect.y + dy);
-                if let Some(live) = nl.layer.get(x, y) {
+                if let Some(live) = nl.cel(0).get(x, y) {
                     if live.ch == baked.ch {
                         erase.set(x, y, Cell::erased());
                         if first.is_none() {
@@ -272,11 +272,11 @@ pub(crate) fn migrate_legacy(
                 bg = b;
             }
             if !erase.is_empty() {
-                nl.layer.apply(&erase);
+                nl.cel_mut(0).apply(&erase);
             }
         }
         let (kind, props) = legacy_props(&old.kind, &old.label, &old.style, &fg, bg.as_ref());
-        out.push(WidgetInstance::new(next_id, kind, layer, old.rect, props));
+        out.push(Node::widget(next_id, kind, layer, old.rect, props));
     }
     out
 }

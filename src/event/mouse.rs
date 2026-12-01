@@ -291,6 +291,7 @@ pub(crate) fn handle_mouse(
             app.resize_hover = areas
                 .resize_at(col, row)
                 .filter(|_| ui::hit_layer_reorder(areas, col, row).is_none());
+            app.file_hover = ui::hit_file_row(areas, app, col, row).is_some();
             if app.is_drawing() || app.is_text_session() {
                 app.hover_alt = alt;
                 return;
@@ -314,6 +315,47 @@ pub(crate) fn handle_mouse(
     }
 }
 
+/// Left press on the File row (the editable title). The name opens the name
+/// field (Save As), the dim folder opens the folder field, `create folder`
+/// makes a missing folder, and the template/builder modes run their rename.
+/// True when the row owned the click.
+fn handle_file_row_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) -> bool {
+    let Some(hit) = ui::hit_file_row(areas, app, col, row) else {
+        return false;
+    };
+    if hit == ui::FileRowHit::CreateFolder {
+        app.title_create_folder();
+        return true;
+    }
+    // A click inside the live field keeps the editor (the title is the field).
+    if app.title_edit_active() {
+        return true;
+    }
+    if app.template.is_some() {
+        if !app.style_edit_active() {
+            app.template_save_as_request();
+        }
+        return true;
+    }
+    if app.builder.is_some() {
+        if let Some(b) = app.builder.as_mut() {
+            b.edit = Some(crate::app::BuilderEdit {
+                kind: crate::app::BuilderEditKind::Name,
+                buffer: b.name.clone(),
+                suggested: false,
+                slot: None,
+                rect: None,
+            });
+        }
+        return true;
+    }
+    match hit {
+        ui::FileRowHit::Dir => app.title_begin_folder(),
+        ui::FileRowHit::Name | ui::FileRowHit::CreateFolder => app.title_begin_name(),
+    }
+    true
+}
+
 /// Left press, in precedence order. Each panel handler reports whether it
 /// owned the click, so the first hit wins and canvas comes last.
 fn handle_left_down(
@@ -334,6 +376,11 @@ fn handle_left_down(
         app.resize_press(edge);
         return;
     }
+    if handle_file_row_click(app, areas, col, row) {
+        return;
+    }
+    // A press anywhere else cancels a live File-row edit.
+    app.title_cancel();
     if let Some(action) = ui::hit_menu(areas, col, row) {
         menu_action(app, action);
         return;
@@ -537,8 +584,7 @@ fn handle_canvas_click(    app: &mut App,
     row: u16,
     shift: bool,
     alt: bool,
-) {
-    if app.template.is_some() {
+) {    if app.template.is_some() {
         app.set_template_hover(Some(pos));
     }
     if app.tool == Tool::Pan {
@@ -1023,7 +1069,7 @@ mod tests {
         let mut app = dirty_app(Some(root.join("m.oframe")));
         app.new_file_request();
         assert!(app.unsaved.is_some());
-        let u = ui::unsaved_layout(term).expect("fits");
+        let u = ui::unsaved_layout(term, app.dirty).expect("fits");
         let areas = ui::compute_layout_mode(term, app.doc.layers.len(), app.palette_tab, app.builder_active());
         handle_mouse(
             &mut app,
@@ -1031,7 +1077,9 @@ mod tests {
             term,
             mouse(MouseEventKind::Down(MouseButton::Left), 0, 0),
         );
-        assert!(app.unsaved.is_some(), "outside the buttons does nothing");
+        assert!(app.unsaved.is_none(), "click-away cancels the choice");
+        assert!(app.dirty, "cancelling keeps the work");
+        app.new_file_request();
         handle_mouse(
             &mut app,
             &areas,

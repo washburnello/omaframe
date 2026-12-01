@@ -1,19 +1,19 @@
 //! Widget objects: registry-driven live rendering plus legacy migration.
 //!
-//! A widget is a [`WidgetInstance`] in [`Document::widgets`]; its art is built
-//! at compose time, never stored in layers. [`render`] derives one overlay
-//! layer per document layer (a child's art wins over its parent's because the
-//! widget list is z-ordered). Hand paint on a layer always wins over that
-//! layer's overlay.
+//! A widget is a [`Node`] with a `Body::Widget` in [`Document::nodes`]; its
+//! art is built at compose time, never stored in layers. [`render`] derives
+//! one overlay layer per document layer (a child's art wins over its parent's
+//! because the node list is z-ordered). Hand paint on a layer always wins over
+//! that layer's overlay.
 //!
 //! Kinds are declared in [`kinds`] with their field schema ([`schema`]),
 //! glyph/role skin ([`skin`]) and render function. Kind state lives in
-//! [`WidgetInstance::props`]; colour roles resolve instance `roles` → skin
+//! [`WidgetBody::props`]; colour roles resolve instance `roles` → skin
 //! roles → style roles → kind defaults.
 //!
 //! v1/v2 files stored widget art as layer cells. [`migrate_legacy`] bakes the
 //! old shape again, finds the layer holding that art, deletes only cells that
-//! still match and turns each record into an instance.
+//! still match and turns each record into a node.
 
 mod cellbuf;
 pub mod freeform;
@@ -26,7 +26,7 @@ pub mod template;
 
 use std::collections::{BTreeMap, HashSet};
 
-use crate::model::{Cell, Document, Layer, PaintColor, PropValue, Rect, WidgetInstance};
+use crate::model::{Cell, Document, Layer, Node, PaintColor, PropValue, Rect, WidgetBody};
 
 use cellbuf::{Border, CellBuf};
 use skin::Skin;
@@ -68,7 +68,7 @@ pub(super) fn spinner_interval_ms(preset: &str) -> u64 {
 /// True when this input's render actually paints the caret: a placeholder
 /// hides it in every style but `fill`, so such a field would tick without
 /// changing.
-fn input_paints_caret(widget: &WidgetInstance) -> bool {
+fn input_paints_caret(widget: &Node) -> bool {
     if widget.text("style").unwrap_or("fill") == "fill" {
         return true;
     }
@@ -78,8 +78,8 @@ fn input_paints_caret(widget: &WidgetInstance) -> bool {
 /// Live motion step of one widget (ms): the spinner's glyph interval, or the
 /// caret blink half-period for a focused input that shows a cursor. `None`
 /// for every kind that renders the same at every instant.
-pub fn animation_step_ms(widget: &WidgetInstance) -> Option<u64> {
-    match widget.kind.as_str() {
+pub fn animation_step_ms(widget: &Node) -> Option<u64> {
+    match widget.kind() {
         "spinner" => Some(spinner_interval_ms(widget.text("preset").unwrap_or(""))),
         "input"
             if widget.flag("cursor").unwrap_or(false)
@@ -96,9 +96,10 @@ pub fn animation_step_ms(widget: &WidgetInstance) -> Option<u64> {
 /// when the document renders the same at every instant. Hidden layers do not
 /// tick: their art never reaches the screen.
 pub fn document_animation_step(doc: &Document) -> Option<u64> {
-    doc.widgets
+    doc.nodes
         .iter()
-        .filter(|w| doc.layers.get(w.layer).is_some_and(|l| l.visible))
+        .filter(|n| n.is_widget() && n.visible)
+        .filter(|n| doc.layers.get(n.layer).is_some_and(|l| l.visible))
         .filter_map(animation_step_ms)
         .min()
 }
@@ -622,12 +623,12 @@ pub fn kind_roles(kind: &str) -> Vec<&'static str> {
 
 /// Resolved theme name for one role: instance `roles` → `props.fg` for body
 /// text → kind skin → style roles → kind default → `foreground`.
-pub fn role_name(widget: &WidgetInstance, role: &str) -> String {
+pub fn role_name(widget: &WidgetBody, role: &str) -> String {
     role_name_in(widget, default_style(), role)
 }
 
 /// [`role_name`] against an explicit resolved style.
-pub fn role_name_in(widget: &WidgetInstance, style: &Style, role: &str) -> String {
+pub fn role_name_in(widget: &WidgetBody, style: &Style, role: &str) -> String {
     if let Some(name) = widget.roles.get(role) {
         return name.clone();
     }
@@ -763,57 +764,61 @@ pub fn cells_with_prov(
     buf.into_parts()
 }
 
-/// One widget's absolute cells at its current rect (default style).
-pub fn widget_cells(widget: &WidgetInstance) -> Vec<((i32, i32), Cell)> {
+/// One widget node's absolute cells at its current rect (default style).
+/// Non-widget nodes render nothing.
+pub fn widget_cells(widget: &Node) -> Vec<((i32, i32), Cell)> {
     widget_cells_styled(widget, default_style())
 }
 
 /// [`widget_cells`] resolved through a document style source.
-pub fn widget_cells_with(widget: &WidgetInstance, source: StyleSource<'_>) -> Vec<((i32, i32), Cell)> {
+pub fn widget_cells_with(widget: &Node, source: StyleSource<'_>) -> Vec<((i32, i32), Cell)> {
     widget_cells_styled(widget, source.for_widget(widget))
 }
 
 /// [`widget_cells`] with an explicit style and the instance's role overrides.
-pub fn widget_cells_styled(widget: &WidgetInstance, style: &Style) -> Vec<((i32, i32), Cell)> {
+pub fn widget_cells_styled(widget: &Node, style: &Style) -> Vec<((i32, i32), Cell)> {
     widget_cells_styled_anim(widget, style, None)
 }
 
 /// [`widget_cells_styled`] with a live clock. Only animated kinds look
 /// different; every other kind renders exactly as the static path.
 pub fn widget_cells_styled_anim(
-    widget: &WidgetInstance,
+    widget: &Node,
     style: &Style,
     anim: Option<Anim>,
 ) -> Vec<((i32, i32), Cell)> {
-    if style.freeform(&widget.kind).is_some() {
-        let (w, h) = (widget.rect.w, widget.rect.h);
-        return cells_for_style(&widget.kind, w, h, &widget.props, style)
+    let Some(body) = widget.widget_body() else {
+        return Vec::new();
+    };
+    let rect = body.rect;
+    if style.freeform(&body.kind).is_some() {
+        return cells_for_style(&body.kind, rect.w, rect.h, &body.props, style)
             .into_iter()
             .map(|((dx, dy), c)| {
                 (
                     (
-                        widget.rect.x.saturating_add(dx),
-                        widget.rect.y.saturating_add(dy),
+                        rect.x.saturating_add(dx),
+                        rect.y.saturating_add(dy),
                     ),
                     c,
                 )
             })
             .collect();
     }
-    let Some(entry) = kind_for(&widget.kind) else {
+    let Some(entry) = kind_for(&body.kind) else {
         return Vec::new();
     };
-    let mut props = widget.props.clone();
-    schema::normalize_props(&widget.kind, &mut props);
+    let mut props = body.props.clone();
+    schema::normalize_props(&body.kind, &mut props);
     let fallback = Skin::default();
-    let skin = style.skin(&widget.kind).unwrap_or(&fallback);
+    let skin = style.skin(&body.kind).unwrap_or(&fallback);
     let ctx = RenderCtx {
         kind: entry.key,
-        w: widget.rect.w.clamp(1, MAX_BAKE_DIM) as usize,
-        h: widget.rect.h.clamp(1, MAX_BAKE_DIM) as usize,
+        w: rect.w.clamp(1, MAX_BAKE_DIM) as usize,
+        h: rect.h.clamp(1, MAX_BAKE_DIM) as usize,
         anim,
         props: &props,
-        roles: &widget.roles,
+        roles: &body.roles,
         skin,
         style_roles: &style.roles,
         kind_roles: entry.roles,
@@ -825,8 +830,8 @@ pub fn widget_cells_styled_anim(
         .map(|((dx, dy), c)| {
             (
                 (
-                    widget.rect.x.saturating_add(dx),
-                    widget.rect.y.saturating_add(dy),
+                    rect.x.saturating_add(dx),
+                    rect.y.saturating_add(dy),
                 ),
                 c,
             )
@@ -885,7 +890,7 @@ pub fn render_with_library_anim(
 /// [`render`] with an explicit style for every widget (legacy call shape).
 pub fn render_styled(doc: &Document, style: &Style) -> Vec<Layer> {
     let mut layers = vec![Layer::new(); doc.layers.len()];
-    for widget in &doc.widgets {
+    for widget in doc.nodes.iter().filter(|n| n.is_widget() && n.visible) {
         let Some(target) = layers.get_mut(widget.layer) else {
             continue;
         };
@@ -913,18 +918,18 @@ pub fn render_with_source_anim(
     anim: Option<Anim>,
 ) -> Vec<Layer> {
     let mut layers = vec![Layer::new(); doc.layers.len()];
-    for widget in &doc.widgets {
+    for widget in doc.nodes.iter().filter(|n| n.is_widget() && n.visible) {
         let rect = preview
             .iter()
             .find(|(id, _)| *id == widget.id)
-            .map_or(widget.rect, |(_, r)| *r);
+            .map_or_else(|| widget.rect(), |(_, r)| *r);
         let Some(target) = layers.get_mut(widget.layer) else {
             continue;
         };
-        let preview_widget = WidgetInstance {
-            rect,
-            ..widget.clone()
-        };
+        let mut preview_widget = widget.clone();
+        if let Some(r) = preview_widget.rect_mut() {
+            *r = rect;
+        }
         for ((x, y), cell) in
             widget_cells_styled_anim(&preview_widget, source.for_widget(widget), anim)
         {
@@ -941,7 +946,7 @@ pub fn widget_art_at(
     x: i32,
     y: i32,
     layer: Option<usize>,
-) -> Option<&WidgetInstance> {
+) -> Option<&Node> {
     widget_art_at_with(
         doc,
         StyleSource {
@@ -961,13 +966,18 @@ pub fn widget_art_at_with<'a>(
     x: i32,
     y: i32,
     layer: Option<usize>,
-) -> Option<&'a WidgetInstance> {
-    doc.widgets.iter().rev().find(|w| {
-        layer.is_none_or(|l| l == w.layer)
-            && cells_for_style(&w.kind, w.rect.w, w.rect.h, &w.props, source.for_widget(w))
+) -> Option<&'a Node> {
+    doc.nodes.iter().rev().find(|w| {
+        let Some(body) = w.widget_body() else {
+            return false;
+        };
+        let rect = body.rect;
+        w.visible
+            && layer.is_none_or(|l| l == w.layer)
+            && cells_for_style(&body.kind, rect.w, rect.h, &body.props, source.for_widget(w))
                 .iter()
                 .any(|((dx, dy), _)| {
-                    w.rect.x.saturating_add(*dx) == x && w.rect.y.saturating_add(*dy) == y
+                    rect.x.saturating_add(*dx) == x && rect.y.saturating_add(*dy) == y
                 })
     })
 }
@@ -993,12 +1003,12 @@ pub fn flatten_patches_with(
 ) -> Vec<(usize, Layer)> {
     let mut wanted: HashSet<u32> = HashSet::new();
     for id in ids {
-        for family in doc.widget_family(*id) {
+        for family in doc.node_family(*id) {
             wanted.insert(family);
         }
     }
     let mut patches: Vec<(usize, Layer)> = Vec::new();
-    for widget in doc.widgets.iter().filter(|w| wanted.contains(&w.id)) {
+    for widget in doc.nodes.iter().filter(|w| wanted.contains(&w.id)) {
         let slot = match patches.iter().position(|(l, _)| *l == widget.layer) {
             Some(i) => i,
             None => {
@@ -1006,7 +1016,7 @@ pub fn flatten_patches_with(
                 patches.len() - 1
             }
         };
-        let own = doc.layers.get(widget.layer).map(|nl| &nl.layer);
+        let own = doc.layers.get(widget.layer).map(|nl| nl.cel(0));
         for ((x, y), cell) in widget_cells_styled(widget, source.for_widget(widget)) {
             // Paint wins over widget art on screen, so flattening keeps it.
             if own.and_then(|l| l.get(x, y)).is_some() {
@@ -1018,18 +1028,23 @@ pub fn flatten_patches_with(
     patches
 }
 
-/// Flatten every widget in `doc` into its layer and drop the instances.
+/// Flatten every widget in `doc` into its layer and drop the widget nodes.
 pub fn flatten_doc(doc: &mut Document) -> bool {
-    let ids: Vec<u32> = doc.widgets.iter().map(|w| w.id).collect();
+    let ids: Vec<u32> = doc
+        .nodes
+        .iter()
+        .filter(|n| n.is_widget())
+        .map(|n| n.id)
+        .collect();
     if ids.is_empty() {
         return false;
     }
     for (layer, patch) in flatten_patches(doc, &ids) {
         if let Some(nl) = doc.layers.get_mut(layer) {
-            nl.layer.apply(&patch);
+            nl.cel_mut(0).apply(&patch);
         }
     }
-    doc.widgets.clear();
+    doc.nodes.retain(|n| !ids.contains(&n.id));
     true
 }
 

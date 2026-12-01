@@ -1,23 +1,55 @@
 //! File lifecycle state machine: save, load, new and quit, the unsaved-work
 //! choice, the overwrite guard and every `dialog_*` delegate to `FileDialog`.
 
+use std::time::SystemTime;
+
+use omaframe::model::ModelError;
+
 use super::*;
+use crate::app::files::io_text;
+
+/// One-step next-step advice for a failed write, keyed off the I/O kind.
+fn write_error(path: &std::path::Path, e: &ModelError) -> String {
+    let detail = match e {
+        ModelError::Io(io) => io_text(io),
+        _ => "not written as a valid .oframe file",
+    };
+    format!(
+        "can't write {} ({detail}) · use Save as",
+        App::short_path(path)
+    )
+}
+
+/// One-step next-step advice for a failed read.
+fn load_error(path: &std::path::Path, e: &ModelError) -> String {
+    let detail = match e {
+        ModelError::Io(io) => io_text(io),
+        ModelError::Json(_) => "not valid .oframe JSON",
+        _ => "not a valid .oframe file",
+    };
+    format!(
+        "can't open {} ({detail}) · pick another file",
+        App::short_path(path)
+    )
+}
 
 impl App {
-    /// Mark `path` saved: clean, remember its folder, report it.
+    /// Mark `path` saved: clean, remember it (folder + recent), report it.
     fn mark_saved(&mut self, path: &std::path::Path) {
         self.dirty = false;
         let abs = self.absolutize(path);
+        self.saved_at = Some(SystemTime::now());
         if let Some(parent) = abs.parent() {
             let parent = parent.to_path_buf();
             self.remember_dir(&parent);
         }
-        self.set_status(format!("saved {}", path.display()));
+        self.record_recent(&abs);
+        self.set_status(format!("saved {}", Self::short_path(&abs)));
     }
 
-    /// Explicit save: writes to the bound path, or opens a SaveAs
-    /// dialog when pathless (returns false in that case). In a style
-    /// template it writes the style file instead of a document.
+    /// Explicit save: writes to the bound path, or opens a SaveAs dialog
+    /// when pathless (returns false in that case). A write failure keeps the
+    /// work dirty and offers Save As with the reason inline.
     pub fn save(&mut self) -> bool {
         if self.builder.is_some() {
             return self.save_builder();
@@ -27,6 +59,7 @@ impl App {
         }
         let Some(path) = self.file_path.clone() else {
             self.open_save_as_dialog();
+            self.set_error("not saved yet · pick a folder and a name");
             return false;
         };
         self.sync_embedded_styles();
@@ -36,19 +69,22 @@ impl App {
                 true
             }
             Err(e) => {
-                self.set_error(format!("save failed: {e}"));
+                let msg = write_error(&path, &e);
+                self.open_save_as_dialog_with_error(Some(msg.clone()));
+                self.set_error(msg);
                 false
             }
         }
     }
 
-    /// Quit guard: clean docs quit immediately; dirty docs park a
-    /// Save / Discard / Cancel choice in the dialog chrome (no silent
+    /// Quit guard: clean docs quit immediately (or confirm, per options);
+    /// dirty docs park a Save / Don't save / Cancel choice (no silent
     /// autosave, no silent loss).
     pub fn request_quit(&mut self) {
         // Typed-but-uncommitted text is unsaved work: commit it so the
         // guard sees it instead of quitting over the preview.
         self.commit_text();
+        self.title_cancel();
         if !self.dirty && !self.options.confirm_quit {
             self.should_quit = true;
             return;
@@ -56,13 +92,14 @@ impl App {
         self.unsaved = Some(AfterSave::Quit);
     }
 
-    /// Menu → Load: dirty work parks a Save / Discard / Cancel choice first;
-    /// clean docs open the Load dialog directly.
+    /// Menu → Open: dirty work parks the unsaved choice first; clean docs
+    /// open the picker directly.
     pub fn open_load_dialog(&mut self) {
         // A live text session is unsaved work: commit before the gesture
         // cancel wipes its preview.
         self.commit_text();
         self.cancel_active_gesture();
+        self.title_cancel();
         if self.dirty {
             self.unsaved = Some(AfterSave::Load);
             return;
@@ -70,23 +107,24 @@ impl App {
         self.open_load_dialog_now();
     }
 
-    /// Open the Load picker without the dirty guard; the discard path has
-    /// already accepted losing the current document.
+    /// Open the picker without the dirty guard; the discard path has already
+    /// accepted losing the current document.
     fn open_load_dialog_now(&mut self) {
         let start = self.dialog_start_dir();
-        self.pending_overwrite = None;
         self.file_dialog = Some(FileDialog::new(
             DialogMode::Open,
             DialogPurpose::Load,
             start,
+            self.recent.clone(),
         ));
-        self.set_status("load: pick a .oframe file");
+        self.set_status("open · double-click a file");
     }
 
-    /// Menu → New: dirty work parks a Save / Discard / Cancel choice in
-    /// the dialog chrome first; clean docs blank immediately.
+    /// Menu → New: dirty work parks the unsaved choice first; clean docs
+    /// blank immediately.
     pub fn new_file_request(&mut self) {
         self.commit_text();
+        self.title_cancel();
         if self.dirty {
             self.unsaved = Some(AfterSave::New);
             return;
@@ -107,6 +145,7 @@ impl App {
         self.viewport = (0, 0);
         self.palette_scroll = 0;
         self.file_path = None;
+        self.saved_at = None;
         self.dirty = false;
         self.template = None;
         self.pending_template = None;
@@ -130,6 +169,10 @@ impl App {
     /// through here and resumes afterwards. In a style template it asks for
     /// a new style name instead.
     pub fn open_save_as_dialog(&mut self) {
+        self.open_save_as_dialog_with_error(None);
+    }
+
+    fn open_save_as_dialog_with_error(&mut self, error: Option<String>) {
         if self.builder.is_some() {
             self.builder_save_as_request();
             return;
@@ -141,18 +184,33 @@ impl App {
         // Commit typed text before the gesture cancel clears its preview.
         self.commit_text();
         self.cancel_active_gesture();
+        self.title_cancel();
         let start = self.dialog_start_dir();
-        let mut d = FileDialog::new(DialogMode::Save, DialogPurpose::SaveAs, start);
-        d.filename = self.save_dialog_filename();
-        // Prefilled name edits from the end (append/trim-then-type).
-        d.filename_cursor_end();
+        let mut d = FileDialog::new(
+            DialogMode::Save,
+            DialogPurpose::SaveAs,
+            start,
+            self.recent.clone(),
+        );
+        let name = self.save_dialog_filename();
+        d.set_target(&name);
+        // The field owns the keyboard on open, stem selected: the first
+        // keystroke replaces the suggestion instead of appending to it.
+        d.focused = true;
+        if matches!(self.file_path, Some(ref p) if p.exists()) {
+            d.selected = d
+                .entries
+                .iter()
+                .position(|e| !e.is_dir && e.name == name);
+        }
+        d.error = error;
         self.file_dialog = Some(d);
-        self.set_status("save as · pick a folder and name");
+        self.set_status("save as · shown path is what gets written");
     }
 
-    /// Menu → Load / dialog Load confirm: replaces the document on success,
+    /// Open picker confirm / menu Open: replaces the document on success,
     /// keeps the old one + status on failure. Binds the absolute path and
-    /// remembers its folder for future dialogs.
+    /// remembers it.
     pub fn load_file_path(&mut self, path: PathBuf) -> bool {
         let abs = self.absolutize(&path);
         match omaframe::model::load_file(&abs) {
@@ -162,6 +220,7 @@ impl App {
                 self.doc = doc;
                 self.overlay_cache.invalidate();
                 self.file_path = Some(abs.clone());
+                self.saved_at = std::fs::metadata(&abs).ok().and_then(|m| m.modified().ok());
                 self.template = None;
                 self.pending_template = None;
                 self.template_scroll = 0;
@@ -172,6 +231,7 @@ impl App {
                     let parent = parent.to_path_buf();
                     self.remember_dir(&parent);
                 }
+                self.record_recent(&abs);
                 self.history = History::new();
                 self.scratch.clear();
                 self.sel = Sel::None;
@@ -182,11 +242,11 @@ impl App {
                 self.viewport = (0, 0);
                 self.palette_scroll = 0;
                 self.dirty = false;
-                self.set_status(format!("loaded {}", abs.display()));
+                self.set_status(format!("opened {}", Self::short_path(&abs)));
                 true
             }
             Err(e) => {
-                self.set_error(format!("load failed: {e}"));
+                self.set_error(load_error(&abs, &e));
                 false
             }
         }
@@ -203,7 +263,7 @@ impl App {
                 true
             }
             Err(e) => {
-                self.set_error(format!("save failed: {e}"));
+                self.set_error(write_error(&abs, &e));
                 false
             }
         }
@@ -219,24 +279,16 @@ impl App {
     }
 
     /// Whether the overwrite guard is armed for the dialog's live target
-    /// (pending path equals the confirm path). Changing the target disarms
-    /// the display without touching the stored path.
+    /// (the arm is tied to the field epoch, so any edit disarms it).
     pub fn overwrite_armed(&self) -> Option<PathBuf> {
         let dlg = self.file_dialog.as_ref()?;
         if dlg.purpose != DialogPurpose::SaveAs {
             return None;
         }
-        let path = dlg.confirm_path()?;
-        if self.pending_overwrite.as_ref() == Some(&path) {
-            Some(path)
-        } else {
-            None
-        }
+        dlg.overwrite_armed()
     }
 
-    /// Unpark the intent behind the unsaved-work choice: Load re-enters
-    /// the (now clean or saved) Load path, New blanks, Quit quits, and a
-    /// parked style template opens its canvas.
+    /// Unpark the intent behind the unsaved-work choice.
     fn finish_after_save(&mut self, next: AfterSave) {
         match next {
             AfterSave::Load => self.open_load_dialog(),
@@ -258,67 +310,58 @@ impl App {
     }
 
     /// Unsaved choice → Save: bound docs save in place; pathless docs chain
-    /// through SaveAs and resume the parked intent on confirm. A style
-    /// template saves its style file.
+    /// through SaveAs and resume the parked intent on confirm. A failed save
+    /// chains to SaveAs with the reason inline, keeping the intent.
     pub fn unsaved_save(&mut self) {
-        let Some(next) = self.unsaved else {
+        let Some(next) = self.unsaved.take() else {
             return;
         };
-        if self.builder.is_some() {
-            if self.save_builder() {
-                self.unsaved = None;
-                self.after_save = None;
-                self.finish_after_save(next);
+        self.after_discard = None;
+        self.after_save = Some(next);
+        let ok = if self.builder.is_some() {
+            self.save_builder()
+        } else if self.template.is_some() {
+            self.save_template()
+        } else if let Some(path) = self.file_path.clone() {
+            self.sync_embedded_styles();
+            match omaframe::model::save_file(&self.doc, &path) {
+                Ok(()) => {
+                    self.mark_saved(&path);
+                    true
+                }
+                Err(e) => {
+                    let msg = write_error(&path, &e);
+                    self.open_save_as_dialog_with_error(Some(msg.clone()));
+                    self.set_error(msg);
+                    false
+                }
             }
-            return;
-        }
-        if self.template.is_some() {
-            if self.save_template() {
-                self.unsaved = None;
-                self.after_save = None;
-                self.finish_after_save(next);
-            }
-            return;
-        }
-        let Some(path) = self.file_path.clone() else {
-            self.unsaved = None;
-            self.after_save = Some(next);
+        } else {
             self.open_save_as_dialog();
-            return;
+            false
         };
-        match omaframe::model::save_file(&self.doc, &path) {
-            Ok(()) => {
-                self.mark_saved(&path);
-                self.unsaved = None;
-                self.after_save = None;
-                self.finish_after_save(next);
-            }
-            Err(e) => {
-                // No error row in the modal: reroute to SaveAs so the user
-                // can pick a working path; `after_save` keeps the intent.
-                self.unsaved = None;
-                self.after_save = Some(next);
-                self.open_save_as_dialog();
-                // Last, so the reroute's info message cannot bury it.
-                self.set_error(format!("save failed: {e}"));
-            }
+        if ok {
+            self.after_save = None;
+            self.finish_after_save(next);
         }
     }
 
-    /// Unsaved choice → Discard: run the intent. The document stays marked
-    /// dirty until the replacement is installed, so cancelling a follow-up
-    /// dialog cannot leave unsaved work looking clean.
+    /// Unsaved choice → Don't save: run the intent. Nothing is reported as
+    /// discarded until the replacement actually happens; a cancelled picker
+    /// keeps the work.
     pub fn unsaved_discard(&mut self) {
-        let Some(next) = self.unsaved else {
+        let Some(next) = self.unsaved.take() else {
             return;
         };
-        self.unsaved = None;
         self.after_save = None;
-        self.pending_overwrite = None;
-        self.set_status("discarded unsaved changes");
         match next {
-            // Bypass the dirty guard: the discard already accepted the loss.
-            AfterSave::Load => self.open_load_dialog_now(),
+            AfterSave::Load => {
+                self.after_discard = Some(next);
+                self.open_load_dialog_now();
+            }
+            // New blanks the canvas right away, which is the report.
+            AfterSave::New => self.new_blank(),
+            AfterSave::Quit => self.should_quit = true,
             other => self.finish_after_save(other),
         }
     }
@@ -331,39 +374,109 @@ impl App {
         self.set_status("cancelled");
     }
 
-    /// Confirm the open dialog. SaveAs onto an existing file needs two
-    /// consecutive confirms (overwrite guard). Success closes the dialog and
-    /// resumes any parked intent; a failure stays in the dialog's error line.
+    /// The unsaved modal's primary button: Save when dirty, Quit when the
+    /// doc is clean and only the quit confirmation is up.
+    pub fn unsaved_primary(&mut self) {
+        if self.dirty {
+            self.unsaved_save();
+        } else {
+            self.unsaved = None;
+            self.should_quit = true;
+        }
+    }
+
+    /// The unsaved modal's middle button (`Don't save`).
+    pub fn unsaved_secondary(&mut self) {
+        if self.dirty {
+            self.unsaved_discard();
+        }
+    }
+
+    /// Title of the open picker: the verb, chained intent included.
+    pub fn dialog_title(&self) -> String {
+        let Some(dlg) = self.file_dialog.as_ref() else {
+            return String::new();
+        };
+        match dlg.purpose {
+            DialogPurpose::Load => "Open".to_string(),
+            DialogPurpose::SaveAs => match self.after_save {
+                Some(AfterSave::Quit) => "Save and quit".to_string(),
+                Some(AfterSave::Load) => "Save and open…".to_string(),
+                Some(AfterSave::New) => "Save and new".to_string(),
+                _ => "Save as".to_string(),
+            },
+        }
+    }
+
+    /// Subject of the unsaved modal: the file (or mode) the choice is about.
+    pub fn unsaved_subject(&self) -> String {
+        if let Some(builder) = &self.builder {
+            return format!("widget {}", builder.name);
+        }
+        if let Some(template) = &self.template {
+            return format!("style {}", template.style);
+        }
+        match &self.file_path {
+            Some(p) => p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "this file".to_string()),
+            None => "untitled".to_string(),
+        }
+    }
+
+    /// Line under the subject: the pending action, named.
+    pub fn unsaved_action(&self) -> &'static str {
+        match self.unsaved {
+            Some(AfterSave::Load) => "Open another file?",
+            Some(AfterSave::New) => "Start a new file?",
+            Some(AfterSave::StyleTemplate) => "Open another style?",
+            Some(AfterSave::WidgetBuilder) => "Open another widget?",
+            _ => "Quit omaframe?",
+        }
+    }
+
+    /// Confirm the open dialog. Save-as onto an existing file needs two
+    /// consecutive confirms (overwrite guard, armed to the exact path).
+    /// Success closes the dialog and resumes any parked intent; a failure
+    /// stays in the dialog's error line with the typed path intact.
     pub fn dialog_confirm(&mut self) {
         let Some(dlg) = self.file_dialog.as_ref() else {
             return;
         };
         let purpose = dlg.purpose;
-        let Some(path) = dlg.confirm_path() else {
-            let hint = match purpose {
-                DialogPurpose::Load => "load: pick a .oframe file to open",
-                _ => "save: type a file name to save",
-            };
-            // Inline first (there is no status line to host it); status
-            // mirrors it for headless callers.
-            if let Some(d) = self.file_dialog.as_mut() {
-                d.error = Some(hint.to_string());
+        let target = match dlg.target() {
+            Ok(path) => path,
+            Err(msg) => {
+                if let Some(d) = self.file_dialog.as_mut() {
+                    d.error = Some(msg.clone());
+                }
+                self.set_error(msg);
+                return;
             }
-            self.set_status(hint);
-            return;
         };
-        if purpose == DialogPurpose::SaveAs
-            && path.exists()
-            && self.pending_overwrite.as_ref() != Some(&path)
-        {
-            self.pending_overwrite = Some(path);
-            self.set_status("exists · Enter again to overwrite");
-            return;
+        if purpose == DialogPurpose::SaveAs && target.exists() {
+            let armed = self
+                .file_dialog
+                .as_ref()
+                .and_then(|d| d.overwrite_armed());
+            if armed.as_ref() != Some(&target) {
+                if let Some(d) = self.file_dialog.as_mut() {
+                    d.arm_overwrite();
+                }
+                self.set_status(format!(
+                    "{} exists · click Overwrite again",
+                    Self::short_path(&target)
+                ));
+                return;
+            }
         }
-        self.pending_overwrite = None;
+        if let Some(d) = self.file_dialog.as_mut() {
+            d.overwrite = None;
+        }
         let ok = match purpose {
-            DialogPurpose::Load => self.load_file_path(path),
-            DialogPurpose::SaveAs => self.save_as_path(path),
+            DialogPurpose::Load => self.load_file_path(target),
+            DialogPurpose::SaveAs => self.save_as_path(target),
         };
         if ok {
             if let Some(dlg) = self.file_dialog.as_ref() {
@@ -371,7 +484,9 @@ impl App {
                 self.remember_dir(&cwd);
             }
             self.file_dialog = None;
-            if let Some(next) = self.after_save.take() {
+            let next = self.after_save.take();
+            self.after_discard = None;
+            if let Some(next) = next {
                 self.finish_after_save(next);
             }
         } else if let Some(d) = self.file_dialog.as_mut() {
@@ -379,14 +494,21 @@ impl App {
         }
     }
 
-    /// Dismiss the open dialog (no action). Also drops the overwrite arm
-    /// and any chained SaveAs return — cancelling the chain cancels the
-    /// whole intent, never half of it.
+    /// Dismiss the open dialog (no action). Cancelling a chain cancels the
+    /// whole intent and says so truthfully.
     pub fn dialog_cancel(&mut self) {
-        self.pending_overwrite = None;
-        self.after_save = None;
         self.file_dialog = None;
-        self.set_status("cancelled");
+        let saved = self.after_save.take();
+        let discarded = self.after_discard.take();
+        let msg = match (saved, discarded) {
+            (Some(AfterSave::Quit), _) => "quit cancelled · nothing saved".to_string(),
+            (Some(AfterSave::Load), _) => "open cancelled · nothing saved".to_string(),
+            (Some(AfterSave::New), _) => "new cancelled · nothing saved".to_string(),
+            (Some(_), _) => "cancelled · nothing saved".to_string(),
+            (None, Some(AfterSave::Load)) => "open cancelled · changes kept".to_string(),
+            _ => "cancelled".to_string(),
+        };
+        self.set_status(msg);
     }
 
     pub fn dialog_move_selection(&mut self, dir: i32) {
@@ -402,109 +524,120 @@ impl App {
         }
     }
 
+    /// The picker field (or the new-folder name row) owns the keyboard.
     pub fn dialog_path_editing(&self) -> bool {
-        self.file_dialog.as_ref().is_some_and(|d| d.path_editing())
+        self.file_dialog
+            .as_ref()
+            .is_some_and(|d| d.editing() || d.new_folder.is_some())
     }
 
-    pub fn dialog_path_begin(&mut self, append: Option<char>) {
+    pub fn dialog_focus(&mut self, at: Option<usize>) {
         if let Some(d) = self.file_dialog.as_mut() {
-            d.path_begin(append);
+            d.new_folder = None;
+            d.begin_edit(at);
         }
     }
 
+    pub fn dialog_blur(&mut self) {
+        if let Some(d) = self.file_dialog.as_mut() {
+            d.blur();
+        }
+    }
+
+    /// Insert into whichever inline editor in the picker has focus.
     pub fn dialog_path_insert(&mut self, c: char) {
         if let Some(d) = self.file_dialog.as_mut() {
-            d.path_insert(c);
+            if d.new_folder.is_some() {
+                d.new_folder_push(c);
+            } else {
+                d.insert(c);
+            }
         }
     }
 
-    pub fn dialog_path_backspace(&mut self) {
-        if let Some(d) = self.file_dialog.as_mut() {
-            d.path_backspace();
-        }
-    }
-
-    pub fn dialog_path_delete(&mut self) {
-        if let Some(d) = self.file_dialog.as_mut() {
-            d.path_delete();
-        }
-    }
-
-    pub fn dialog_path_move(&mut self, dir: i32) {
-        if let Some(d) = self.file_dialog.as_mut() {
-            d.path_move_cursor(dir);
-        }
-    }
-
-    pub fn dialog_path_cancel(&mut self) {
-        if let Some(d) = self.file_dialog.as_mut() {
-            d.path_cancel();
-        }
-    }
-
-    /// Resolve the edited path. True when an existing file was selected in
-    /// an Open picker, so the caller confirms to load it.
-    pub fn dialog_path_commit(&mut self) -> bool {
-        self.file_dialog
-            .as_mut()
-            .is_some_and(|d| d.path_commit())
-    }
-
+    /// Save-mode typing: same single field, no separate filename box.
     pub fn dialog_type(&mut self, c: char) {
-        if let Some(d) = self.file_dialog.as_mut() {
-            d.type_char(c);
-        }
+        self.dialog_path_insert(c);
     }
 
     pub fn dialog_backspace(&mut self) {
         if let Some(d) = self.file_dialog.as_mut() {
-            d.backspace();
+            if d.new_folder.is_some() {
+                d.new_folder_pop();
+            } else {
+                d.backspace();
+            }
         }
     }
 
-    pub fn dialog_delete_char(&mut self) {
+    pub fn dialog_delete(&mut self) {
         if let Some(d) = self.file_dialog.as_mut() {
-            d.delete_char();
+            d.delete();
         }
     }
 
     pub fn dialog_cursor_move(&mut self, dir: i32) {
         if let Some(d) = self.file_dialog.as_mut() {
-            d.move_filename_cursor(dir);
+            if d.new_folder.is_some() {
+                d.new_folder_move(dir);
+            } else {
+                d.move_cursor(dir);
+            }
         }
     }
 
-    /// Descend into the selected folder; a file selected in Open mode
-    /// confirms immediately.
-    pub fn dialog_enter(&mut self) {
-        let confirm_now = match self.file_dialog.as_mut() {
-            Some(d) => {
-                d.enter_selected();
-                d.mode == DialogMode::Open && d.confirm_path().is_some()
-            }
-            None => return,
+    /// Enter in the picker: resolve the field. A folder navigates; a usable
+    /// file/name confirms.
+    pub fn dialog_path_enter(&mut self) {
+        let Some(d) = self.file_dialog.as_ref() else {
+            return;
         };
-        if confirm_now {
-            self.dialog_confirm();
+        if d.new_folder.is_some() {
+            if let Some(d) = self.file_dialog.as_mut() {
+                d.new_folder_commit();
+            }
+            return;
         }
+        let resolved = d.resolved_path();
+        if resolved.is_dir() {
+            if let Some(d) = self.file_dialog.as_mut() {
+                d.goto(resolved);
+            }
+            return;
+        }
+        self.dialog_confirm();
+    }
+
+    /// Single click on a list row: select it and adopt its path.
+    pub fn dialog_click_row(&mut self, idx: usize) {
+        if let Some(d) = self.file_dialog.as_mut() {
+            d.click_row(idx);
+        }
+    }
+
+    /// Report whether this press is a real double-click on `idx` (render and
+    /// event code share the dialog latch).
+    pub fn dialog_row_press(&mut self, idx: usize) -> bool {
+        self.file_dialog
+            .as_mut()
+            .is_some_and(|d| d.row_press(idx))
     }
 
     pub fn dialog_goto_sidebar(&mut self, i: usize) {
-        let path = self
-            .file_dialog
-            .as_ref()
-            .and_then(|d| d.sidebar.get(i))
-            .map(|(_, _, p)| p.clone());
-        if let Some(p) = path {
-            if let Some(d) = self.file_dialog.as_mut() {
-                d.goto(p);
-            }
+        if let Some(d) = self.file_dialog.as_mut() {
+            d.goto_place(i);
         }
     }
 
-    pub fn dialog_make_folder(&mut self) {
+    pub fn dialog_begin_new_folder(&mut self) {
         if let Some(d) = self.file_dialog.as_mut() {
-            d.make_folder();
+            d.begin_new_folder();
+        }
+    }
+
+    pub fn dialog_new_folder_cancel(&mut self) {
+        if let Some(d) = self.file_dialog.as_mut() {
+            d.new_folder_cancel();
         }
     }
 }
@@ -557,10 +690,7 @@ mod tests {
             DialogPurpose::SaveAs
         );
         app.file_dialog.as_mut().unwrap().goto(root.clone());
-        app.file_dialog.as_mut().unwrap().filename.clear();
-        for c in "rt.oframe".chars() {
-            app.dialog_type(c);
-        }
+        app.file_dialog.as_mut().unwrap().set_target("rt.oframe");
         app.dialog_confirm();
         assert!(app.file_dialog.is_none(), "dialog closes on success");
         let path = root.join("rt.oframe");
@@ -589,8 +719,8 @@ mod tests {
             .iter()
             .position(|e| !e.is_dir && e.name == "rt.oframe")
             .unwrap();
-        app2.file_dialog.as_mut().unwrap().selected = Some(idx);
-        app2.dialog_enter();
+        app2.dialog_click_row(idx);
+        app2.dialog_path_enter();
         assert!(app2.file_dialog.is_none());
         assert_eq!(app2.file_path, Some(path.clone()));
         assert!(app2.doc.cell(2, 3).is_some());
@@ -601,10 +731,10 @@ mod tests {
         let mut app3 = App::new(test_doc(), None);
         app3.open_save_as_dialog();
         app3.file_dialog.as_mut().unwrap().goto(root.clone());
-        app3.file_dialog.as_mut().unwrap().filename.clear();
+        app3.file_dialog.as_mut().unwrap().path = String::new();
         app3.dialog_confirm();
         assert!(app3.file_dialog.is_some(), "empty confirm stays open");
-        assert!(app3.status_msg.starts_with("save:"));
+        assert!(app3.status_msg.contains("type a path"));
         app3.dialog_cancel();
         assert!(app3.file_dialog.is_none());
         let _ = std::fs::remove_dir_all(&root);

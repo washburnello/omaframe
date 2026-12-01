@@ -87,6 +87,9 @@ pub struct LayoutAreas {
     pub menu_edit: Rect,
     pub menu_settings: Rect,
     pub menu_quit: Rect,
+    /// The File row (menu panel's middle row, inside the borders): the
+    /// editable title.
+    pub menu_file: Rect,
     pub tools: Rect,
     pub colors: Rect,
     pub canvas: Rect,
@@ -267,6 +270,12 @@ pub fn compute_layout_sized(
         ),
         None => Rect::new(menu_top.x, menu_top.y, 0, 1),
     };
+    let menu_file = Rect::new(
+        menu_outer.x.saturating_add(1),
+        menu_outer.y.saturating_add(1),
+        menu_outer.width.saturating_sub(2),
+        1,
+    );
     let canvas_outer = Rect::new(
         center_outer.x,
         menu_outer.y + menu_outer.height,
@@ -398,6 +407,7 @@ pub fn compute_layout_sized(
         menu_edit,
         menu_settings,
         menu_quit,
+        menu_file,
         tools,
         colors,
         canvas,
