@@ -7,11 +7,13 @@
 //! `Art` layer is read back, so the drawing frame, slot outlines and repeat
 //! gutters stay guides.
 
+use std::path::Path;
 use std::time::Instant;
 
-use omaframe::model::{Cel, Cell, Document, History, Layer, NamedLayer, Rect, Sel};
+use omaframe::model::{Cel, Cell, Document, Frame, Frames, History, Layer, NamedLayer, Rect, Sel};
 use omaframe::widgets::{
-    self, freeform, style, FreeformCell, FreeformDef, FreeformSize, FreeformSlot, SlotAlign,
+    self, freeform, style, FreeformCell, FreeformDef, FreeformFrame, FreeformLoop, FreeformSize,
+    FreeformSlot, SlotAlign,
 };
 
 use super::{AfterSave, App, DELETE_ARM_TIMEOUT_MS};
@@ -45,6 +47,8 @@ pub enum BuilderStart {
     New,
     Selection(Rect),
     Edit { style: String, name: String },
+    /// An imported `.cast`, already parsed into frames.
+    Cast { def: FreeformDef, name: String },
 }
 
 /// Live builder session.
@@ -66,6 +70,10 @@ pub struct WidgetBuilder {
     pub pending_overwrite: Option<(String, String, Instant)>,
     /// A save is waiting for the duplicate-the-builtin-style step.
     pub pending_style_save: bool,
+    /// Frame-preview clock; `Some` while the preview plays.
+    pub preview_since: Option<Instant>,
+    /// First frame shown in the panel's frame strip.
+    pub strip: usize,
 }
 
 impl WidgetBuilder {
@@ -83,6 +91,8 @@ impl WidgetBuilder {
             scroll: 0,
             pending_overwrite: None,
             pending_style_save: false,
+            preview_since: None,
+            strip: 0,
         }
     }
 }
@@ -109,6 +119,68 @@ impl App {
             return;
         };
         self.start_builder(BuilderStart::Selection(rect));
+    }
+
+    /// Import `.cast` (browser and builder): pick the file first.
+    pub fn import_cast_request(&mut self) {
+        self.commit_text();
+        self.cancel_active_gesture();
+        self.title_cancel();
+        let start = self.dialog_start_dir();
+        self.file_dialog = Some(super::FileDialog::new(
+            super::DialogMode::Open,
+            super::DialogPurpose::ImportCast,
+            start,
+            self.dialog_recent(),
+        ));
+        self.set_status("import cast · double-click a .cast file");
+    }
+
+    /// Read and replay a cast into a builder start. Errors stay on the status
+    /// line and keep the picker open.
+    pub fn cast_start(&mut self, path: &Path) -> Option<BuilderStart> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) => {
+                self.set_error(format!(
+                    "can't read {} ({}) · pick another cast",
+                    Self::short_path(path),
+                    super::files::io_text(&e)
+                ));
+                return None;
+            }
+        };
+        let def = match widgets::cast::import(&text) {
+            Ok(def) => def,
+            Err(msg) => {
+                self.set_error(format!(
+                    "can't import {}: {msg} · pick another cast",
+                    Self::short_path(path)
+                ));
+                return None;
+            }
+        };
+        let stem = path
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "cast".to_string());
+        let name = sanitize_widget_name(&stem);
+        Some(BuilderStart::Cast { def, name })
+    }
+
+    /// Open a parsed cast in the builder and report it.
+    pub fn open_cast_builder(&mut self, start: BuilderStart, path: &Path) {
+        let frames = match &start {
+            BuilderStart::Cast { def, .. } => def.frame_count(),
+            _ => 0,
+        };
+        self.start_builder(start);
+        if self.builder.is_some() {
+            self.set_status(format!(
+                "imported {frames} frame(s) from {} · set repeats and slots, then Save",
+                Self::short_path(path)
+            ));
+        }
     }
 
     /// `E` on a freeform widget in the browser, or the palette command.
@@ -139,73 +211,89 @@ impl App {
     }
 
     pub(super) fn open_builder(&mut self, start: BuilderStart) {
-        let (style, name, prefill, editing) = match &start {
+        let prefill = match &start {
+            BuilderStart::Selection(rect) => Some(self.composed_cells(*rect)),
+            _ => None,
+        };
+        let (style, name, def, editing) = match &start {
             BuilderStart::New => {
                 let style = self.widget_style.clone();
                 let name = self.free_widget_name(&style, "widget");
                 (style, name, None, None)
             }
-            BuilderStart::Selection(rect) => {
+            BuilderStart::Selection(_) => {
                 let style = self.widget_style.clone();
                 let name = self.free_widget_name(&style, "widget");
-                let cells = self.composed_cells(*rect);
-                (style, name, Some(cells), None)
+                (style, name, None, None)
             }
             BuilderStart::Edit { style, name } => {
-                let def = self.style_for_name(style).freeform(&freeform::kind_for(name)).cloned();
-                match def {
-                    Some(def) => {
-                        let cells = def_cells(&def);
-                        (style.clone(), name.clone(), Some(cells), Some(name.clone()))
-                    }
+                let found = self.style_for_name(style).freeform(&freeform::kind_for(name)).cloned();
+                match found {
+                    Some(def) => (style.clone(), name.clone(), Some(def), Some(name.clone())),
                     None => {
                         self.set_error(format!("widget '{name}' is not in style '{style}'"));
                         return;
                     }
                 }
             }
+            BuilderStart::Cast { def, name } => {
+                (self.widget_style.clone(), name.clone(), Some(def.clone()), None)
+            }
         };
         let mut builder = WidgetBuilder::new(style, name.clone());
         builder.editing = editing;
-        if let BuilderStart::Edit { style, name } = &start {
-            if let Some(def) = self.style_for_name(style).freeform(&freeform::kind_for(name)) {
-                builder.category = def.category.clone();
-                // Prefilled art sits at ART_AT, so the definition's
-                // indices shift to canvas coordinates.
-                builder.repeat_rows = def.repeat_rows.iter().map(|r| r + ART_AT as usize).collect();
-                builder.repeat_cols = def.repeat_cols.iter().map(|c| c + ART_AT as usize).collect();
-                builder.slots = def
-                    .slots
-                    .iter()
-                    .map(|s| FreeformSlot {
-                        x: s.x + ART_AT as u32,
-                        y: s.y + ART_AT as u32,
-                        ..s.clone()
-                    })
-                    .collect();
-            }
+        if let Some(def) = &def {
+            builder.category = def.category.clone();
+            // Prefilled art sits at ART_AT, so the definition's
+            // indices shift to canvas coordinates.
+            builder.repeat_rows = def.repeat_rows.iter().map(|r| r + ART_AT as usize).collect();
+            builder.repeat_cols = def.repeat_cols.iter().map(|c| c + ART_AT as usize).collect();
+            builder.slots = def
+                .slots
+                .iter()
+                .map(|s| FreeformSlot {
+                    x: s.x + ART_AT as u32,
+                    y: s.y + ART_AT as u32,
+                    ..s.clone()
+                })
+                .collect();
+        }
+        // One canvas frame per widget frame; the Art layer's cels are the
+        // frames, so switching and editing them reuses the timeline model.
+        let frame_count = def.as_ref().map_or(1, FreeformDef::frame_count);
+        let mut art_frames: Vec<Vec<((i32, i32), Cell)>> = Vec::with_capacity(frame_count);
+        for idx in 0..frame_count {
+            let cells = match &def {
+                Some(def) => def_frame_cells(def, idx),
+                None => prefill.clone().unwrap_or_default(),
+            };
+            art_frames.push(cells);
         }
         // Frame: a comfortable working area, grown for larger art.
         let mut fw = 40u32;
         let mut fh = 10u32;
-        if let Some(cells) = &prefill {
-            let mut max_x = 0;
-            let mut max_y = 0;
+        for cells in &art_frames {
             for ((x, y), _) in cells {
-                max_x = max_x.max(*x);
-                max_y = max_y.max(*y);
-            }
-            fw = fw.max(max_x as u32 + 3);
-            fh = fh.max(max_y as u32 + 3);
-        }
-        let mut art = Layer::new();
-        if let Some(cells) = &prefill {
-            for ((x, y), cell) in cells {
-                art.set(x + ART_AT, y + ART_AT, cell.clone());
+                fw = fw.max(*x as u32 + 3);
+                fh = fh.max(*y as u32 + 3);
             }
         }
-        let mut guides = Layer::new();
-        draw_frame(&mut guides, fw, fh);
+        let art_cels: Vec<Cel> = art_frames
+            .iter()
+            .map(|cells| {
+                let mut art = Layer::new();
+                for ((x, y), cell) in cells {
+                    art.set(x + ART_AT, y + ART_AT, cell.clone());
+                }
+                Cel::Own(art)
+            })
+            .collect();
+        let mut guide_cels = vec![Cel::Own({
+            let mut guides = Layer::new();
+            draw_frame(&mut guides, fw, fh);
+            guides
+        })];
+        guide_cels.resize_with(frame_count, || Cel::Hold);
         let mut doc = Document::new(
             format!("widget {name}"),
             (fw + FRAME_AT as u32 + 4).max(80),
@@ -215,17 +303,29 @@ impl App {
             NamedLayer {
                 name: ART_LAYER.to_string(),
                 visible: true,
-                cels: vec![Cel::Own(art)],
+                cels: art_cels,
             },
             NamedLayer {
                 name: GUIDE_LAYER.to_string(),
                 visible: true,
-                cels: vec![Cel::Own(guides)],
+                cels: guide_cels,
             },
         ];
+        if let Some(def) = &def {
+            doc.frames = Frames {
+                list: (0..def.frame_count())
+                    .map(|i| Frame::new(def.frame_ms(i)))
+                    .collect(),
+                fps: def.fps.max(1),
+                loop_mode: def.loop_mode.to_loop_mode(),
+            };
+        }
         doc.set_active(0);
         self.doc = doc;
         self.frame = 0;
+        // The panel's own frame strip owns animation editing here; the
+        // timeline panel would duplicate it and squeeze the canvas.
+        self.timeline_shown = Some(false);
         self.sync_timeline();
         self.overlay_cache.invalidate();
         self.history = History::new();
@@ -287,40 +387,46 @@ impl App {
     }
 
     /// The builder's art-only readback: the widget definition the current
-    /// canvas describes (no writes).
+    /// canvas describes (no writes). Every canvas frame becomes a widget
+    /// frame; all share the art union's size, repeats and slots.
     pub fn builder_def(&self) -> Option<FreeformDef> {
         let builder = self.builder.as_ref()?;
-        let layer = self
-            .doc
-            .layers
-            .iter()
-            .find(|l| l.name == ART_LAYER)
-            .map(|l| l.cel(0))?;
+        let layer = self.doc.layers.iter().find(|l| l.name == ART_LAYER)?;
+        let count = self.doc.frames.len().max(1);
         let mut x0 = i32::MAX;
         let mut y0 = i32::MAX;
         let mut x1 = i32::MIN;
         let mut y1 = i32::MIN;
-        for ((x, y), cell) in layer.entries() {
-            if cell.is_transparent() {
-                continue;
+        for idx in 0..count {
+            for ((x, y), cell) in layer.cel(idx as u32).entries() {
+                if cell.is_transparent() {
+                    continue;
+                }
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
             }
-            x0 = x0.min(x);
-            y0 = y0.min(y);
-            x1 = x1.max(x);
-            y1 = y1.max(y);
         }
         if x0 > x1 || y0 > y1 {
             return None;
         }
         let w = (x1 - x0 + 1) as u32;
         let h = (y1 - y0 + 1) as u32;
-        let mut cells = vec![vec![None; w as usize]; h as usize];
-        for ((x, y), cell) in layer.entries() {
-            let (cx, cy) = (x - x0, y - y0);
-            if cx < 0 || cy < 0 || cx >= w as i32 || cy >= h as i32 || cell.is_transparent() {
-                continue;
+        let mut frames: Vec<FreeformFrame> = Vec::with_capacity(count);
+        for idx in 0..count {
+            let mut cells = vec![vec![None; w as usize]; h as usize];
+            for ((x, y), cell) in layer.cel(idx as u32).entries() {
+                let (cx, cy) = (x - x0, y - y0);
+                if cx < 0 || cy < 0 || cx >= w as i32 || cy >= h as i32 || cell.is_transparent() {
+                    continue;
+                }
+                cells[cy as usize][cx as usize] = Some(FreeformCell::from_cell(&cell));
             }
-            cells[cy as usize][cx as usize] = Some(FreeformCell::from_cell(&cell));
+            frames.push(FreeformFrame {
+                cells,
+                ms: self.doc.frames.frame(idx).map_or(0, |f| f.ms),
+            });
         }
         let repeat_rows = builder
             .repeat_rows
@@ -360,6 +466,8 @@ impl App {
                 })
             })
             .collect();
+        let cells = frames[0].cells.clone();
+        let animated = frames.len() > 1;
         Some(FreeformDef {
             category: if builder.category.trim().is_empty() {
                 "Custom".to_string()
@@ -371,7 +479,75 @@ impl App {
             repeat_rows,
             repeat_cols,
             slots,
+            fps: self.doc.frames.fps.max(1),
+            loop_mode: FreeformLoop::from_loop_mode(self.doc.frames.loop_mode),
+            frames: if animated { frames } else { Vec::new() },
         })
+    }
+
+    /// Frame the builder panel's preview shows: the playhead while paused,
+    /// the widget's own clock while playing.
+    pub fn builder_preview_frame(&self) -> usize {
+        let Some(builder) = self.builder.as_ref() else {
+            return 0;
+        };
+        let def = self.builder_def();
+        match (&builder.preview_since, def) {
+            (Some(since), Some(def)) => {
+                def.frame_at(since.elapsed().as_millis() as u64)
+            }
+            _ => self.frame as usize,
+        }
+    }
+
+    pub fn toggle_builder_preview(&mut self) {
+        let Some(builder) = self.builder.as_mut() else {
+            return;
+        };
+        builder.preview_since = if builder.preview_since.is_some() {
+            None
+        } else {
+            Some(Instant::now())
+        };
+        let playing = builder.preview_since.is_some();
+        self.set_status(if playing {
+            "preview playing"
+        } else {
+            "preview paused"
+        });
+    }
+
+    /// Poll cadence while the builder preview runs (its shortest frame).
+    pub fn builder_preview_poll_ms(&self) -> Option<u64> {
+        let builder = self.builder.as_ref()?;
+        builder.preview_since?;
+        let def = self.builder_def()?;
+        def.is_animated().then(|| def.min_frame_ms().clamp(16, 120))
+    }
+
+    /// Show `idx` in the frame strip, scrolling it into the resized window.
+    pub fn builder_show_frame(&mut self, idx: usize, visible: usize) {
+        if let Some(b) = self.builder.as_mut() {
+            if idx < b.strip {
+                b.strip = idx;
+            } else if visible > 0 && idx >= b.strip + visible {
+                b.strip = idx + 1 - visible;
+            }
+        }
+    }
+
+    /// Page the frame strip's window without moving the playhead.
+    pub fn builder_page(&mut self, dir: i32, visible: usize, count: usize) {
+        let Some(b) = self.builder.as_mut() else {
+            return;
+        };
+        let page = visible.max(1);
+        if dir < 0 {
+            b.strip = b.strip.saturating_sub(page);
+        } else {
+            let max = count.saturating_sub(page);
+            b.strip = (b.strip + page).min(max);
+        }
     }
 
     /// Save in the builder: write the widget into its target style.
@@ -721,7 +897,7 @@ impl App {
             .layers
             .iter()
             .find(|l| l.name == ART_LAYER)
-            .map(|l| l.cel(0))?;
+            .map(|l| l.cel(self.frame))?;
         let mut x0 = i32::MAX;
         let mut y0 = i32::MAX;
         let mut x1 = i32::MIN;
@@ -753,15 +929,30 @@ impl App {
     }
 }
 
-/// Turn a saved definition back into canvas cells at (0,0).
-fn def_cells(def: &FreeformDef) -> Vec<((i32, i32), Cell)> {
+/// Turn one saved frame back into canvas cells at (0,0).
+fn def_frame_cells(def: &FreeformDef, frame: usize) -> Vec<((i32, i32), Cell)> {
     let mut out = Vec::new();
-    for (y, row) in def.cells.iter().enumerate() {
+    for (y, row) in def.frame_cells(frame).iter().enumerate() {
         for (x, cell) in row.iter().enumerate() {
             if let Some(cell) = cell.as_ref().and_then(FreeformCell::to_cell) {
                 out.push(((x as i32, y as i32), cell));
             }
         }
+    }
+    out
+}
+
+/// A scheme-free widget name from a file stem: no `:` or control characters,
+/// bounded length, never empty.
+fn sanitize_widget_name(stem: &str) -> String {
+    let mut out: String = stem
+        .chars()
+        .map(|c| if c == ':' || c.is_control() { '-' } else { c })
+        .filter(|c| !c.is_whitespace())
+        .take(40)
+        .collect();
+    if out.is_empty() {
+        out = "cast".to_string();
     }
     out
 }

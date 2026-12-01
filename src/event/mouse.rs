@@ -607,6 +607,7 @@ fn handle_browser_mouse(
                 match action {
                     ui::BrowserAction::Stamp => app.browser_activate(),
                     ui::BrowserAction::NewWidget => app.browser_new_widget(),
+                    ui::BrowserAction::ImportCast => app.browser_import_cast(),
                     ui::BrowserAction::Duplicate => app.browser_duplicate(),
                     ui::BrowserAction::Rename => app.browser_rename(),
                     ui::BrowserAction::Delete => app.browser_delete_widget(),
@@ -816,8 +817,43 @@ fn handle_widgets_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) 
                 ui::BuilderHit::ToggleRow => app.toggle_repeat_row(),
                 ui::BuilderHit::ToggleCol => app.toggle_repeat_col(),
                 ui::BuilderHit::AddSlot => app.add_text_slot_request(),
+                ui::BuilderHit::ImportCast => app.import_cast_request(),
                 ui::BuilderHit::Save => app.menu_save(),
                 ui::BuilderHit::SaveAs => app.builder_save_as_request(),
+                ui::BuilderHit::Frame(idx) => {
+                    app.set_frame(idx);
+                    app.builder_show_frame(idx, ui::builder_frame_visible(areas, app));
+                }
+                ui::BuilderHit::FramePrev => app.builder_page(
+                    -1,
+                    ui::builder_frame_visible(areas, app),
+                    app.frame_count(),
+                ),
+                ui::BuilderHit::FrameNext => app.builder_page(
+                    1,
+                    ui::builder_frame_visible(areas, app),
+                    app.frame_count(),
+                ),
+                ui::BuilderHit::FrameAdd => {
+                    app.duplicate_current_frame();
+                    let idx = app.frame as usize;
+                    app.builder_show_frame(idx, ui::builder_frame_visible(areas, app));
+                }
+                ui::BuilderHit::FrameDelete => {
+                    app.arm_or_delete_frame();
+                    let idx = app.frame as usize;
+                    app.builder_show_frame(idx, ui::builder_frame_visible(areas, app));
+                }
+                ui::BuilderHit::FrameMs => {
+                    app.begin_timeline_edit(crate::app::TimelineEditKind::Duration(
+                        app.frame as usize,
+                    ));
+                }
+                ui::BuilderHit::Fps => {
+                    app.begin_timeline_edit(crate::app::TimelineEditKind::Fps);
+                }
+                ui::BuilderHit::Loop => app.cycle_loop_mode(),
+                ui::BuilderHit::PreviewPlay => app.toggle_builder_preview(),
                 ui::BuilderHit::SlotAlign(idx) => app.builder_cycle_slot_align(idx, 1),
                 ui::BuilderHit::SlotDelete(idx) => app.builder_delete_slot(idx),
                 ui::BuilderHit::Slot(idx) => {

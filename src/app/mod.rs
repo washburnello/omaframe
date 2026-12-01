@@ -724,7 +724,8 @@ impl App {
         if !self.options.animate_widgets || self.playback.playing {
             return None;
         }
-        let step = omaframe::widgets::document_animation_step(&self.doc)?;
+        let step =
+            omaframe::widgets::document_animation_step_with(&self.doc, self.style_source())?;
         let now_ms = self.anim_start.elapsed().as_millis() as u64;
         let anim = Anim { now_ms, frame: 0 };
         Some((now_ms / step, anim, Some(step)))
@@ -735,9 +736,15 @@ impl App {
     /// caret blink still flips soon after its boundary), and only moving
     /// widgets shorten it, so a static document never wakes between events.
     pub fn animation_poll_ms(&self) -> Option<u64> {
-        self.animation_clock()
+        let canvas = self
+            .animation_clock()
             .and_then(|(_, _, step)| step)
-            .map(|step| step.clamp(16, 120))
+            .map(|step| step.clamp(16, 120));
+        match (canvas, self.builder_preview_poll_ms()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(ms), None) | (None, Some(ms)) => Some(ms),
+            (None, None) => None,
+        }
     }
 
     /// Hover hint for the status line, only while nothing else is showing

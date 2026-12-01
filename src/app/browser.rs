@@ -378,6 +378,16 @@ impl App {
         self.delete_style_request(&name);
     }
 
+    /// Import a `.cast` as an animated widget in the browser's style.
+    pub fn browser_import_cast(&mut self) {
+        let style = self.browser_style_name().unwrap_or("").to_string();
+        if !style.is_empty() {
+            self.widget_style = style;
+        }
+        self.close_widget_browser();
+        self.import_cast_request();
+    }
+
     /// New freeform widget in the browser's selected style.
     pub fn browser_new_widget(&mut self) {
         let style = self.browser_style_name().unwrap_or("").to_string();

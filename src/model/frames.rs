@@ -100,6 +100,22 @@ impl Frames {
     pub fn frame(&self, idx: usize) -> Option<&Frame> {
         self.list.get(idx)
     }
+
+    /// Elapsed document time at `idx`: the sum of every earlier frame's own
+    /// `ms`, falling back to `1000 / fps` when a frame stores none.
+    pub fn time_at(&self, idx: usize) -> u64 {
+        self.list
+            .iter()
+            .take(idx)
+            .map(|f| {
+                if f.ms > 0 {
+                    f.ms as u64
+                } else {
+                    (1000 / self.fps.max(1)).max(1) as u64
+                }
+            })
+            .sum()
+    }
 }
 
 /// One canvas's content on one frame: either its own cells or a hold of the

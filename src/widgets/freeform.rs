@@ -139,6 +139,78 @@ pub struct FreeformSize {
     pub h: u32,
 }
 
+/// What an animated widget does when it reaches its last frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FreeformLoop {
+    Once,
+    #[default]
+    Loop,
+    PingPong,
+}
+
+impl FreeformLoop {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Once => "once",
+            Self::Loop => "loop",
+            Self::PingPong => "pingpong",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Once => Self::Loop,
+            Self::Loop => Self::PingPong,
+            Self::PingPong => Self::Once,
+        }
+    }
+
+    pub fn from_loop_mode(mode: crate::model::LoopMode) -> Self {
+        match mode {
+            crate::model::LoopMode::Once => Self::Once,
+            crate::model::LoopMode::Loop => Self::Loop,
+            crate::model::LoopMode::PingPong => Self::PingPong,
+        }
+    }
+
+    pub fn to_loop_mode(self) -> crate::model::LoopMode {
+        match self {
+            Self::Once => crate::model::LoopMode::Once,
+            Self::Loop => crate::model::LoopMode::Loop,
+            Self::PingPong => crate::model::LoopMode::PingPong,
+        }
+    }
+}
+
+/// One animation frame after frame 0. Frame 0 stays in [`FreeformDef::cells`];
+/// the list is kept whole so `frames[0]` mirrors it and `frames[1..]` follow.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FreeformFrame {
+    /// Rows of cells, same shape as [`FreeformDef::cells`].
+    #[serde(default)]
+    pub cells: Vec<Vec<Option<FreeformCell>>>,
+    /// Display time in ms; `0` means `1000 / fps`.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub ms: u32,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+fn default_fps() -> u32 {
+    12
+}
+
+fn is_default_fps(v: &u32) -> bool {
+    *v == default_fps()
+}
+
+fn is_loop(v: &FreeformLoop) -> bool {
+    *v == FreeformLoop::default()
+}
+
 /// One freeform widget definition (a style's `widgets` entry).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FreeformDef {
@@ -154,6 +226,15 @@ pub struct FreeformDef {
     pub repeat_cols: Vec<usize>,
     #[serde(default)]
     pub slots: Vec<FreeformSlot>,
+    /// Nominal rate for frames without their own `ms`.
+    #[serde(default = "default_fps", skip_serializing_if = "is_default_fps")]
+    pub fps: u32,
+    /// What happens after the last frame.
+    #[serde(default, rename = "loop", skip_serializing_if = "is_loop")]
+    pub loop_mode: FreeformLoop,
+    /// Frame 0 (a mirror of `cells`) then every later frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<FreeformFrame>,
 }
 
 fn default_category() -> String {
@@ -169,6 +250,9 @@ impl Default for FreeformDef {
             repeat_rows: Vec::new(),
             repeat_cols: Vec::new(),
             slots: Vec::new(),
+            fps: default_fps(),
+            loop_mode: FreeformLoop::default(),
+            frames: Vec::new(),
         }
     }
 }
@@ -176,6 +260,88 @@ impl Default for FreeformDef {
 impl FreeformDef {
     fn cell(&self, x: usize, y: usize) -> Option<&FreeformCell> {
         self.cells.get(y)?.get(x)?.as_ref()
+    }
+
+    /// Number of drawn frames (at least one).
+    pub fn frame_count(&self) -> usize {
+        if self.frames.is_empty() {
+            1
+        } else {
+            self.frames.len()
+        }
+    }
+
+    pub fn is_animated(&self) -> bool {
+        self.frame_count() > 1
+    }
+
+    /// Cells of frame `idx`; frame 0 always reads `cells`.
+    pub fn frame_cells(&self, idx: usize) -> &[Vec<Option<FreeformCell>>] {
+        if idx == 0 {
+            &self.cells
+        } else {
+            self.frames
+                .get(idx)
+                .map(|f| f.cells.as_slice())
+                .unwrap_or(&self.cells)
+        }
+    }
+
+    /// Frame `idx`'s duration in ms (`1000 / fps` when it stores none).
+    pub fn frame_ms(&self, idx: usize) -> u32 {
+        let own = self.frames.get(idx).map_or(0, |f| f.ms);
+        if own > 0 {
+            own
+        } else {
+            (1000 / self.fps.max(1)).max(1)
+        }
+    }
+
+    pub fn total_ms(&self) -> u64 {
+        (0..self.frame_count())
+            .map(|i| self.frame_ms(i) as u64)
+            .sum()
+    }
+
+    /// Shortest frame duration: the live canvas advances at this cadence.
+    pub fn min_frame_ms(&self) -> u64 {
+        (0..self.frame_count())
+            .map(|i| self.frame_ms(i) as u64)
+            .min()
+            .unwrap_or(1)
+            .max(1)
+    }
+
+    /// Frame shown at `elapsed_ms` of this widget's own timeline, honouring
+    /// the loop mode. `once` holds the last frame; `pingpong` plays forward
+    /// then back without repeating the ends.
+    pub fn frame_at(&self, elapsed_ms: u64) -> usize {
+        let count = self.frame_count();
+        if count <= 1 {
+            return 0;
+        }
+        // The play order one cycle covers; pingpong turns without repeating
+        // either end.
+        let seq: Vec<usize> = match self.loop_mode {
+            FreeformLoop::PingPong => (0..count)
+                .chain((1..count.saturating_sub(1)).rev())
+                .collect(),
+            _ => (0..count).collect(),
+        };
+        let cycle: u64 = seq.iter().map(|i| self.frame_ms(*i) as u64).sum();
+        let cycle = cycle.max(1);
+        let mut t = match self.loop_mode {
+            FreeformLoop::Once => elapsed_ms.min(cycle.saturating_sub(1)),
+            _ => elapsed_ms % cycle,
+        };
+        for idx in seq {
+            let dur = self.frame_ms(idx) as u64;
+            if t < dur {
+                return idx;
+            }
+            t -= dur;
+        }
+        count - 1
     }
 
     /// True when the axis can stretch (its repeat list is non-empty).
@@ -295,15 +461,33 @@ pub fn render(
     w: u32,
     h: u32,
 ) -> Vec<((i32, i32), Cell)> {
+    render_at(def, props, w, h, 0)
+}
+
+/// [`render`] of one frame. Stretching and slots apply identically.
+pub fn render_at(
+    def: &FreeformDef,
+    props: &BTreeMap<String, PropValue>,
+    w: u32,
+    h: u32,
+    frame: usize,
+) -> Vec<((i32, i32), Cell)> {
     let w = w.clamp(1, crate::widgets::MAX_BAKE_DIM);
     let h = h.clamp(1, crate::widgets::MAX_BAKE_DIM);
     let cols = expand(def.size.w, &def.repeat_cols, w);
     let rows = expand(def.size.h, &def.repeat_rows, h);
+    let cells = def.frame_cells(frame);
     let mut grid: Vec<Vec<Option<Cell>>> = Vec::with_capacity(rows.len());
     for sy in &rows {
         let mut line = Vec::with_capacity(cols.len());
         for sx in &cols {
-            line.push(def.cell(*sx, *sy).and_then(FreeformCell::to_cell));
+            line.push(
+                cells
+                    .get(*sy)
+                    .and_then(|row| row.get(*sx))
+                    .and_then(|c| c.as_ref())
+                    .and_then(FreeformCell::to_cell),
+            );
         }
         grid.push(line);
     }

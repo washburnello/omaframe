@@ -408,6 +408,7 @@ impl App {
         };
         match dlg.purpose {
             DialogPurpose::Load => "Open".to_string(),
+            DialogPurpose::ImportCast => "Import cast".to_string(),
             DialogPurpose::SaveAs => match self.after_save {
                 Some(AfterSave::Quit) => "Save and quit".to_string(),
                 Some(AfterSave::Load) => "Save and open…".to_string(),
@@ -484,8 +485,22 @@ impl App {
             d.overwrite = None;
         }
         let ok = match purpose {
-            DialogPurpose::Load => self.load_file_path(target),
-            DialogPurpose::SaveAs => self.save_as_path(target),
+            DialogPurpose::Load => self.load_file_path(target.clone()),
+            DialogPurpose::SaveAs => self.save_as_path(target.clone()),
+            DialogPurpose::ImportCast => match self.cast_start(&target) {
+                Some(start) => {
+                    // Close first: opening the builder (or its unsaved guard)
+                    // must not render under a live picker.
+                    self.file_dialog = None;
+                    if let Some(parent) = target.parent() {
+                        let parent = parent.to_path_buf();
+                        self.remember_dir(&parent);
+                    }
+                    self.open_cast_builder(start, &target);
+                    true
+                }
+                None => false,
+            },
         };
         if ok {
             if let Some(dlg) = self.file_dialog.as_ref() {

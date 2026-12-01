@@ -28,8 +28,8 @@ whichever field has focus, and nowhere else.
 Fields include the Text tool session, the file dialog's path field and
 inline `New Folder` row, the File row's inline name/folder/rename field, the
 palette and Widgets searches, inspector text/int edits, layer rename, style
-names, builder names/categories/slot names, the timeline's fps and
-per-frame duration fields, and any other inline editor.
+names, builder names/categories/slot names and its frame ms/fps fields, the
+timeline's fps and per-frame duration fields, and any other inline editor.
 
 The timeline is mouse-only like everything else: there is no play/pause key,
 no frame-stepping key and no scrub key. Play, transport, fps, loop, frame

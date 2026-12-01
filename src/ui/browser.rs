@@ -72,12 +72,14 @@ pub enum BrowserAction {
     Delete,
     Edit,
     NewWidget,
+    ImportCast,
 }
 
 /// Action-row buttons `(action, label)`. Render and hit-testing share it.
 pub const BROWSER_ACTIONS: &[(BrowserAction, &str)] = &[
     (BrowserAction::Stamp, "stamp"),
     (BrowserAction::NewWidget, "new widget"),
+    (BrowserAction::ImportCast, "import .cast"),
     (BrowserAction::Duplicate, "duplicate"),
     (BrowserAction::Rename, "rename"),
     (BrowserAction::Delete, "delete"),
@@ -87,7 +89,7 @@ pub const BROWSER_ACTIONS: &[(BrowserAction, &str)] = &[
 fn action_visible(app: &App, action: BrowserAction) -> bool {
     let style = app.browser_style_name().unwrap_or("");
     match action {
-        BrowserAction::NewWidget | BrowserAction::Stamp => true,
+        BrowserAction::NewWidget | BrowserAction::ImportCast | BrowserAction::Stamp => true,
         BrowserAction::Duplicate | BrowserAction::Rename => style != widgets::BUILTIN_STYLE,
         BrowserAction::Delete => {
             style != widgets::BUILTIN_STYLE

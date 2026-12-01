@@ -735,15 +735,28 @@ through the usual unsaved-work guard.
     Counts are `dark_foreground`.
   - ` + text slot` (`accent`): prompts for a name over the current
     selection, then appends the slot.
+  - ` import .cast` (`accent`): opens the Open picker filtered to `*.cast`,
+    replays the recording and reopens the builder on its frames.
   - ` Save  Save As` (`accent`): two buttons; the left half writes the
     widget into the target style, the right half prompts for a new name.
+  - Frame strip (` ‹ {n}… ›  + x`): `‹`/`›` page the window, a number makes
+    that canvas frame current (full-bleed `accent` block), `+` copies the
+    current frame after it, `x` deletes the frame on a second press (never
+    the last one).
+  - Timing row: ` {ms} ms · {fps} fps · {loop}`; each is a click target
+    (the ms and fps live fields borrow the timeline editor's buffer), and the
+    loop cycles `once`/`loop`/`pingpong`. Saving writes every frame with its
+    `ms` plus `fps`/`loop`; a one-frame builder saves no `frames`.
   - Slot list: ` {name}` left, `{align}` right (`dark_foreground`), trailing
     `x` in `red`. Click the name to select (double-click renames), the align
     cell to cycle, the `x` to delete. The selected row's name is `accent`.
     The wheel and the shared persistent bar over the list sub-rect (below
     the header rows, above the preview) scroll this list (§5).
-  - ` ~Preview~ +6 +2` (`dark_foreground`) over the widget rendered at its
-    drawn size plus 6 columns and 2 rows, in the widget's own drawn colours.
+  - ` ~Preview~ ▶ play` / ` ~Preview~ ⏸ pause` (`dark_foreground` label,
+    `accent` button) over the widget rendered at its drawn size plus 6
+    columns and 2 rows, in the widget's own drawn colours. Playing cycles the
+    remembered frame list on its own clock; paused, it shows the current
+    canvas frame.
 - `Save` (panel button or menu) writes `widgets[<name>]` into the target
   style file and reports `saved widget <name> in <style>`; the library
   generation is bumped so open documents re-render. A name collision asks
@@ -761,8 +774,10 @@ A modal across styles, opened from the palette (`browse widgets`) or the
   `min(28, h-2)`, at least 53×13, recedes (dark-foreground chrome, no
   panel title) with `Browse widgets` in the top border.
 - Inner rows below the border: content band, then a one-row action band of
-  clickable buttons (`stamp`, `new widget`, `duplicate`, `rename`, `delete`,
-  `edit`; labels in `accent` BOLD, padded and separated by two cells).
+  clickable buttons (`stamp`, `new widget`, `import .cast`, `duplicate`,
+  `rename`, `delete`, `edit`; labels in `accent` BOLD, padded and separated by
+  two cells). `import .cast` opens the Open picker filtered to recordings and
+  loads the replay into the widget builder.
   Rename/delete are hidden for the built-in style; `edit` on it asks for a
   copy's name first. On a freeform widget `edit` opens the widget builder and
   `delete` removes that widget from the style (two-step: the action band turns
@@ -878,7 +893,7 @@ terminals (`xterm-kitty` / `KITTY_WINDOW_ID`, Ghostty, `foot*`, WezTerm,
 | Canvas, Erase tool over an object | `not-allowed` |
 | Panel seams (horizontal seams / column edges, including the canvas/timeline seam) | `ns-resize` / `ew-resize` |
 | Clickable chrome (menu, Edit rows, tools, palette cells/tabs/stepper, swatches, layers rows/buttons, widget cards, builder buttons, buttons, scrollbar arrows/thumbs, Settings rows/sections/close, timeline transport/structural buttons, frame numbers, canvas rows, cels, the `▸ frames` affordance) | `pointer` |
-| Text fields (File row name/folder, dialog path and New Folder row, palette and Widgets searches, inspector text/int edits, Settings number rows, layer rename, style/builder name fields, timeline fps / per-frame ms field) | `text` |
+| Text fields (File row name/folder, dialog path and New Folder row, palette and Widgets searches, inspector text/int edits, Settings number rows, layer rename, style/builder name fields, builder frame ms/fps fields, timeline fps / per-frame ms field) | `text` |
 | Everything else (blank chrome, read-only rows, backdrop) | `default` |
 
 - Writes are change-only (one `current` cache); the app always sends an empty

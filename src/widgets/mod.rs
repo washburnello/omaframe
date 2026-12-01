@@ -16,6 +16,7 @@
 //! still match and turns each record into a node.
 
 mod cellbuf;
+pub mod cast;
 pub mod freeform;
 mod kinds;
 mod migrate;
@@ -33,7 +34,9 @@ use skin::Skin;
 
 pub(crate) use migrate::migrate_legacy;
 pub use cellbuf::{Cells, Piece, Prov, ProvMap};
-pub use freeform::{FreeformCell, FreeformDef, FreeformSize, FreeformSlot, SlotAlign};
+pub use freeform::{
+    FreeformCell, FreeformDef, FreeformFrame, FreeformLoop, FreeformSize, FreeformSlot, SlotAlign,
+};
 pub use schema::{
     default_props as schema_default_props, fields, normalize_props, ColType, DefaultValue, Field,
     FieldType, ListItem, RecordCol, Scalar,
@@ -96,16 +99,37 @@ pub fn animation_step_ms(widget: &Node) -> Option<u64> {
     }
 }
 
+/// [`animation_step_ms`] with the widget's style, so an animated freeform
+/// widget ticks at its own shortest frame.
+pub fn animation_step_ms_with(widget: &Node, source: StyleSource<'_>) -> Option<u64> {
+    if let Some(body) = widget.widget_body() {
+        if let Some(def) = source.for_widget(widget).freeform(&body.kind) {
+            return def.is_animated().then(|| def.min_frame_ms());
+        }
+    }
+    animation_step_ms(widget)
+}
+
 /// Fastest live motion among the widgets on visible layers (ms), or `None`
 /// when the document renders the same at every instant. Hidden layers do not
 /// tick: their art never reaches the screen. Only a one-frame document runs
 /// on this clock; an animation advances widget motion with the playhead.
 pub fn document_animation_step(doc: &Document) -> Option<u64> {
+    let source = StyleSource {
+        embedded: &doc.styles,
+        library: None,
+    };
+    document_animation_step_with(doc, source)
+}
+
+/// [`document_animation_step`] resolved through a style source, so a freeform
+/// widget owned by the user library ticks too.
+pub fn document_animation_step_with(doc: &Document, source: StyleSource<'_>) -> Option<u64> {
     doc.nodes
         .iter()
         .filter(|n| n.is_widget() && n.visible)
         .filter(|n| doc.layers.get(n.layer).is_some_and(|l| l.visible))
-        .filter_map(animation_step_ms)
+        .filter_map(|n| animation_step_ms_with(n, source))
         .min()
 }
 
@@ -735,8 +759,22 @@ pub fn cells_for_style(
     props: &BTreeMap<String, PropValue>,
     style: &Style,
 ) -> Vec<((i32, i32), Cell)> {
+    cells_for_style_clock(kind, w, h, props, style, None)
+}
+
+/// [`cells_for_style`] with a freeform widget's own clock (ms). Built-in kinds
+/// ignore it: only freeform definitions carry frames.
+pub fn cells_for_style_clock(
+    kind: &str,
+    w: u32,
+    h: u32,
+    props: &BTreeMap<String, PropValue>,
+    style: &Style,
+    clock_ms: Option<u64>,
+) -> Vec<((i32, i32), Cell)> {
     if let Some(def) = style.freeform(kind) {
-        return freeform::render(def, props, w, h);
+        let frame = clock_ms.map_or(0, |ms| def.frame_at(ms));
+        return freeform::render_at(def, props, w, h, frame);
     }
     cells_with_prov(kind, w, h, props, style).0
 }
@@ -798,12 +836,25 @@ pub fn widget_cells_styled_anim(
     style: &Style,
     anim: Option<Anim>,
 ) -> Vec<((i32, i32), Cell)> {
+    let clock = anim.map(|a| a.now_ms);
+    widget_cells_styled_clock(widget, style, anim, clock)
+}
+
+/// [`widget_cells_styled_anim`] with a separate freeform clock: the render
+/// walk turns a multi-frame document's playhead into the widget timeline, so
+/// frame N renders the same cells in the app and in every export.
+pub(crate) fn widget_cells_styled_clock(
+    widget: &Node,
+    style: &Style,
+    anim: Option<Anim>,
+    freeform_ms: Option<u64>,
+) -> Vec<((i32, i32), Cell)> {
     let Some(body) = widget.widget_body() else {
         return Vec::new();
     };
     let rect = body.rect;
     if style.freeform(&body.kind).is_some() {
-        return cells_for_style(&body.kind, rect.w, rect.h, &body.props, style)
+        return cells_for_style_clock(&body.kind, rect.w, rect.h, &body.props, style, freeform_ms)
             .into_iter()
             .map(|((dx, dy), c)| {
                 (

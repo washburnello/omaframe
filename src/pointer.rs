@@ -535,7 +535,10 @@ fn widgets_shape(app: &App, areas: &LayoutAreas, col: u16, row: u16) -> Option<S
     if app.builder.is_some() {
         let hit = ui::hit_builder(areas, app, col, row)?;
         return Some(match hit {
-            ui::BuilderHit::Name | ui::BuilderHit::Category => Shape::Text,
+            ui::BuilderHit::Name
+            | ui::BuilderHit::Category
+            | ui::BuilderHit::FrameMs
+            | ui::BuilderHit::Fps => Shape::Text,
             _ => Shape::Pointer,
         });
     }

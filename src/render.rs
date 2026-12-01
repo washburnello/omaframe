@@ -25,7 +25,7 @@ use crate::draw::{self, BoxStyle};
 use crate::model::{
     Body, Cell, Document, Layer, LineEnd, Node, PropValue, Rect, ResolvedEnd, Route, WidgetBody,
 };
-use crate::widgets::{Anim, StyleSource, widget_cells_styled_anim};
+use crate::widgets::{Anim, StyleSource, widget_cells_styled_clock};
 
 /// Four-neighbour steps, ordered up, down, left, right (the order
 /// [`draw::connection_glyph`] takes its arms in).
@@ -44,6 +44,14 @@ pub fn render_frame(
     preview: &[(u32, Rect)],
     anim: Option<Anim>,
 ) -> Vec<Layer> {
+    // A multi-frame document's playhead is the clock: frame N maps through
+    // each animated widget's own timing, so app and exports agree. A
+    // one-frame canvas keeps the wall clock (and exports stay static).
+    let freeform_ms = if doc.frames.len() > 1 {
+        Some(doc.frames.time_at(frame as usize))
+    } else {
+        anim.map(|a| a.now_ms)
+    };
     let mut layers = vec![Layer::new(); doc.layers.len()];
     // The glyph each layer's topmost shape put at a cell. A cell a later node
     // paints over loses its shape owner, so junction rewriting can never
@@ -99,10 +107,11 @@ pub fn render_frame(
                         Some(inst)
                     }
                 };
-                let art = widget_cells_styled_anim(
+                let art = widget_cells_styled_clock(
                     inst.as_ref().unwrap_or(node),
                     source.for_widget(node),
                     anim,
+                    freeform_ms,
                 );
                 for ((x, y), cell) in art {
                     if !clip_allows(clip, x, y) {

@@ -78,7 +78,7 @@
     },
     "widgets": {
       "type": "object",
-      "description": "Freeform user widgets owned by this style, keyed by widget name. Instances use the kind `custom:<name>` and resolve it inside their own style_set, so the same name in two styles is two different widgets. A widget is drawn art (cells) plus marked repeat rows/columns and named text slots. The built-in `omarchy` style has none.",
+      "description": "Freeform user widgets owned by this style, keyed by widget name. Instances use the kind `custom:<name>` and resolve it inside their own style_set, so the same name in two styles is two different widgets. A widget is drawn art (cells) plus marked repeat rows/columns and named text slots; it may also carry its own small animation (`frames`, `fps`, `loop`). The built-in `omarchy` style has none.",
       "propertyNames": {
         "type": "string",
         "pattern": "^[^:\\u0000-\\u001f]{1,40}$"
@@ -105,7 +105,7 @@
           },
           "cells": {
             "type": "array",
-            "description": "Rows of cells, top to bottom (`size.h` rows), each row `size.w` entries. `null` (or an object with an empty `ch`) is a blank cell. Colours are live theme variable names.",
+            "description": "Rows of cells, top to bottom (`size.h` rows), each row `size.w` entries. Frame 0 of the widget (also `frames[0].cells` when animated). `null` (or an object with an empty `ch`) is a blank cell. Colours are live theme variable names.",
             "items": {
               "type": "array",
               "items": {
@@ -127,6 +127,43 @@
                   },
                   "bold": {"type": "boolean", "default": false},
                   "italic": {"type": "boolean", "default": false}
+                }
+              }
+            }
+          },
+          "fps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 60,
+            "default": 12,
+            "description": "Nominal playback rate. A frame whose `ms` is 0 uses `1000 / fps`."
+          },
+          "loop": {
+            "type": "string",
+            "enum": ["once", "loop", "pingpong"],
+            "default": "loop",
+            "description": "Frame order after the last frame: hold (`once`), restart (`loop`), or reverse without repeating either end (`pingpong`)."
+          },
+          "frames": {
+            "type": "array",
+            "description": "Optional animation. The full ordered frame list: `frames[0].cells` mirrors `cells`, later entries follow. Every frame shares `size`, `repeat_rows`, `repeat_cols` and `slots`; only cells and timing differ. Omit for a static widget. Frame 0 always reads `cells`, so a tool may leave `frames[0].cells` empty rather than duplicating it.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "cells": {
+                  "type": "array",
+                  "description": "Same shape as the widget's `cells`. Read for frames 1 and later.",
+                  "items": {
+                    "type": "array",
+                    "items": {"type": ["object", "null"]}
+                  }
+                },
+                "ms": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "default": 0,
+                  "description": "Display time in milliseconds; 0 means `1000 / fps`."
                 }
               }
             }

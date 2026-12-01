@@ -15,14 +15,14 @@ use omaframe::widgets::freeform;
 
 use crate::app::{App, BuilderEditKind};
 use crate::ui::frame::{
-    clip_spans, disp_w, draw_scrollbar, panel_frame, tool_var, truncate_ellipsis, truncate_to,
-    BarInk,
+    clip_spans, disp_w, draw_scrollbar, fit_to, panel_frame, tool_var, truncate_ellipsis,
+    truncate_to, BarInk,
 };
 use crate::ui::geometry::{clamp_scroll, contains, hit_bar, outer_of, BarHit, LayoutAreas};
 
 /// Fixed header rows before the slot list: name, category, style, repeats,
-/// add slot, save buttons.
-pub const HEADER_ROWS: usize = 6;
+/// add slot, import, save buttons, frame strip, timing row.
+pub const HEADER_ROWS: usize = 9;
 /// Preview block at the bottom: header + two rendered rows.
 pub const PREVIEW_ROWS: usize = 3;
 
@@ -35,11 +35,52 @@ pub enum BuilderHit {
     ToggleRow,
     ToggleCol,
     AddSlot,
+    ImportCast,
     Save,
     SaveAs,
+    Frame(usize),
+    FramePrev,
+    FrameNext,
+    FrameAdd,
+    FrameDelete,
+    FrameMs,
+    Fps,
+    Loop,
+    PreviewPlay,
     Slot(usize),
     SlotAlign(usize),
     SlotDelete(usize),
+}
+
+/// Clickable frame buttons in the strip's content width: `(frame, x, width)`,
+/// plus the paging arrows and the `+`/`x` tail cells. Shared by render and
+/// hit-testing so they can never disagree.
+fn frame_strip(
+    builder: &crate::app::WidgetBuilder,
+    count: usize,
+    cw: usize,
+) -> Vec<(usize, usize, usize)> {
+    let start = builder.strip.min(count.saturating_sub(1));
+    let end = cw.saturating_sub(4);
+    let mut out = Vec::new();
+    let mut x = 2usize;
+    for idx in start..count {
+        let w = idx.to_string().len() + 1;
+        if x + w > end {
+            break;
+        }
+        out.push((idx, x, w));
+        x += w;
+    }
+    out
+}
+
+/// Frame buttons the strip currently shows (the paging window's size).
+pub fn builder_frame_visible(areas: &LayoutAreas, app: &App) -> usize {
+    let Some(builder) = app.builder.as_ref() else {
+        return 0;
+    };
+    frame_strip(builder, app.doc.frames.len().max(1), content_w(areas)).len()
 }
 
 /// Slot list viewport: rows between the header and the preview block.
@@ -124,14 +165,50 @@ pub fn hit_builder(areas: &LayoutAreas, app: &App, col: u16, row: u16) -> Option
             });
         }
         4 => return Some(BuilderHit::AddSlot),
-        5 => {
+        5 => return Some(BuilderHit::ImportCast),
+        6 => {
             return Some(if off < 5 {
                 BuilderHit::Save
             } else {
                 BuilderHit::SaveAs
             })
         }
+        7 => {
+            if off == 0 {
+                return Some(BuilderHit::FramePrev);
+            }
+            if off == 1 {
+                return Some(BuilderHit::FrameNext);
+            }
+            if off + 4 >= cw {
+                return Some(if off + 1 == cw {
+                    BuilderHit::FrameDelete
+                } else {
+                    BuilderHit::FrameAdd
+                });
+            }
+            let count = app.doc.frames.len().max(1);
+            return frame_strip(builder, count, cw)
+                .into_iter()
+                .find(|(_, x, w)| off >= *x && off < x + w)
+                .map(|(idx, _, _)| BuilderHit::Frame(idx));
+        }
+        8 => {
+            let ms_w = format!(" {}ms", app.frame_ms(app.frame as usize)).len();
+            let fps_w = format!("{}fps", app.doc.frames.fps).len();
+            return Some(if off < ms_w {
+                BuilderHit::FrameMs
+            } else if off > ms_w && off < ms_w + 1 + fps_w {
+                BuilderHit::Fps
+            } else {
+                BuilderHit::Loop
+            });
+        }
         _ => {}
+    }
+    let preview = preview_rect(areas);
+    if contains(preview, col, row) && row == preview.y && off >= 10 {
+        return Some(BuilderHit::PreviewPlay);
     }
     let list = slot_rect(areas);
     if !contains(list, col, row) {
@@ -215,7 +292,9 @@ pub(crate) fn render_builder(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &
     lines.push(Line::from(repeat));
     // 4: add slot.
     lines.push(Line::from(Span::styled(truncate_to(" + text slot", cw), accent)));
-    // 5: save buttons.
+    // 5: import a cast.
+    lines.push(Line::from(Span::styled(truncate_to(" import .cast", cw), accent)));
+    // 6: save buttons.
     let mut save = vec![
         Span::styled(" Save", accent),
         Span::styled("  Save As", accent),
@@ -226,6 +305,50 @@ pub(crate) fn render_builder(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &
         save.push(Span::styled(" ".repeat(cw - used), Style::default()));
     }
     lines.push(Line::from(save));
+    // 7: frame strip. Arrows page, the numbers select a frame, `+` copies the
+    // current one and `x` deletes (two-step, red while armed).
+    let count = app.doc.frames.len().max(1);
+    let frames = frame_strip(builder, count, cw);
+    let mut strip: Vec<Span> = Vec::new();
+    let mut used = 0usize;
+    strip.push(Span::styled("‹›", dim));
+    used += 2;
+    for (idx, x, w) in &frames {
+        if *x > used {
+            strip.push(Span::styled(" ".repeat(x - used), Style::default()));
+            used = *x;
+        }
+        let label = format!(" {}", idx + 1);
+        let ink = if app.frame as usize == *idx { edit_ink } else { body };
+        strip.push(Span::styled(fit_to(&label, *w), ink));
+        used += *w;
+    }
+    if used < cw.saturating_sub(4) {
+        strip.push(Span::styled(" ".repeat(cw - 4 - used), Style::default()));
+    }
+    strip.push(Span::styled(" + ", accent));
+    let armed = app.pending_delete_frame == Some(app.frame as usize);
+    strip.push(Span::styled("x", if armed { Style::default().fg(tool_var(t, "red")).add_modifier(Modifier::REVERSED) } else { red }));
+    lines.push(Line::from(strip));
+    // 8: timing row: per-frame ms, fps and loop, all clickable fields.
+    let timing = match &app.timeline_edit {
+        Some(edit) => match edit.kind {
+            crate::app::TimelineEditKind::Fps => {
+                format!(" fps {}█", edit.buffer)
+            }
+            crate::app::TimelineEditKind::Duration(_) => {
+                format!(" frame {:02} ms {}█", app.frame + 1, edit.buffer)
+            }
+        },
+        None => format!(
+            " {}ms {}fps {}",
+            app.frame_ms(app.frame as usize),
+            app.doc.frames.fps,
+            app.doc.frames.loop_mode.as_str()
+        ),
+    };
+    let timing_ink = if app.timeline_edit.is_some() { edit_ink } else { value };
+    lines.push(Line::from(Span::styled(truncate_to(&timing, cw), timing_ink)));
     // Slot list.
     let list = slot_rect(areas);
     let gh = list.height as usize;
@@ -266,13 +389,18 @@ pub(crate) fn render_builder(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &
     // Preview: the current art stretched +6 cols / +2 rows.
     let preview = preview_rect(areas);
     if areas.widget_rows.height as usize > HEADER_ROWS + PREVIEW_ROWS && preview.height >= 2 {
-        lines.push(Line::from(Span::styled(truncate_to(" ~Preview~ +6 +2", cw), dim)));
+        let playing = builder.preview_since.is_some();
+        lines.push(Line::from(vec![
+            Span::styled(" ~Preview~ ", dim),
+            Span::styled(if playing { "⏸ pause" } else { "▶ play" }, accent),
+        ]));
+        let frame = app.builder_preview_frame();
         let def = app.builder_def();
         let cells = def
             .as_ref()
             .map(|def| {
                 let (dw, dh) = def.default_size();
-                freeform::render(def, &def.default_props(), dw + 6, dh + 2)
+                freeform::render_at(def, &def.default_props(), dw + 6, dh + 2, frame)
             })
             .unwrap_or_default();
         let height = (preview.height as usize).saturating_sub(1).min(2);

@@ -684,3 +684,47 @@ two different widgets. The built-in `omarchy` has none.
   `Save` writes it into the target style. See `docs/tools-spec.md` for the
   stretch algorithm.
 
+#### Animated freeform widgets
+
+A widget may carry its own animation. `frames` is the full ordered frame list:
+`frames[0].cells` mirrors `cells` (frame 0 is always read from `cells`, so the
+mirror may be left empty), and `frames[1..]` follow. Every frame shares
+`size`, `repeat_rows`, `repeat_cols` and `slots`; only cells and timing
+change. Omit `frames` for a static widget.
+
+```jsonc
+"spinner": {
+  "category": "Custom",
+  "size": { "w": 1, "h": 1 },
+  "cells": [[{"ch":"⠋","fg":"cyan","bold":true}]],
+  "frames": [
+    {"cells": [[{"ch":"⠋","fg":"cyan","bold":true}]], "ms": 100},
+    {"cells": [[{"ch":"⠙","fg":"cyan","bold":true}]], "ms": 100},
+    {"cells": [[{"ch":"⠹","fg":"cyan","bold":true}]], "ms": 100},
+    {"cells": [[{"ch":"⠸","fg":"cyan","bold":true}]], "ms": 100}
+  ],
+  "fps": 10,
+  "loop": "loop"
+}
+```
+
+- `fps` (1–60, default 12) is the nominal rate; a frame whose `ms` is `0`
+  uses `1000 / fps`. Per-frame `ms` wins.
+- `loop` is `once` (hold the last frame), `loop` (restart) or `pingpong`
+  (reverse without repeating either end). Default `loop`.
+- Canvas: in a one-frame document the widget advances on wall-clock while
+  Options ▸ Widgets ▸ `animate widgets` is on (frame 0 when off). In a
+  document with a timeline the playhead is the clock: each document frame's
+  accumulated ms maps through the widget's own timings, so a given document
+  frame always renders the same widget frame. Exports use the same mapping.
+- The builder's frame strip (`1 2 3 +`, `+` copies the current frame, `x`
+  deletes after a second press) edits frames on the canvas; the timing row
+  carries the per-frame `ms`, `fps` and `loop`, and `~Preview~ play` runs the
+  animation without touching the document.
+- Import an asciinema v2 recording with the browser's `import .cast` button or
+  the builder's ` import .cast`: the replay is sampled per event time (up to
+  120 frames, cropped to the content union) and opened in the builder. ANSI
+  0–15 colours become theme names; 256-colour and truecolor cells snap to the
+  nearest slot of the built-in palette. Background-only spaces carry no
+  freeform art and are dropped.
+

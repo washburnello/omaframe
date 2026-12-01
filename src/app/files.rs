@@ -26,6 +26,8 @@ pub enum DialogMode {
 pub enum DialogPurpose {
     Load,
     SaveAs,
+    /// Open a file picker limited to `.cast` recordings.
+    ImportCast,
 }
 
 /// Pending intent behind an unsaved-work choice. `unsaved` parks it while
@@ -381,7 +383,10 @@ impl FileDialog {
                         .map(date_label)
                         .unwrap_or_default(),
                 });
-            } else if name.to_ascii_lowercase().ends_with(".oframe") {
+            } else if name
+                .to_ascii_lowercase()
+                .ends_with(self.file_extension())
+            {
                 let (size, modified) = ent
                     .metadata()
                     .ok()
@@ -429,6 +434,12 @@ impl FileDialog {
             .recent
             .iter()
             .filter(|p| p.is_file())
+            .filter(|p| {
+                self.purpose != DialogPurpose::ImportCast
+                    || p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("cast"))
+            })
             .take(RECENT_MAX)
             .cloned()
             .collect();
@@ -483,6 +494,14 @@ impl FileDialog {
     }
 
     // --- the single path field ------------------------------------------
+
+    /// Extension the list shows for this purpose.
+    fn file_extension(&self) -> &'static str {
+        match self.purpose {
+            DialogPurpose::ImportCast => ".cast",
+            _ => ".oframe",
+        }
+    }
 
     pub fn editing(&self) -> bool {
         self.focused

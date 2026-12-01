@@ -693,7 +693,10 @@ pub(crate) fn render_dialog(f: &mut Frame, area: Rect, app: &App, t: &theme::The
     {
         let confirm_exists = dlg.target_exists();
         let confirm_on = dlg.confirm_path().is_some();
-        let (confirm_label, confirm_frame, confirm_text) = if dlg.purpose == DialogPurpose::Load {
+        let (confirm_label, confirm_frame, confirm_text) = if matches!(
+            dlg.purpose,
+            DialogPurpose::Load | DialogPurpose::ImportCast
+        ) {
             ("Open", Style::default().fg(tool_var(t, "accent")), text)
         } else if confirm_exists || armed {
             ("Overwrite", Style::default().fg(tool_var(t, "red")), alarm)
