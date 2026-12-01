@@ -302,6 +302,14 @@ pub struct Options {
     /// Widgets with live motion (spinner, focused input caret) animate on the
     /// canvas while editing. Off renders every widget statically.
     pub animate_widgets: bool,
+    /// Panel proportions dragged by the user (permille; `0` = default): the
+    /// two column widths and the box splits they share.
+    pub panel_left_w: u16,
+    pub panel_right_w: u16,
+    pub panel_tools_h: u16,
+    pub panel_palette_h: u16,
+    pub panel_widgets_h: u16,
+    pub panel_layers_h: u16,
 }
 
 impl Default for Options {
@@ -312,6 +320,12 @@ impl Default for Options {
             mouse_enabled: true,
             keep_search: false,
             animate_widgets: true,
+            panel_left_w: 0,
+            panel_right_w: 0,
+            panel_tools_h: 0,
+            panel_palette_h: 0,
+            panel_widgets_h: 0,
+            panel_layers_h: 0,
         }
     }
 }
@@ -348,12 +362,18 @@ impl Options {
 
     fn to_text(&self) -> String {
         format!(
-            "wrap_cursor={}\nconfirm_quit={}\nmouse_enabled={}\nkeep_search={}\nanimate_widgets={}\n",
+            "wrap_cursor={}\nconfirm_quit={}\nmouse_enabled={}\nkeep_search={}\nanimate_widgets={}\npanel_left_w={}\npanel_right_w={}\npanel_tools_h={}\npanel_palette_h={}\npanel_widgets_h={}\npanel_layers_h={}\n",
             self.wrap_cursor as u8,
             self.confirm_quit as u8,
             self.mouse_enabled as u8,
             self.keep_search as u8,
             self.animate_widgets as u8,
+            self.panel_left_w,
+            self.panel_right_w,
+            self.panel_tools_h,
+            self.panel_palette_h,
+            self.panel_widgets_h,
+            self.panel_layers_h,
         )
     }
 
@@ -364,16 +384,35 @@ impl Options {
             let k = k.trim();
             let v = v.trim();
             let b = || matches!(v, "1" | "true" | "yes" | "on");
+            let pct = || v.parse::<u16>().map(|n| n.min(1000)).unwrap_or(0);
             match k {
                 "wrap_cursor" => o.wrap_cursor = b(),
                 "confirm_quit" => o.confirm_quit = b(),
                 "mouse_enabled" => o.mouse_enabled = b(),
                 "keep_search" => o.keep_search = b(),
                 "animate_widgets" => o.animate_widgets = b(),
+                "panel_left_w" => o.panel_left_w = pct(),
+                "panel_right_w" => o.panel_right_w = pct(),
+                "panel_tools_h" => o.panel_tools_h = pct(),
+                "panel_palette_h" => o.panel_palette_h = pct(),
+                "panel_widgets_h" => o.panel_widgets_h = pct(),
+                "panel_layers_h" => o.panel_layers_h = pct(),
                 _ => {}
             }
         }
         o
+    }
+
+    /// The layout proportions as the pure layout takes them.
+    pub fn panel_sizes(&self) -> crate::ui::PanelSizes {
+        crate::ui::PanelSizes {
+            left_w: self.panel_left_w,
+            right_w: self.panel_right_w,
+            tools: self.panel_tools_h,
+            palette: self.panel_palette_h,
+            widgets: self.panel_widgets_h,
+            layers: self.panel_layers_h,
+        }
     }
 
     /// Load from `~/.config/omaframe/options` (defaults when missing).
@@ -721,6 +760,12 @@ mod tests {
             wrap_cursor: true,
             mouse_enabled: false,
             keep_search: true,
+            panel_left_w: 213,
+            panel_right_w: 0,
+            panel_tools_h: 620,
+            panel_palette_h: 410,
+            panel_widgets_h: 340,
+            panel_layers_h: 250,
             ..Options::default()
         };
         let t = o.to_text();

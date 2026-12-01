@@ -25,6 +25,7 @@ use omaframe::model::{Document, Ent, History, Layer, PaintColor, Rect, Sel};
 use omaframe::widgets::{Anim, StyleLibrary};
 
 use crate::keys::{CommandPalette, Options};
+use crate::ui::{LayoutAreas, ResizeEdge};
 // Re-exported so every item keeps its `crate::app::…` path for sibling modules.
 #[allow(unused_imports)]
 pub use browser::{
@@ -60,6 +61,9 @@ pub use widgets::WidgetsRow;
 
 /// How long an informational status message lives before it clears itself.
 pub const STATUS_MS: u64 = 4000;
+
+/// Second press window on a panel border that resets it to its default.
+const RESIZE_DBLCLICK_MS: u128 = 500;
 
 /// Status-line severity. Info messages expire on their own; errors wait for
 /// the next key or mouse press.
@@ -308,6 +312,12 @@ pub struct App {
     gesture_sel: Sel,
     /// User options (panel toggles), persisted on change.
     pub options: Options,
+    /// Draggable panel border under the pointer and the one a live drag is
+    /// resizing (`None` outside a resize).
+    pub resize_hover: Option<ResizeEdge>,
+    pub resize_drag: Option<ResizeEdge>,
+    /// Last panel-border press for double-click reset detection.
+    pub last_resize_click: Option<(ResizeEdge, Instant)>,
     /// Session start: the origin of the widget animation clock. View-only.
     anim_start: Instant,
     /// Command-palette overlay (`Ctrl-K` / `:` in vim).
@@ -414,6 +424,9 @@ impl App {
             hover_on_canvas: true,
             gesture_sel: Sel::None,
             options: Options::load(),
+            resize_hover: None,
+            resize_drag: None,
+            last_resize_click: None,
             anim_start: Instant::now(),
             command: None,
             options_open: false,
@@ -532,6 +545,9 @@ impl App {
     pub fn status_hint(&self) -> Option<String> {
         if !self.status_msg.is_empty() || self.overlay_open() {
             return None;
+        }
+        if self.resize_hover.is_some() || self.resize_drag.is_some() {
+            return Some("drag to resize · double-click resets".to_string());
         }
         self.hover_hint()
     }
@@ -719,6 +735,92 @@ impl App {
         }
     }
 
+    /// Press on a draggable panel border. A second press on the same border
+    /// inside the double-click window resets that border to its default;
+    /// otherwise a resize drag starts.
+    pub fn resize_press(&mut self, edge: ResizeEdge) {
+        let dbl = matches!(
+            self.last_resize_click,
+            Some((prev, at)) if prev == edge && at.elapsed().as_millis() < RESIZE_DBLCLICK_MS
+        );
+        self.last_resize_click = Some((edge, Instant::now()));
+        self.resize_hover = Some(edge);
+        if dbl {
+            self.resize_drag = None;
+            self.reset_panel_size(edge);
+        } else {
+            self.resize_drag = Some(edge);
+        }
+    }
+
+    fn reset_panel_size(&mut self, edge: ResizeEdge) {
+        match edge {
+            ResizeEdge::LeftWidth => self.options.panel_left_w = 0,
+            ResizeEdge::RightWidth => self.options.panel_right_w = 0,
+            ResizeEdge::Tools => self.options.panel_tools_h = 0,
+            // The right column's heights are shares of one whole, so either
+            // seam restores the default split.
+            ResizeEdge::Palette | ResizeEdge::Widgets => {
+                self.options.panel_palette_h = 0;
+                self.options.panel_widgets_h = 0;
+                self.options.panel_layers_h = 0;
+            }
+        }
+        if !cfg!(test) {
+            self.options.save();
+        }
+        self.set_status("panel size reset");
+    }
+
+    /// Store the proportion under the pointer while a resize drag is live.
+    /// The layout clamps the result, so the border stops at a box minimum.
+    pub fn resize_to(&mut self, areas: &LayoutAreas, col: u16, row: u16) {
+        let body = areas.body;
+        if body.height == 0 || body.width == 0 {
+            return;
+        }
+        let sizes = self.options.panel_sizes().resolved();
+        match self.resize_drag {
+            Some(ResizeEdge::LeftWidth) => {
+                self.options.panel_left_w = permille(col.saturating_sub(body.x) + 1, body.width);
+            }
+            Some(ResizeEdge::RightWidth) => {
+                self.options.panel_right_w =
+                    permille((body.x + body.width).saturating_sub(col), body.width);
+            }
+            Some(ResizeEdge::Tools) => {
+                self.options.panel_tools_h =
+                    permille(row.saturating_sub(body.y) + 1, body.height);
+            }
+            Some(ResizeEdge::Palette) => {
+                let palette = permille(row.saturating_sub(body.y) + 1, body.height);
+                self.options.panel_palette_h = palette;
+                self.options.panel_layers_h = sizes.layers;
+                self.options.panel_widgets_h =
+                    1000u16.saturating_sub(palette + sizes.layers).max(1);
+            }
+            Some(ResizeEdge::Widgets) => {
+                // The border sits on the widgets box's bottom row; layers
+                // absorbs the change, the palette keeps its share.
+                let top = areas.palette_edge.y.saturating_add(1);
+                let widgets = permille(row.saturating_sub(top) + 1, body.height);
+                self.options.panel_palette_h = sizes.palette;
+                self.options.panel_widgets_h = widgets;
+                self.options.panel_layers_h =
+                    1000u16.saturating_sub(sizes.palette + widgets).max(1);
+            }
+            None => {}
+        }
+    }
+
+    /// Release a live resize: one options write per drag.
+    pub fn resize_release(&mut self, areas: &LayoutAreas, col: u16, row: u16) {
+        if self.resize_drag.take().is_some() && !cfg!(test) {
+            self.options.save();
+        }
+        self.resize_hover = areas.resize_at(col, row);
+    }
+
     pub fn open_command_palette(&mut self) {
         self.command = Some(CommandPalette::new());
     }
@@ -746,6 +848,15 @@ impl App {
             crate::keys::apply(self, a);
         }
     }
+}
+
+/// Number of permille `part` is of `total`, kept in 1..=1000 so `0` stays the
+/// "default" sentinel in the options file.
+fn permille(part: u16, total: u16) -> u16 {
+    if total == 0 {
+        return 1;
+    }
+    (((part as u32 * 1000 + total as u32 / 2) / total as u32).clamp(1, 1000)) as u16
 }
 
 #[cfg(test)]

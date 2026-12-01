@@ -1,30 +1,82 @@
 //! Screen rects, the pure layout and the shared scrollbar math every panel
 //! and hit-test agrees on.
 
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::Rect;
 
 use crate::app::GLYPH_TAB;
 
 pub const MIN_W: u16 = 60;
 /// Minimum height includes the one-row status line at the bottom.
 pub const MIN_H: u16 = 17;
-/// Left rail width: 17 outer, 15 inner (4 pre-label cells + label + padding).
-const LEFT_W: u16 = 17;
-/// Right column: 20 outer, 18 inner — tab rows, the search magnifier plus
-/// count, an 8-wide glyph grid beside the scrollbar, the category stepper.
-/// Right column width: a quarter of the terminal, between these bounds, so
+/// Left rail default width: 17 outer, 15 inner (4 pre-label cells + label +
+/// padding).
+const LEFT_W_DEFAULT: u16 = 17;
+/// Drag bounds for the two side columns.
+const LEFT_W_MIN: u16 = 15;
+const LEFT_W_MAX: u16 = 40;
+const RIGHT_W_MIN: u16 = 20;
+const RIGHT_W_MAX: u16 = 60;
+/// Today's default right-column ceiling: a quarter of the terminal, so
 /// 80-column terminals keep the full menu bar and wide ones get room.
-const PALETTE_W_MIN: u16 = 20;
-const PALETTE_W_MAX: u16 = 28;
+const RIGHT_W_DEFAULT_MAX: u16 = 28;
+/// The canvas never drops below this many columns: a user width that would
+/// squeeze it gives way at the column bounds instead of breaking the layout.
+const MIN_CANVAS_W: u16 = 21;
 const TOOLS_N: u16 = 20;
 const MENU_H: u16 = 3;
 
 /// 1-cell breathing gaps between the panel columns.
 const GAP_W: u16 = 1;
 
+/// Box minimums (outer rows) and the stale-terminal fallback cap.
+const TOOLS_BOX_MIN_H: u16 = 5;
+const COLORS_BOX_MIN_H: u16 = 5;
+const WIDGETS_BOX_MIN_H: u16 = 7;
+const LAYERS_BOX_MIN_H: u16 = 4;
+/// The legacy auto split caps the layers box until the whole column fits.
+const LAYERS_BOX_MAX_H: u16 = 7;
+const MIN_PALETTE_BOX_H: u16 = 8;
+const MIN_BUILDER_BOX_H: u16 = 9;
+
+/// Default height weights (permille of the column). The right column splits
+/// 40 / 35 / 25 so the layers list gets more room than the old 7-row cap; the
+/// left rail's default is the auto "whole rail above a minimum colors box",
+/// with this weight used once the user drags that border.
+const DEFAULT_TOOLS_H: u16 = 600;
+const DEFAULT_PALETTE_H: u16 = 400;
+const DEFAULT_WIDGETS_H: u16 = 350;
+const DEFAULT_LAYERS_H: u16 = 250;
+
+/// Persisted panel proportions (permille). `0` means "use the default", so an
+/// options file written before panels were resizable loads unchanged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PanelSizes {
+    /// Left column width, permille of the terminal width.
+    pub left_w: u16,
+    /// Right column width, permille of the terminal width.
+    pub right_w: u16,
+    /// Tools / Colors split, permille of the left column height.
+    pub tools: u16,
+    /// Palette / Widgets / Layers split, permille of the right column.
+    pub palette: u16,
+    pub widgets: u16,
+    pub layers: u16,
+}
+
+/// One draggable border between two boxes (or a column edge).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ResizeEdge {
+    LeftWidth,
+    RightWidth,
+    Tools,
+    Palette,
+    Widgets,
+}
+
 /// Screen rects. `tools`, `colors`, `canvas`, `palette_*`, `widget_rows`,
 /// `layer_rows` are inner rects (inside their panel borders); render draws
-/// the box around them. Clicks in the gaps belong to no panel.
+/// the box around them. Clicks in the gaps belong to no panel. The
+/// `*_edge` rects are the draggable borders (the border row/column itself).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LayoutAreas {
     pub menu_top: Rect,
@@ -48,24 +100,78 @@ pub struct LayoutAreas {
     /// The reserved one-row status line across the very bottom of the
     /// terminal, below every panel (never inside one).
     pub status: Rect,
+    /// Everything above the status line: the space the panels share.
+    pub body: Rect,
+    /// Left column's right border, the right column's left border and the
+    /// three horizontal box borders (empty when the border is not there).
+    pub left_edge: Rect,
+    pub right_edge: Rect,
+    pub tools_edge: Rect,
+    pub palette_edge: Rect,
+    pub widgets_edge: Rect,
     pub too_small: bool,
 }
 
-/// Pure layout: identical rects for rendering and mouse mapping.
+impl LayoutAreas {
+    /// The draggable border under `(col, row)`, if any. Horizontal borders win
+    /// their corner cells so a corner drag resizes heights.
+    pub fn resize_at(&self, col: u16, row: u16) -> Option<ResizeEdge> {
+        let rows = [
+            (ResizeEdge::Tools, self.tools_edge),
+            (ResizeEdge::Palette, self.palette_edge),
+            (ResizeEdge::Widgets, self.widgets_edge),
+        ];
+        for (edge, r) in rows {
+            if r.height > 0 && contains(r, col, row) {
+                return Some(edge);
+            }
+        }
+        let cols = [
+            (ResizeEdge::LeftWidth, self.left_edge),
+            (ResizeEdge::RightWidth, self.right_edge),
+        ];
+        for (edge, r) in cols {
+            if r.width > 0 && contains(r, col, row) {
+                return Some(edge);
+            }
+        }
+        None
+    }
+
+    /// The border rect a hover/drag highlight paints.
+    pub fn resize_rect(&self, edge: ResizeEdge) -> Rect {
+        match edge {
+            ResizeEdge::LeftWidth => self.left_edge,
+            ResizeEdge::RightWidth => self.right_edge,
+            ResizeEdge::Tools => self.tools_edge,
+            ResizeEdge::Palette => self.palette_edge,
+            ResizeEdge::Widgets => self.widgets_edge,
+        }
+    }
+}
+
+/// [`compute_layout_sized`] with the default panel proportions (tests).
+#[cfg(test)]
+pub fn compute_layout_mode(area: Rect, n_layers: usize, tab: usize, builder: bool) -> LayoutAreas {
+    compute_layout_sized(area, n_layers, tab, builder, &PanelSizes::default())
+}
+
+/// Pure layout with the user's persisted proportions: identical rects for
+/// rendering and mouse mapping.
 ///
-/// Left column: tools box on top, colors box taking the rest. Center: menu
-/// block over the canvas. Right: palette box, then widgets, then layers.
-/// The bottom row is the status line; every panel is laid out above it.
-/// `tab` is kept for call-site stability; only the Glyphs tab varies the
-/// palette box (category stepper + current-character caption).
-/// [`compute_layout`] with the widget builder's right column: the palette
-/// keeps its minimum chrome and the builder panel takes the rest of the
-/// column, hiding the layers box while a widget is being built.
-pub fn compute_layout_mode(
+/// Left column: tools box on top, colors box below it. Center: menu block over
+/// the canvas. Right: palette box, then widgets, then layers. The bottom row
+/// is the status line; every panel is laid out above it. `sizes` carries the
+/// user's persisted proportions (all zero = defaults). `tab` only varies the
+/// palette box on the Glyphs tab (category stepper + current-character
+/// caption). In the widget builder the palette keeps its share and the builder
+/// panel takes the rest of the column, hiding the layers box.
+pub fn compute_layout_sized(
     area: Rect,
     n_layers: usize,
     tab: usize,
     builder: bool,
+    sizes: &PanelSizes,
 ) -> LayoutAreas {
     if area.width < MIN_W || area.height < MIN_H {
         return LayoutAreas {
@@ -75,33 +181,40 @@ pub fn compute_layout_mode(
     }
     let status = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
     let body = Rect::new(area.x, area.y, area.width, area.height - 1);
-    let h = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length(LEFT_W),
-            Constraint::Length(GAP_W),
-            Constraint::Min(10),
-            Constraint::Length(GAP_W),
-            Constraint::Length((area.width / 4).clamp(PALETTE_W_MIN, PALETTE_W_MAX)),
-        ])
-        .split(body);
-    let left_outer = h[0];
-    let center_outer = h[2];
-    let palette_outer = h[4];
+    let (left_w, right_w) = column_widths(body.width, sizes);
+    let center_w = body.width.saturating_sub(left_w + right_w + 2 * GAP_W);
+    let left_outer = Rect::new(body.x, body.y, left_w, body.height);
+    let center_outer = Rect::new(body.x + left_w + GAP_W, body.y, center_w, body.height);
+    let right_x = body.x + body.width - right_w;
 
-    // Tools box is capped so the colors box keeps at least 5 outer rows;
-    // overflow tools scroll inside a window instead of crushing colors.
-    const MIN_COLORS_BOX_H: u16 = 5;
-    let tools_outer_h = ((TOOLS_N + 2).min(left_outer.height.saturating_sub(MIN_COLORS_BOX_H)))
-        .max(3)
-        .min(left_outer.height);
-    let tools_outer = Rect::new(left_outer.x, left_outer.y, left_outer.width, tools_outer_h);
+    // Left column: tools over colors. Default asks for the whole rail above a
+    // minimum colors box (today's shape); after a drag the stored proportion
+    // scales with the column instead.
+    let [tools_box_h, colors_box_h] = if sizes.tools == 0 {
+        let tools = (TOOLS_N + 2)
+            .min(body.height.saturating_sub(COLORS_BOX_MIN_H))
+            .max(TOOLS_BOX_MIN_H)
+            .min(body.height);
+        [tools, body.height - tools]
+    } else {
+        let tools_weight = sizes.tools;
+        split_heights(
+            body.height,
+            [TOOLS_BOX_MIN_H, COLORS_BOX_MIN_H],
+            [tools_weight, 1000u16.saturating_sub(tools_weight).max(1)],
+        )
+        .unwrap_or([
+            body.height.min(TOOLS_BOX_MIN_H),
+            body.height.saturating_sub(TOOLS_BOX_MIN_H),
+        ])
+    };
+    let tools_outer = Rect::new(left_outer.x, left_outer.y, left_w, tools_box_h);
     let tools = inset1(tools_outer);
     let colors_outer = Rect::new(
         left_outer.x,
-        tools_outer.y + tools_outer.height,
-        left_outer.width,
-        left_outer.height.saturating_sub(tools_outer.height),
+        left_outer.y + tools_box_h,
+        left_w,
+        colors_box_h,
     );
     let colors = inset1(colors_outer);
 
@@ -148,51 +261,67 @@ pub fn compute_layout_mode(
     );
     let canvas = inset1(canvas_outer);
 
-    // Right column, bottom up: the layers box is capped so the palette box
-    // keeps its minimum chrome (with many layers the list windows instead of
-    // overlapping `palette_tabs`); the widgets box and the palette split the
-    // rest.
-    const MIN_PALETTE_BOX_H: u16 = 8;
-    const MAX_LAYERS_BOX_H: u16 = 7;
-    const MIN_WIDGETS_BOX_H: u16 = 7;
+    // Right column: palette, widgets, layers in stored proportions. The
+    // proportion split only applies while every box keeps its minimum; on a
+    // too-short terminal the legacy auto split takes over so nothing overlaps.
     let glyphs = tab == GLYPH_TAB;
     let name_h: u16 = if glyphs { 1 } else { 0 };
     let min_palette_box_h = MIN_PALETTE_BOX_H + if glyphs { 2 } else { 0 } + name_h;
-    let builder_mode = builder && palette_outer.height >= min_palette_box_h + 9;
-    let layer_box_h = if builder_mode {
-        0
+    let weights = [
+        resolved_weight(sizes.palette, DEFAULT_PALETTE_H),
+        resolved_weight(sizes.widgets, DEFAULT_WIDGETS_H),
+        resolved_weight(sizes.layers, DEFAULT_LAYERS_H),
+    ];
+    let builder_mode = builder && body.height >= min_palette_box_h + MIN_BUILDER_BOX_H;
+    let (palette_box_h, widgets_box_h, layer_box_h) = if builder_mode {
+        // The palette keeps its share (never below its chrome, never starving
+        // the builder); the builder box takes the rest and layers is hidden.
+        let total_weight = weights.iter().map(|w| *w as u32).sum::<u32>().max(1);
+        let share = body.height as u32 * weights[0] as u32 / total_weight;
+        let palette_h = (share as u16)
+            .clamp(min_palette_box_h, body.height - MIN_BUILDER_BOX_H);
+        (palette_h, 0, 0)
     } else {
-        ((n_layers as u16 + 1 + 2)
-            .min(MAX_LAYERS_BOX_H)
-            .min(palette_outer.height.saturating_sub(min_palette_box_h)))
-        .min(palette_outer.height)
+        match split_heights(
+            body.height,
+            [min_palette_box_h, WIDGETS_BOX_MIN_H, LAYERS_BOX_MIN_H],
+            [weights[0], weights[1], weights[2]],
+        ) {
+            Some([palette, widgets, layers]) => (palette, widgets, layers),
+            None => {
+                let layers = (n_layers as u16 + 3)
+                    .min(LAYERS_BOX_MAX_H)
+                    .min(body.height.saturating_sub(min_palette_box_h))
+                    .min(body.height);
+                let above = body.height - layers;
+                let widgets = (above / 2)
+                    .max(WIDGETS_BOX_MIN_H)
+                    .min(above.saturating_sub(min_palette_box_h))
+                    .min(above);
+                (above - widgets, widgets, layers)
+            }
+        }
     };
+    let palette_outer = Rect::new(right_x, body.y, right_w, palette_box_h);
+    let below_palette = body.y + palette_box_h;
+    let widgets_outer = Rect::new(
+        right_x,
+        below_palette,
+        right_w,
+        if builder_mode {
+            body.height - palette_box_h
+        } else {
+            widgets_box_h
+        },
+    );
     let layers_outer = Rect::new(
-        palette_outer.x,
-        palette_outer.y + palette_outer.height.saturating_sub(layer_box_h),
-        palette_outer.width,
+        right_x,
+        below_palette + widgets_box_h,
+        right_w,
         layer_box_h,
     );
-    let layer_rows = inset1(layers_outer);
-    let above_layers_h = palette_outer.height.saturating_sub(layers_outer.height);
-    let widgets_box_h = if builder_mode {
-        above_layers_h.saturating_sub(min_palette_box_h)
-    } else {
-        // Palette and widgets split the space evenly, the widgets box never
-        // dropping below its minimum nor squeezing the palette below its own.
-        (above_layers_h / 2)
-            .max(MIN_WIDGETS_BOX_H)
-            .min(above_layers_h.saturating_sub(min_palette_box_h))
-            .min(above_layers_h)
-    };
-    let widgets_outer = Rect::new(
-        palette_outer.x,
-        layers_outer.y.saturating_sub(widgets_box_h),
-        palette_outer.width,
-        widgets_box_h,
-    );
     let widget_rows = inset1(widgets_outer);
-    let palette_box_h = above_layers_h.saturating_sub(widgets_box_h);
+    let layer_rows = inset1(layers_outer);
     let palette_tabs = Rect::new(
         palette_outer.x + 1,
         palette_outer.y + 1,
@@ -227,6 +356,25 @@ pub fn compute_layout_mode(
         name_h,
     );
 
+    // A seam is two frame rows (the upper box's bottom border and the lower
+    // box's top border); either one grabs it.
+    let edge_row = |y: u16| Rect::new(right_x, y, right_w, 2);
+    let palette_edge = if palette_box_h > 1 {
+        edge_row(below_palette - 1)
+    } else {
+        Rect::new(right_x, body.y, 0, 0)
+    };
+    let widgets_edge = if widgets_box_h > 1 && !builder_mode {
+        edge_row(below_palette + widgets_box_h - 1)
+    } else {
+        Rect::new(right_x, body.y, 0, 0)
+    };
+    let tools_edge = if tools_box_h > 1 {
+        Rect::new(left_outer.x, left_outer.y + tools_box_h - 1, left_w, 2)
+    } else {
+        Rect::new(left_outer.x, body.y, 0, 0)
+    };
+
     LayoutAreas {
         menu_top,
         menu_new,
@@ -245,7 +393,132 @@ pub fn compute_layout_mode(
         widget_rows,
         layer_rows,
         status,
+        body,
+        left_edge: Rect::new(left_outer.x + left_w - 1, body.y, 1, body.height),
+        right_edge: Rect::new(right_x, body.y, 1, body.height),
+        tools_edge,
+        palette_edge,
+        widgets_edge,
         too_small: false,
+    }
+}
+
+/// Resolved permille weight for a stored proportion (`0` = default).
+fn resolved_weight(stored: u16, default: u16) -> u16 {
+    if stored == 0 {
+        default
+    } else {
+        stored
+    }
+}
+
+impl PanelSizes {
+    /// Materialize the height defaults so drag math works on the same numbers
+    /// the layout and the options file use. Widths keep their `0` (auto)
+    /// sentinel.
+    pub fn resolved(&self) -> PanelSizes {
+        PanelSizes {
+            left_w: self.left_w,
+            right_w: self.right_w,
+            tools: resolved_weight(self.tools, DEFAULT_TOOLS_H),
+            palette: resolved_weight(self.palette, DEFAULT_PALETTE_H),
+            widgets: resolved_weight(self.widgets, DEFAULT_WIDGETS_H),
+            layers: resolved_weight(self.layers, DEFAULT_LAYERS_H),
+        }
+    }
+}
+
+/// `permille` of `total`, rounded to the nearest cell.
+fn scale(total: u16, permille: u16) -> u16 {
+    (((total as u32 * permille as u32) + 500) / 1000).min(u16::MAX as u32) as u16
+}
+
+/// Side-column widths: stored proportions of the terminal width, clamped to
+/// the drag bounds and to what keeps the canvas at [`MIN_CANVAS_W`].
+fn column_widths(term_w: u16, sizes: &PanelSizes) -> (u16, u16) {
+    let mut left = if sizes.left_w == 0 {
+        LEFT_W_DEFAULT
+    } else {
+        scale(term_w, sizes.left_w).clamp(LEFT_W_MIN, LEFT_W_MAX)
+    };
+    let mut right = if sizes.right_w == 0 {
+        (term_w / 4).clamp(RIGHT_W_MIN, RIGHT_W_DEFAULT_MAX)
+    } else {
+        scale(term_w, sizes.right_w).clamp(RIGHT_W_MIN, RIGHT_W_MAX)
+    };
+    // The canvas keeps its minimum: the right column gives way first, then the
+    // left, stopping at their own minimums.
+    let avail = term_w.saturating_sub(2 * GAP_W + MIN_CANVAS_W);
+    if left + right > avail {
+        let cut = (left + right - avail).min(right.saturating_sub(RIGHT_W_MIN));
+        right -= cut;
+        let cut = (left + right - avail).min(left.saturating_sub(LEFT_W_MIN));
+        left -= cut;
+    }
+    (left, right)
+}
+
+/// Allocate `total` rows among `N` boxes in proportion to `weights`, raising
+/// any box below its minimum. `None` when even the minimums do not fit.
+fn split_heights<const N: usize>(
+    total: u16,
+    mins: [u16; N],
+    weights: [u16; N],
+) -> Option<[u16; N]> {
+    if total < mins.iter().sum::<u16>() {
+        return None;
+    }
+    let mut h = [0u16; N];
+    let mut fixed = [false; N];
+    loop {
+        let fixed_sum: u16 = (0..N).filter(|&i| fixed[i]).map(|i| h[i]).sum();
+        let free = total - fixed_sum;
+        let free_weight: u32 = (0..N)
+            .filter(|&i| !fixed[i])
+            .map(|i| weights[i].max(1) as u32)
+            .sum();
+        if free_weight == 0 {
+            return Some(h);
+        }
+        let mut used = 0u16;
+        let mut rem = [0u64; N];
+        for i in 0..N {
+            if fixed[i] {
+                continue;
+            }
+            let exact = free as u64 * weights[i].max(1) as u64;
+            h[i] = (exact / free_weight as u64) as u16;
+            used += h[i];
+            rem[i] = exact % free_weight as u64;
+        }
+        // Largest-remainder top-up, so every free row is used.
+        for _ in 0..free - used {
+            let mut best = None;
+            for i in 0..N {
+                if fixed[i] {
+                    continue;
+                }
+                best = match best {
+                    None => Some(i),
+                    Some(b) if (rem[i], weights[i]) > (rem[b], weights[b]) => Some(i),
+                    Some(b) => Some(b),
+                };
+            }
+            let Some(b) = best else { break };
+            h[b] += 1;
+            rem[b] = 0;
+        }
+        let mut changed = false;
+        for i in 0..N {
+            if !fixed[i] && h[i] < mins[i] {
+                h[i] = mins[i];
+                fixed[i] = true;
+                changed = true;
+            }
+        }
+        if !changed || fixed.iter().all(|f| *f) {
+            return Some(h);
+        }
     }
 }
 
@@ -440,7 +713,8 @@ mod tests {
         assert!(!a.too_small);
         // The bottom row is reserved for the status line.
         assert_eq!((a.status.y, a.status.height), (23, 1));
-        // Left column: tools capped to keep colors usable.
+        // Left column: the tools rail keeps its full height above a minimum
+        // colors box until the user drags that border.
         assert_eq!(a.tools.height, 16);
         assert_eq!(a.colors.y, a.tools.y + 16 + 2);
         assert_eq!(a.colors.height, 3);
@@ -448,12 +722,25 @@ mod tests {
         assert_eq!(tall.tools.height, 20);
         assert_eq!((tall.status.y, tall.status.height), (29, 1));
         assert!(tall.colors.height >= 3);
+        // Right column: palette 11 (Glyphs minimum), widgets 7, layers 5.
+        assert_eq!(outer_of(a.layer_rows).height, 5);
+        assert_eq!(outer_of(a.widget_rows).height, 7);
         // Glyphs tab: stepper row + caption push search and grid down.
         assert_eq!(a.palette_tabs.height, 2);
         assert_eq!(a.palette_groups.height, 1);
         assert_eq!(a.palette_search.y, a.palette_groups.y + 2);
         assert_eq!(a.palette_grid.y, a.palette_search.y + 2);
         assert_eq!(a.palette_name.height, 1);
+        // Basic tab at 80×24 keeps today's palette/widgets/layers shape:
+        // palette rows, a widgets snippet row and three layer rows.
+        let basic = compute_layout_mode(Rect::new(0, 0, 80, 24), 3, 0, false);
+        assert_eq!(outer_of(basic.layer_rows).height, 6);
+        assert_eq!(outer_of(basic.widget_rows).height, 8);
+        assert_eq!(basic.palette_grid.height, 2);
+        // Taller terminals grow the layers box past the old 7-row cap.
+        let wide = compute_layout_mode(Rect::new(0, 0, 120, 40), 3, 0, false);
+        assert_eq!(outer_of(wide.layer_rows).height, 10);
+        assert_eq!(outer_of(wide.widget_rows).height, 14);
         // Many layers never overlap the palette chrome.
         let many = compute_layout_mode(Rect::new(0, 0, 80, 24), 50, 3, false);
         assert!(

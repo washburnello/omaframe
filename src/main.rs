@@ -119,8 +119,13 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         terminal.draw(|f| {
             let area = f.area();
             cur = (area.width, area.height);
-            let areas =
-                ui::compute_layout_mode(area, app.doc.layers.len(), app.palette_tab, app.builder_active());
+            let areas = ui::compute_layout_sized(
+                area,
+                app.doc.layers.len(),
+                app.palette_tab,
+                app.builder_active(),
+                &app.options.panel_sizes(),
+            );
             if app.tool != followed_tool {
                 followed_tool = app.tool;
                 ui::follow_active_tool(&mut app, areas.tools.height as usize);

@@ -34,7 +34,13 @@ pub fn render(f: &mut Frame, app: &App, t: &theme::Theme) {
     // Clear first: panel gaps belong to no widget and must not smear on
     // resize.
     f.render_widget(Clear, area);
-    let areas = compute_layout_mode(area, app.doc.layers.len(), app.palette_tab, app.builder_active());
+    let areas = compute_layout_sized(
+        area,
+        app.doc.layers.len(),
+        app.palette_tab,
+        app.builder_active(),
+        &app.options.panel_sizes(),
+    );
     if areas.too_small {
         let msg = format!(
             "terminal too small: need {}x{}, have {}x{} — enlarge to draw",
@@ -50,6 +56,11 @@ pub fn render(f: &mut Frame, app: &App, t: &theme::Theme) {
     render_palette(f, &areas, app, t);
     render_widgets_panel(f, &areas, app, t);
     render_layers_panel(f, &areas, app, t);
+    // A hovered or dragged panel border lights up in accent; the glyphs stay
+    // the box frames, only the ink changes.
+    if let Some(edge) = app.resize_drag.or(app.resize_hover) {
+        frame::highlight_border(f, areas.resize_rect(edge), t);
+    }
     // Reserved bottom row, under every panel. Modals and keyboard overlays
     // render after it and may cover it (they own the screen while open).
     status::render_status(f, areas.status, app, t);

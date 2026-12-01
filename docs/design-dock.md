@@ -68,12 +68,14 @@ Notes:
 
 ## 3. Spacing / width rules
 
-- Left rail is 17 outer = 15 inner (`LEFT_W`), matching both concept
-  pickers. Tool rows use 4 pre-label cells (`␣<icon>␣␣`; the two-cell `Tt`
-  Text icon takes one gap cell, so the label still starts at offset 4).
-- Toggle state indicator sits at inner offset 13 with one trailing space.
+- Left rail defaults to 17 outer = 15 inner (`LEFT_W_DEFAULT`), matching both
+  concept pickers; it can be dragged to 15–40 outer. Tool rows use 4
+  pre-label cells (`␣<icon>␣␣`; the two-cell `Tt` Text icon takes one gap
+  cell, so the label still starts at offset 4).
+- Toggle state indicator sits two cells before the scrollbar column (inner
+  offset 13 at the 17-wide default) with one trailing space.
 - Colors rows: radio at x1, 12-cell swatch (`█` for Background, `▇`
-  elsewhere) at x2..13, spacer at x14, scrollbar in the last column
+  elsewhere) at x2..13, spacer after it, scrollbar in the last column
   (reserved on every row). Content pads to the content width so the bar
   lands in its column.
 - Layers delete `x` sits two cells before the content end (one spacer
@@ -92,21 +94,43 @@ Notes:
   row (errors/overwrite alarm only) borrows one list row.
 - Unsaved modal is fixed 41×8 centered: title, blank, one generic message
   line, blank, three 11×3 rounded button boxes (Save | Discard | Cancel).
-- The right column is a quarter of the terminal width, 20–28 outer
-  (18–26 inner): 80 columns keep 20 so the menu bar keeps Quit, wide
-  terminals get room. Palette: 2 tab rows, divider, search row, divider,
-  then the grid; on the Glyphs tab a `◀ {category} ▶` stepper row +
-  divider insert above search (search + grid shift down two, box
-  minimum 8 → 10). The widgets box sits between palette and layers (see
-  §11 for its list and inspector contracts).
-- Layers box caps at 7 outer rows; overflow scrolls (topmost-first
-  windowing), never squeezes the palette below its 8-row minimum chrome.
-- In the list/inspector modes the widgets box takes half of the space
-  above the layers box: at least 7 outer rows (style picker, search row and
-  divider are 3 chrome rows), never squeezing the palette below its minimum
-  chrome. The kind list and the Inspector scroll inside it (see §11). In the widget
-  builder it takes the rest of the right column above the palette's minimum
-  chrome and the layers box is hidden (§11.5).
+- The right column defaults to a quarter of the terminal width, 20–28 outer
+  (18–26 inner) and can be dragged to 20–60 outer; 80 columns keep 20 so the
+  menu bar keeps Quit, wide terminals get room. Both column widths are stored
+  as fractions of the terminal width. The canvas keeps at least 21 inner
+  columns: an over-wide stored proportion gives way at the column bounds
+  instead of squeezing the canvas below that. Palette: 2 tab rows, divider,
+  search row, divider, then the grid; on the Glyphs tab a `◀ {category} ▶`
+  stepper row + divider insert above search (search + grid shift down two,
+  box minimum 8 → 10 → 11 with the caption). The widgets box sits between
+  palette and layers (see §11 for its list and inspector contracts).
+- Right-column heights default to palette 40% / widgets 35% / layers 25% of
+  the column, held above the minimums (palette chrome, widgets 7 outer,
+  layers 4 outer); the layers box is no longer capped at 7 rows, it scrolls
+  when the layer list outgrows its share. When even the minimums do not fit
+  (a very short terminal) the legacy auto split takes over — palette
+  minimum, widgets half of what remains, layers capped at 7 and dropped
+  first — so boxes never overlap.
+- Left-column heights default to the whole tools rail above a five-row
+  colors minimum (the pre-resize shape); once dragged they follow the stored
+  proportion, with tools and colors both holding at least 5 outer rows.
+- In the list/inspector modes the widgets box keeps its proportional share
+  of the right column (default 35%, at least 7 outer rows), never squeezing
+  the palette below its minimum chrome. The kind list and the Inspector
+  scroll inside it (see §11). In the widget builder the palette keeps its
+  share and the builder box takes the rest of the column; the layers box is
+  hidden (§11.5).
+- Resizable borders: the horizontal border row (the upper box's `╰──╯`
+  bottom edge) between Tools|Colors, Palette|Widgets and Widgets|Layers, and
+  the two inner vertical column edges. The hit zone is that border
+  row/column itself. Hovering or dragging paints it `accent` and shows
+  `drag to resize · double-click resets` on the status line; a double-click
+  clears that border's stored proportion (the box it moves returns to its
+  default). Drags update the layout live and write
+  the options once on release. Sizes persist as permille fractions
+  (`panel_left_w`, `panel_right_w`, `panel_tools_h`, `panel_palette_h`,
+  `panel_widgets_h`, `panel_layers_h`; `0` = default), so they scale with
+  the terminal and old options files load unchanged.
 - Minimum terminal 60×17 (`MIN_W`/`MIN_H`): the last row is the status
   line, the body above it is the old 60×16. Below the minimum a one-line
   guard message replaces the whole layout, and the dialog renders nothing.
@@ -225,10 +249,10 @@ Notes:
   The live rubber-band outline is accent fg + UNDERLINED on its border cells,
   not a filled rect. The cursor cell composes (never hides a selection); a
   copy flash adds BOLD to the selected cells.
-- Select hover (Select tool only): the picked entity's cells take accent fg
-  + UNDERLINED (no inversion); a picked handle is a solid accent block
-  (`accent` background, `background` foreground). Hover never changes a live
-  selection's body, only adds the outline.
+- Select hover (Select tool only): the picked entity's own glyphs are tinted
+  accent fg + BOLD — no underline, outline or inversion; inside a live
+  selection hover only adds BOLD. A picked handle is a solid accent block
+  (`accent` background, `background` foreground).
 - Armed delete: the `x` renders REVERSED and the spacer right of it lights
   red-on-accent, so the two cells read as one lit button (3 s timeout).
 - Dirty File/Save `*`: red, BOLD.
@@ -288,7 +312,8 @@ Notes:
   modal/overlay is open, the line carries the hover pick — `Box 9×5 · drag`,
   `Word · drag`, `Line tip · drag to reshape`, `Widget button 8×1 · drag`,
   `Line · drag`, `Handle · drag to resize`, `Selection 4×3 · drag`.
-  Nothing shows when nothing is hovered.
+  Nothing shows when nothing is hovered. A draggable panel border takes
+  precedence for any tool and shows `drag to resize · double-click resets`.
 - Dialog messages: the file dialog keeps its own inline error row while a
   dialog is open; failures raised there are mirrored to a sticky status
   error, so a message raised behind a modal is never invisible. The press
@@ -308,7 +333,7 @@ list (no multi-edit).
 
 Style-template mode replaces this list with the slot panel (§11.4).
 
-- Same box as before: half the space above the layers box (at least 7
+- Same box as before: its share of the right column (default 35%, at least 7
   outer rows) and the right column's width, sitting between palette and
   layers. The list itself scrolls inside it.
 - Row 0 is the style picker: `◂ {style} … ▸ ▦` (arrows in
@@ -366,10 +391,11 @@ Style-template mode replaces this list with the slot panel (§11.4).
 
 ### 11.2 Inspector (one widget selected)
 
-- Same 7-outer-row box as the kind list (5 inner rows), so the palette
-  keeps its normal grid; the field list scrolls inside it. The shared
-  persistent bar sits in the last inner column over the full inner height
-  (§5); content keeps its width whether or not the rows overflow.
+- Same minimum-7-outer-row box as the kind list (its share of the column,
+  five or more inner rows), so the palette keeps its normal grid; the field
+  list scrolls inside it. The shared persistent bar sits in the last inner
+  column over the full inner height (§5); content keeps its width whether or
+  not the rows overflow.
 - Title role: `Inspector` (the box is 20 outer / 18 inner; longer titles
   do not fit the `╭─┐Title┌…╮` budget). Row 0 carries the identity:
   ` {kind} · {w}×{h}` in `accent` BOLD. Row 1 is the instance style
@@ -468,9 +494,9 @@ through the usual unsaved-work guard.
 - Slot guides: each text slot's rect is dashed (`┄`/`┊`, `dark_foreground`)
   only where the cell is otherwise empty, so the art stays readable.
 - File row: `File: widget: {name} → {style} (builder){*}`.
-- Right column: the palette keeps its minimum chrome; the builder box takes
-  the rest of the column (the layers box is hidden). Same 20-outer frame,
-  title `Widget`, inner rows:
+- Right column: the palette keeps its share of the column (never below its
+  minimum chrome); the builder box takes the rest (the layers box is hidden).
+  Same 20-outer frame, title `Widget`, inner rows:
   - ` name {value}` and ` category {value}`; a click (or the palette
     `rename text slot` style commands) opens the inline editor — buffer on an
     `accent` block, `background` ink, caret `█`, Enter commits, Esc cancels.

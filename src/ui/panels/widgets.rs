@@ -157,8 +157,18 @@ pub(crate) fn render_widgets_panel(
         return;
     }
     panel_frame(f, outer, "Widgets", false, t);
+    let inner_h = areas.widget_rows.height;
+    if inner_h == 0 {
+        return;
+    }
     render_style_picker(f, areas, app, t);
+    if inner_h < 2 {
+        return;
+    }
     render_search(f, areas, app, t);
+    if inner_h < 3 {
+        return;
+    }
     // Divider under the search row, same language as the palette column.
     let edge = Style::default().fg(tool_var(t, "yellow"));
     f.render_widget(

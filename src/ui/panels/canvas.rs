@@ -313,14 +313,15 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
                 // selection bbox: only its edge cells light up.
                 st = st.fg(t.accent).add_modifier(Modifier::UNDERLINED);
             }
-            // Hover adds the outline without inverting the cell; a hovered
-            // handle is drawn as a solid accent block below.
+            // Hover tints the target's own glyphs (no outline, no inversion);
+            // inside a live selection it only brightens. A hovered handle is
+            // drawn as a solid accent block below.
             if let Some((_, pick)) = hover {
                 if !matches!(pick, Pick::Handle(_)) && pick.covers(&app.doc, doc_x, doc_y) {
                     if !(in_sel || erased_preview) {
                         st = st.fg(t.accent);
                     }
-                    st = st.add_modifier(Modifier::UNDERLINED);
+                    st = st.add_modifier(Modifier::BOLD);
                 }
             }
             // Handle overlay: a corner diamond or edge square in the accent
@@ -424,7 +425,6 @@ mod tests {
         assert!(hcell.modifier.contains(Modifier::BOLD));
         let (bx, by) = at(3, 2);
         assert_ne!(buf[(bx, by)].symbol(), "◆");
-        assert!(!buf[(bx, by)].modifier.contains(Modifier::BOLD));
         // Edge midpoint is a square, one cell outside the top border.
         assert_eq!(buf[at(5, 1)].symbol(), "■");
         // Screen mapping round-trips through hit_canvas + the handle slop.

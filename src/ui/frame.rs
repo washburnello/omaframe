@@ -286,6 +286,23 @@ pub(crate) fn draw_scrollbar(
     }
 }
 
+/// Highlight a draggable panel border in place: keeps every glyph (titles,
+/// corners, joins) and its background, only re-inks the cells in `accent`.
+pub(crate) fn highlight_border(f: &mut Frame, rect: Rect, t: &theme::Theme) {
+    let style = Style::default()
+        .fg(t.accent)
+        .add_modifier(Modifier::BOLD);
+    let buf = f.buffer_mut();
+    let area = buf.area;
+    for y in rect.y..rect.y.saturating_add(rect.height) {
+        for x in rect.x..rect.x.saturating_add(rect.width) {
+            if x < area.width && y < area.height {
+                buf[(x, y)].set_style(style);
+            }
+        }
+    }
+}
+
 /// Divider row that joins the left border and stops at the scrollbar column:
 /// `├<run>│`, with the bar cell painted over the run's last cell. Used by
 /// panels whose group dividers cross the bar's rows.

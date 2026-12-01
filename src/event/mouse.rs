@@ -212,6 +212,11 @@ pub(crate) fn handle_mouse(
 ) {
     let MouseInput { kind, col, row, mods } = m;
     if app.command.is_some() || app.options_open || app.help_open || !app.options.mouse_enabled {
+        // A resize drag outliving a keyboard overlay still ends here, so the
+        // next left drag cannot hijack the layout.
+        if app.resize_drag.is_some() && matches!(kind, MouseEventKind::Up(MouseButton::Left)) {
+            app.resize_release(areas, col, row);
+        }
         return;
     }
     if app.browser.is_some() {
@@ -236,7 +241,9 @@ pub(crate) fn handle_mouse(
             handle_left_down(app, areas, &groups, col, row, shift, alt)
         }
         MouseEventKind::Drag(MouseButton::Left) => {
-            if app.scroll_drag.is_some() {
+            if app.resize_drag.is_some() {
+                app.resize_to(areas, col, row);
+            } else if app.scroll_drag.is_some() {
                 apply_scroll_drag(app, areas, row);
             } else if app.tool == Tool::Pan {
                 app.update_pan(col, row);
@@ -245,6 +252,10 @@ pub(crate) fn handle_mouse(
             }
         }
         MouseEventKind::Up(MouseButton::Left) => {
+            if app.resize_drag.is_some() {
+                app.resize_release(areas, col, row);
+                return;
+            }
             if app.scroll_drag.take().is_some() {
                 return;
             }
@@ -277,6 +288,9 @@ pub(crate) fn handle_mouse(
         MouseEventKind::ScrollDown => handle_wheel(app, areas, col, row, 1, shift),
         MouseEventKind::ScrollUp => handle_wheel(app, areas, col, row, -1, shift),
         MouseEventKind::Moved => {
+            app.resize_hover = areas
+                .resize_at(col, row)
+                .filter(|_| ui::hit_layer_reorder(areas, col, row).is_none());
             if app.is_drawing() || app.is_text_session() {
                 app.hover_alt = alt;
                 return;
@@ -308,6 +322,15 @@ fn handle_left_down(
     shift: bool,
     alt: bool,
 ) {
+    app.resize_hover = None;
+    // Title-bar controls on a seam row (layer reorder) win over the resize.
+    if let Some(edge) = areas
+        .resize_at(col, row)
+        .filter(|_| ui::hit_layer_reorder(areas, col, row).is_none())
+    {
+        app.resize_press(edge);
+        return;
+    }
     if let Some(action) = ui::hit_menu(areas, col, row) {
         menu_action(app, action);
         return;
@@ -804,6 +827,7 @@ fn handle_right_down(
     col: u16,
     row: u16,
 ) {
+    app.resize_hover = None;
     if let Some(row_idx) = ui::hit_colors(areas, app, col, row) {
         match theme::color_rows().get(row_idx) {
             Some(theme::ColorRow::Transparent) => app.set_bg(None),
@@ -1055,3 +1079,4 @@ mod tests {
         );
     }
 }
+

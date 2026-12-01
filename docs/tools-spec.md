@@ -328,9 +328,9 @@ while a drag is in flight and is recomputed on pointer moves, keyboard cursor
 moves, tool changes, selection changes, layer visibility, undo/redo and
 document edits.
 
-Rendering: the picked entity's cells get `accent` foreground + UNDERLINED (no
-inversion); a picked handle is a solid accent block at the handle's own
-outside cell. A live selection keeps its look and hover only adds the outline.
+Rendering: the picked entity's glyphs are tinted `accent` + BOLD (no underline,
+no inversion); a picked handle is a solid accent block at the handle's own
+outside cell. Inside a live selection hover only adds BOLD.
 The status line shows a short hint (`Box 9×5 · drag`, `Word · drag`,
 `Line · drag`, `Line tip · drag to reshape`, `Widget button 8×1 · drag`, …).
 
