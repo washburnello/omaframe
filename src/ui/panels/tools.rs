@@ -1,7 +1,6 @@
 //! Tools rail: the picker rows, the active-tool window and its scrollbar.
 
 use ratatui::{
-    layout::Rect,
     style::Style,
     text::{Line, Span},
     widgets::Paragraph,
@@ -11,9 +10,11 @@ use ratatui::{
 use omaframe::theme;
 
 use crate::app::{App, PickerRow, Toggle, Tool};
-use crate::ui::frame::{disp_w, panel_frame, tool_var};
+use crate::ui::frame::{
+    clip_spans, disp_w, divider_over_bar, draw_scrollbar, panel_frame, tool_var, BarInk,
+};
 use crate::ui::geometry::{
-    clamp_scroll, contains, hit_bar, outer_of, scrollbar_geom, BarHit, LayoutAreas,
+    bar_column, clamp_scroll, contains, hit_bar, outer_of, LayoutAreas, BarHit,
 };
 
 pub fn hit_tool(areas: &LayoutAreas, scroll: usize, col: u16, row: u16) -> Option<PickerRow> {
@@ -23,9 +24,8 @@ pub fn hit_tool(areas: &LayoutAreas, scroll: usize, col: u16, row: u16) -> Optio
     let total = PickerRow::ROWS.len();
     let gh = areas.tools.height as usize;
     let scroll = clamp_scroll(scroll, total, gh);
-    let off = (col - areas.tools.x) as usize;
-    // Overflow only: the bar owns the rail's last column.
-    if scrollbar_geom(total, scroll, gh).is_some() && off + 1 >= areas.tools.width as usize {
+    // The bar owns the rail's last column unconditionally.
+    if bar_column(areas.tools, col) {
         return None;
     }
     let idx = scroll + (row - areas.tools.y) as usize;
@@ -109,20 +109,20 @@ pub(crate) fn render_tools(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &th
     let total = PickerRow::ROWS.len();
     let gh = areas.tools.height as usize;
     let scroll = clamp_scroll(app.tools_scroll, total, gh);
-    let bar_here = scrollbar_geom(total, scroll, gh).is_some();
-    let cw = if bar_here { iw.saturating_sub(1) } else { iw };
-    // Separator rows overpaint the full outer width (`├──…──┤`), so they
-    // render after the content paragraph; their inner cells are blanked
-    // here to clear the previous frame.
+    // The scrollbar column is reserved on every row, overflow or not.
+    let cw = iw.saturating_sub(1);
+    // Separator rows overpaint the frame width (`├──…─│`), so they render
+    // after the content paragraph; their inner cells are blanked here to
+    // clear the previous frame.
     let mut seps: Vec<u16> = Vec::new();
     for r in 0..gh {
         let Some(row) = PickerRow::ROWS.get(scroll + r).copied() else {
-            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(" ".repeat(cw), Style::default())));
             continue;
         };
         let y = areas.tools.y + r as u16;
         if row == PickerRow::Sep {
-            lines.push(Line::from(Span::styled(" ".repeat(iw), Style::default())));
+            lines.push(Line::from(Span::styled(" ".repeat(cw), Style::default())));
             seps.push(y);
             continue;
         }
@@ -237,45 +237,24 @@ pub(crate) fn render_tools(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &th
         if used < cw {
             spans.push(Span::styled(" ".repeat(cw - used), filler));
         }
-        // Bar cell (last column) when the list overflows.
-        if bar_here {
-            let (cell, style) = if r == 0 {
-                ("▲", Style::default().fg(tool_var(t, "light_foreground")))
-            } else if r + 1 == gh {
-                ("▼", Style::default().fg(tool_var(t, "light_foreground")))
-            } else if let Some((tstart, tlen)) = scrollbar_geom(total, scroll, gh) {
-                let tr = r - 1;
-                if tr >= tstart && tr < tstart + tlen {
-                    ("┃", Style::default().fg(tool_var(t, "light_foreground")))
-                } else {
-                    ("│", Style::default().fg(tool_var(t, "selection")))
-                }
-            } else {
-                ("│", Style::default().fg(tool_var(t, "selection")))
-            };
-            spans.push(Span::styled(cell, style));
-        }
+        clip_spans(&mut spans, cw);
         lines.push(Line::from(spans));
     }
     f.render_widget(Paragraph::new(lines), areas.tools);
-    // Group dividers: `├`/`┤` in frame yellow, the run in `selection`.
+    // Group dividers stop at the bar's column, then the bar paints over it.
     let edge = Style::default().fg(tool_var(t, "yellow"));
     let run = Style::default().fg(tool_var(t, "selection"));
     for y in seps {
-        f.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("├", edge),
-                Span::styled("─".repeat(iw), run),
-                Span::styled("┤", edge),
-            ])),
-            Rect::new(outer.x, y, outer.width, 1),
-        );
+        divider_over_bar(f, outer, y, cw, edge, run);
     }
+    draw_scrollbar(f, areas.tools, total, scroll, &BarInk::panel(t));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use ratatui::layout::Rect;
 
     use crate::ui::geometry::compute_layout_mode;
 

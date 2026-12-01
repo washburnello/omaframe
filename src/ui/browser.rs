@@ -18,9 +18,9 @@ use crate::app::{
     BrowserLine,
 };
 use crate::ui::frame::{
-    clear_modal_rect, disp_w, fit_to, modal_frame, tool_var, truncate_to,
+    clear_modal_rect, disp_w, draw_scrollbar, fit_to, modal_frame, tool_var, truncate_to, BarInk,
 };
-use crate::ui::geometry::{contains, MIN_H, MIN_W};
+use crate::ui::geometry::{bar_column, contains, MIN_H, MIN_W};
 
 pub const BROWSER_MAX_W: u16 = 75;
 pub const BROWSER_MAX_H: u16 = 28;
@@ -131,7 +131,7 @@ pub fn hit_browser_action(
 /// Click on the style list.
 pub fn hit_browser_style(layout: &BrowserLayout, app: &App, col: u16, row: u16) -> Option<usize> {
     let browser = app.browser.as_ref()?;
-    if !contains(layout.styles, col, row) {
+    if !contains(layout.styles, col, row) || bar_column(layout.styles, col) {
         return None;
     }
     let idx = browser_style_start(browser.style_sel, layout.styles.height as usize)
@@ -139,16 +139,26 @@ pub fn hit_browser_style(layout: &BrowserLayout, app: &App, col: u16, row: u16) 
     (idx < browser.styles.len()).then_some(idx)
 }
 
+/// Content lines of the widget pane, its window start and its content width.
+pub fn browser_pane(
+    layout: &BrowserLayout,
+    app: &App,
+) -> (Vec<BrowserLine>, usize, usize) {
+    let width = (layout.widgets.width as usize).saturating_sub(1);
+    let Some(browser) = app.browser.as_ref() else {
+        return (Vec::new(), 0, width);
+    };
+    let lines = browser_lines(&browser.items, width);
+    let scroll = browser_scroll(browser.kind_sel, &lines, layout.widgets.height as usize);
+    (lines, scroll, width)
+}
+
 /// Click on a widget card (name row or preview row).
 pub fn hit_browser_widget(layout: &BrowserLayout, app: &App, col: u16, row: u16) -> Option<usize> {
-    let browser = app.browser.as_ref()?;
-    if !contains(layout.widgets, col, row) {
+    if !contains(layout.widgets, col, row) || bar_column(layout.widgets, col) {
         return None;
     }
-    let width = layout.widgets.width as usize;
-    let height = layout.widgets.height as usize;
-    let lines = browser_lines(&browser.items, width);
-    let scroll = browser_scroll(browser.kind_sel, &lines, height);
+    let (lines, scroll, _) = browser_pane(layout, app);
     let idx = scroll + (row - layout.widgets.y) as usize;
     let local = col.saturating_sub(layout.widgets.x) as usize;
     lines
@@ -184,17 +194,17 @@ fn render_styles(f: &mut Frame, layout: &BrowserLayout, app: &App, t: &theme::Th
         return;
     };
     let h = layout.styles.height as usize;
-    let w = layout.styles.width as usize;
+    let cw = (layout.styles.width as usize).saturating_sub(1);
     let start = browser_style_start(browser.style_sel, h);
     let mut lines: Vec<Line> = Vec::new();
     for r in 0..h {
         let idx = start + r;
         let Some(name) = browser.styles.get(idx) else {
-            lines.push(Line::from(Span::styled(" ".repeat(w), Style::default())));
+            lines.push(Line::from(Span::styled(" ".repeat(cw), Style::default())));
             continue;
         };
         let selected = idx == browser.style_sel;
-        let text = fit_to(&format!(" {name}"), w);
+        let text = fit_to(&format!(" {name}"), cw);
         let style = if selected {
             Style::default()
                 .fg(tool_var(t, "background"))
@@ -209,6 +219,7 @@ fn render_styles(f: &mut Frame, layout: &BrowserLayout, app: &App, t: &theme::Th
         lines.push(line);
     }
     f.render_widget(Paragraph::new(lines), layout.styles);
+    draw_scrollbar(f, layout.styles, browser.styles.len(), start, &BarInk::modal(t));
 }
 
 fn render_divider(f: &mut Frame, layout: &BrowserLayout, t: &theme::Theme) {
@@ -224,10 +235,8 @@ fn render_widgets(f: &mut Frame, layout: &BrowserLayout, app: &App, t: &theme::T
     let Some(browser) = app.browser.as_ref() else {
         return;
     };
-    let width = layout.widgets.width as usize;
+    let (lines, scroll, width) = browser_pane(layout, app);
     let height = layout.widgets.height as usize;
-    let lines = browser_lines(&browser.items, width);
-    let scroll = browser_scroll(browser.kind_sel, &lines, height);
     let style_name = app.browser_style_name().unwrap_or(widgets::BUILTIN_STYLE);
     let style = app.style_for_name(style_name);
     let mut out: Vec<Line> = Vec::with_capacity(height);
@@ -246,6 +255,7 @@ fn render_widgets(f: &mut Frame, layout: &BrowserLayout, app: &App, t: &theme::T
         ));
     }
     f.render_widget(Paragraph::new(out), layout.widgets);
+    draw_scrollbar(f, layout.widgets, lines.len(), scroll, &BarInk::modal(t));
 }
 
 fn render_widget_line(

@@ -288,9 +288,17 @@ pub fn scrollbar_geom(total: usize, scroll: usize, visible: usize) -> Option<(us
     Some((thumb_start, thumb_len))
 }
 
+/// The scrollbar column of `rect`: its rightmost cell. Scroll areas reserve
+/// this column unconditionally (content width is `width − 1`), so content
+/// hit-tests reject it whether or not the list overflows.
+pub(crate) fn bar_column(rect: Rect, col: u16) -> bool {
+    rect.width > 0 && col == rect.x + rect.width - 1
+}
+
 /// Shared scrollbar hit over a panel's inner content rect: `▲` steps up, `▼`
 /// steps down, a track click reports its 0-based row below the `▲`. The thumb
-/// itself is a miss — presses there start a drag ([`bar_thumb_grab`]).
+/// itself is a miss — presses there start a drag ([`bar_thumb_grab`]). A list
+/// that fits has no bar (`None`), so its arrows and track are no-ops.
 pub(crate) fn hit_bar(
     rect: Rect,
     total: usize,
@@ -303,7 +311,7 @@ pub(crate) fn hit_bar(
     if !contains(rect, col, row) {
         return None;
     }
-    if col != rect.x + rect.width.saturating_sub(1) {
+    if !bar_column(rect, col) {
         return None;
     }
     let r = (row - rect.y) as usize;
@@ -321,6 +329,7 @@ pub(crate) fn hit_bar(
 }
 
 /// A scrollbar click: step one row, or jump to a 0-based track row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BarHit {
     Up,
     Down,
@@ -354,7 +363,7 @@ pub fn bar_thumb_grab(
     if !contains(rect, col, row) {
         return None;
     }
-    if col != rect.x + rect.width.saturating_sub(1) {
+    if !bar_column(rect, col) {
         return None;
     }
     let r = (row - rect.y) as usize;

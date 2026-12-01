@@ -42,7 +42,7 @@ variables (`PaintColor::Theme`, resolved per render via `tool_var` /
 | Theme var | Used for |
 |---|---|
 | `yellow` | Panel frames: top/bottom borders, `│` sides, `├ ┤` divider ends, menu border breaks, tools/palette tabs dividers |
-| `dark_foreground` | Modal dialog frames (file + unsaved: borders, sides, button boxes), `~Group~` headers, canvas label words + numbers (`Origin`, `Cursor`, `Size` digits), inactive-row hotkey letters, status-line hover hint |
+| `dark_foreground` | Modal dialog frames (file + unsaved: borders, sides, button boxes), `~Group~` headers, canvas label words + numbers (`Origin`, `Cursor`, `Size` digits), inactive-row hotkey letters, status-line hover hint, resting scrollbar ends and thumb |
 | `lighter_background` | File-dialog middle band (header/rule/data borders + column dividers) |
 | `light_foreground` | Panel titles (`Tools`, `Colors`, `Layers`, `File:` label), scrollbar `▲ ▼` ends and `┃` thumb, dialog path row + caret ink, inspector field values / resolved colour names |
 | `foreground` | Body text and glyphs: inactive tool rows, layer names/eyes, add row, pot radios (`○ ● ◉`), dialog rows/buttons/message, unsaved title + button labels |
@@ -73,10 +73,11 @@ Notes:
   Text icon takes one gap cell, so the label still starts at offset 4).
 - Toggle state indicator sits at inner offset 13 with one trailing space.
 - Colors rows: radio at x1, 12-cell swatch (`█` for Background, `▇`
-  elsewhere) at x2..13, spacer at x14, scrollbar (when present) in the last
-  column. Content pads to full width so the bar lands in its column.
+  elsewhere) at x2..13, spacer at x14, scrollbar in the last column
+  (reserved on every row). Content pads to the content width so the bar
+  lands in its column.
 - Layers delete `x` sits two cells before the content end (one spacer
-  before the bar/edge), matching the `x ␣ ┃` rhythm.
+  before the bar): `x ␣ ┃`.
 - Panel columns are separated by 1-cell breathing gaps (`GAP_W`) that
   belong to no panel (clicks there do nothing).
 - Menu: `MENU_H = 3` rows (item border, File row, bottom border); item hit
@@ -135,36 +136,48 @@ Notes:
 
 ## 5. Scrollbar spec
 
-- Glyphs: `▲ ▼` ends in `light_foreground` (BOLD in the palette grid,
-  where they sit in content cells), `┃` thumb in `light_foreground`,
-  `│` track in `selection`.
-- Dialog exception: the file-list bar is always visible in its own
-  column (▲ first row, ▼ last), ends + thumb in `foreground`, track in
-  `lighter_background`; full-track thumb while everything fits,
-  proportional once the entries overflow. Wheel over the list scrolls
-  three rows a notch.
-- Palette exception: the grid bar is persistent like the dialog's
-  (own last column whenever the grid fits ends, ▲ first row, ▼ last,
-  full-track thumb while fitting); grid content keeps a 1-cell left
-  pad, so slots span `(width − 2) / 2` two-wide cells. Below 2 grid
-  rows the legacy last-slot arrows apply instead.
-- Placement: last content column (colors, layers, the widgets list below
-  its search row + divider, the inspector over its full height); palette
-  grid overwrites content slots instead (last 2-wide slot of first/last
-  row; widgets tab prefixes rows with `▲ `/`▼ ` in the first 2 columns).
-- Geometry (`scrollbar_geom`): no bar when everything fits (dialog +
-  palette grid excepted — always visible) or fewer than 3
-  visible rows; track = visible − 2; thumb length =
+- One shared renderer (`frame::draw_scrollbar`) and one shared hit
+  (`geometry::hit_bar`) own every bar. The renderer paints the bar DIRECTLY
+  into the buffer at a fixed rect — the rightmost inner column of the panel's
+  scroll area, every row of it — independent of how many content rows exist.
+  Bar cells are never appended to row spans.
+- Glyphs: `▲ ▼` ends, `┃` thumb, `│` track. Panel bars: ends + thumb in
+  `light_foreground`, track in `selection`. Dialog and browser bars: ends +
+  thumb in `foreground`, track in `accent`.
+- Persistent, right-side, own column: every scrolling surface reserves its
+  last inner column unconditionally, so content width is always
+  `inner width − 1` (it never changes with overflow). The bar is drawn on
+  every row, including filler rows below the last content row.
+- Resting state (everything fits): ends in `dark_foreground`, thumb `┃`
+  across the whole track in `dark_foreground` (a quiet column — nothing
+  scrolls). Arrows and track clicks are no-ops then. With fewer than three
+  rows there is no room for ends or a track, so the column is a plain `┃`.
+- Dividers and full-bleed rows (group rules, entry dividers, active accent
+  blocks, selection/hover rows) stop at the content edge: the bar column never
+  takes a divider glyph. A box-joining divider crossing the bar reads
+  `├──────────┃│` (left joint, rule across the content, bar cell, right
+  border); the right end is the plain side border, never a `┤` that would
+  replace the bar cell. The bar is painted LAST, so it always wins its column.
+- Surfaces: tools rail, Colors, Layers, the widgets list (below the style
+  picker, search row and divider), the Inspector (its full inner height), the
+  slot panel (below its three readout rows), the widget builder's slot list
+  (below the header rows, above the preview), the palette grid, the file
+  dialog list, and both widget-browser panes.
+- Geometry (`scrollbar_geom`): no proportional thumb while everything fits
+  (the resting bar shows the full track); track = visible − 2; thumb length =
   `max(1, visible*track/total)` capped to the track; thumb start scales
   `scroll*(track−thumb)/max_scroll` so both ends land exactly.
-- Interaction: arrows step; thumb press grabs for a drag (absolute
-  thumb-follow for stored-scroll panels, relative for the
-  selection-following dialog list); release ends with no click action.
-  Track click jumps proportionally, ends exact
-  (`colors_bar_target`). Single-row grid with both arrows live: up
-  wins, down unreachable.
-- Hit order: consult the scroll hit BEFORE the grid/item hit — arrows
-  overwrite item cells.
+- Interaction: arrows step; a track click jumps proportionally, ends exact
+  (`bar_track_target`); thumb press grabs for a drag (absolute thumb-follow
+  for stored-scroll panels, relative for the selection-following dialog
+  list). Release ends with no click action. The slot panel and builder slot
+  list drag their stored offsets; the widget-browser panes step/jump their
+  selection (single-click only). Single-row legacy palette arrows: up wins,
+  down unreachable.
+- Hit order: consult the scroll hit BEFORE the item hit; content hit-tests
+  reject the bar column unconditionally, so render and hit geometry agree.
+- Dialog/palette minimums: the palette grid draws its bar from two rows up;
+  below that the legacy last-slot arrows apply instead.
 
 ## 6. Number / readout formats
 
@@ -331,12 +344,12 @@ Style-template mode replaces this list with the slot panel (§11.4).
     dropdown, spinner, scrollbar) and freeform widgets without repeat columns
     keep their catalog/drawn width, left-aligned and clipped to the panel.
     Snippet cells keep their resolved live theme colours.
-- Entry dividers: a `├─…─┤` row (yellow ends, `selection` run) spanning the
-  whole box — side borders included, and crossing the bar's column — between
-  consecutive entries. A category header sits between dividers
-  (`divider, header, entry…`), so the sequence never doubles up; no divider
-  appears directly under the search divider or at the bottom edge. Divider
-  rows are part of the shared row map and are not clickable.
+- Entry dividers: a `├─…─│` row (yellow `├`, `selection` run) spanning the
+  list content and stopping at the scrollbar column, which keeps the bar;
+  the right end is the plain side border. A category header sits between
+  dividers (`divider, header, entry…`), so the sequence never doubles up; no
+  divider appears directly under the search divider or at the bottom edge.
+  Divider rows are part of the shared row map and are not clickable.
 - The list window never opens on a divider: the shared window start clamps the
   offset and steps past a leading divider (wheel notches and bar jumps skip
   those offsets), while a divider at the maximum offset only shortens the
@@ -348,15 +361,15 @@ Style-template mode replaces this list with the slot panel (§11.4).
 - Scrolling is by rows (entries have variable height); render and hit-test
   share one row map, so the wheel, the bar's arrows/track/thumb and click
   mapping always agree.
-- Scrollbar: the shared bar over the list sub-rect only (the picker, search
-  row and divider keep their cells), `▲ ▼` and `┃` as in §5.
+- Scrollbar: the shared persistent bar over the list sub-rect only (the
+  picker, search row and divider keep their cells), `▲ ▼` and `┃` as in §5.
 
 ### 11.2 Inspector (one widget selected)
 
 - Same 7-outer-row box as the kind list (5 inner rows), so the palette
-  keeps its normal grid; the field list scrolls inside it. The shared bar
-  appears only when the rows overflow, in the last content column, over
-  the full inner height.
+  keeps its normal grid; the field list scrolls inside it. The shared
+  persistent bar sits in the last inner column over the full inner height
+  (§5); content keeps its width whether or not the rows overflow.
 - Title role: `Inspector` (the box is 20 outer / 18 inner; longer titles
   do not fit the `╭─┐Title┌…╮` budget). Row 0 carries the identity:
   ` {kind} · {w}×{h}` in `accent` BOLD. Row 1 is the instance style
@@ -432,9 +445,10 @@ the slot panel. The built-in `omarchy` asks for a copy's name first.
     `NORMAL on mode bg`).
   - rows 3+: the sample's slots, one per row: ` {glyph} {slot}` with the
     `border.` prefix dropped (` ╭ rounded.tl`); the hovered slot is
-    `accent`. The wheel scrolls this list.
-  - No style picker, search row, kind rows or scrollbar; clicks in the box
-    do nothing, and the panel never reports text edits (only slots and role
+    `accent`. The wheel and the shared persistent bar over the list
+    sub-rect (below the readouts) scroll this list (§5).
+  - No style picker, search row or kind rows; header/readout clicks do
+    nothing, and the panel never reports text edits (only slots and role
     inks are extractable).
 
 ### 11.5 Widget builder mode
@@ -471,7 +485,8 @@ through the usual unsaved-work guard.
   - Slot list: ` {name}` left, `{align}` right (`dark_foreground`), trailing
     `x` in `red`. Click the name to select (double-click renames), the align
     cell to cycle, the `x` to delete. The selected row's name is `accent`.
-    The wheel scrolls this list.
+    The wheel and the shared persistent bar over the list sub-rect (below
+    the header rows, above the preview) scroll this list (§5).
   - ` ~Preview~ +6 +2` (`dark_foreground`) over the widget rendered at its
     drawn size plus 6 columns and 2 rows, in the widget's own drawn colours.
 - Save (`Ctrl-S`, menu Save) writes `widgets[<name>]` into the target style
@@ -500,16 +515,19 @@ A modal across styles, opened from the palette (`browse widgets`) or the
 - Left column: 18 inner cells with an `│` divider in
   `lighter_background`. Styles: built-in `omarchy` first, then the library
   A–Z. The selected row is a full-bleed `accent` block; the window follows
-  the selection.
+  the selection. The shared persistent bar owns the column's last cell.
 - Right pane: the selected style's widgets, packed left-to-right at each
   kind's **default** width (clipped only if the pane is narrower) in a
-  scrolling document. Category headers ` ~Containers~` / ` ~Data~` /
+  scrolling document, with the shared persistent bar in the pane's last
+  column. Category headers ` ~Containers~` / ` ~Data~` /
   ` ~Controls~` (then the style's own categories, e.g. `~Custom~`) separate
   the groups; each card is ` {kind}` (freeform widgets show their bare name)
   over its preview in that style. The selected card's name is an `accent`
   block.
   Tall previews (window, table, dialog) are never cut mid-card by a fixed
   row height.
+- Pane bars step the selection on an arrow click and jump proportionally on
+  a track click (single click; the panes are selection-following).
 - While a delete is armed the action band is a red BOLD
   `press X again to delete '{style}' · Esc cancels`.
 - Keyboard: `↑↓` move in the focused column, `←→` step widgets (or switch

@@ -13,6 +13,8 @@ use omaframe::model::PaintColor;
 use omaframe::theme;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use crate::ui::geometry::scrollbar_geom;
+
 /// Draw a boxed panel: top border line, side borders, bottom border line.
 pub(crate) fn draw_box(
     f: &mut Frame,
@@ -174,6 +176,25 @@ pub(crate) fn truncate_to(s: &str, w: usize) -> String {
     out
 }
 
+/// Clip a span run to at most `width` display cells, trimming or dropping
+/// trailing spans so a row can never reach the scrollbar column.
+pub(crate) fn clip_spans(spans: &mut Vec<Span<'static>>, width: usize) {
+    let mut used = 0usize;
+    let mut cut = None;
+    for (i, span) in spans.iter_mut().enumerate() {
+        let w = disp_w(&span.content);
+        if used + w > width {
+            span.content = truncate_to(&span.content, width.saturating_sub(used)).into();
+            cut = Some(i + 1);
+            break;
+        }
+        used += w;
+    }
+    if let Some(n) = cut {
+        spans.truncate(n);
+    }
+}
+
 /// Pad/truncate `s` to exactly `w` display columns (display-width, not
 /// char count, so CJK content lines up with the panel borders).
 pub(crate) fn fit_to(s: &str, w: usize) -> String {
@@ -191,42 +212,102 @@ pub(crate) fn tool_var(t: &theme::Theme, name: &str) -> ratatui::style::Color {
     theme::resolve(PaintColor::Theme(name.to_string()), t)
 }
 
-/// Scrollbar cell for rendered row `row`: the glyph plus whether it is the
-/// `▲`/`▼` end or the `┃` thumb (callers ink those `on`, the `│` track `off`).
-/// Without overflow geometry the thumb spans the whole track.
-pub(crate) fn bar_cell(
-    row: usize,
-    visible: usize,
-    geom: Option<(usize, usize)>,
-) -> (&'static str, bool) {
-    if row == 0 {
-        return ("▲", true);
+/// Inks for the shared scrollbar: `live` for the `▲ ▼` ends and the `┃`
+/// thumb, `track` for the `│` run, `idle` for a bar with nothing to scroll.
+pub(crate) struct BarInk {
+    live: ratatui::style::Color,
+    track: ratatui::style::Color,
+    idle: ratatui::style::Color,
+}
+
+impl BarInk {
+    /// Panel bars: light-foreground ends and thumb, `selection` track.
+    pub(crate) fn panel(t: &theme::Theme) -> Self {
+        Self {
+            live: tool_var(t, "light_foreground"),
+            track: tool_var(t, "selection"),
+            idle: tool_var(t, "dark_foreground"),
+        }
     }
-    if row + 1 == visible {
-        return ("▼", true);
-    }
-    let (tstart, tlen) = geom.unwrap_or((0, visible.saturating_sub(2)));
-    let tr = row - 1;
-    if tr >= tstart && tr < tstart + tlen {
-        ("┃", true)
-    } else {
-        ("│", false)
+
+    /// Dialog and modal-pane bars: `foreground` ends and thumb, `accent`
+    /// track, `dark_foreground` while resting.
+    pub(crate) fn modal(t: &theme::Theme) -> Self {
+        Self {
+            live: tool_var(t, "foreground"),
+            track: tool_var(t, "accent"),
+            idle: tool_var(t, "dark_foreground"),
+        }
     }
 }
 
-/// Append a scrollbar cell to every content line of a panel.
-pub(crate) fn paint_bar(
-    lines: &mut [Line],
-    visible: usize,
-    geom: Option<(usize, usize)>,
-    on: Style,
-    off: Style,
+/// Paint the shared scrollbar into the rightmost column of `rect`, every row
+/// of it, independently of how many content rows `total` describes. The bar
+/// is persistent: while the list fits it renders a resting state (dimmed
+/// ends, thumb across the whole track) and its clicks are no-ops. With fewer
+/// than three rows there is no room for ends or a track, so the column is a
+/// plain thumb. Paint it LAST — it owns its column and nothing may cross it.
+pub(crate) fn draw_scrollbar(
+    f: &mut Frame,
+    rect: Rect,
+    total: usize,
+    scroll: usize,
+    ink: &BarInk,
 ) {
-    for (r, line) in lines.iter_mut().enumerate() {
-        let (cell, active) = bar_cell(r, visible, geom);
-        line.spans
-            .push(Span::styled(cell, if active { on } else { off }));
+    let visible = rect.height as usize;
+    let area = f.buffer_mut().area;
+    if rect.width == 0 || visible == 0 || rect.x >= area.width || rect.y >= area.height {
+        return;
     }
+    let x = rect.x + rect.width - 1;
+    let overflow = total > visible;
+    let geom = scrollbar_geom(total, scroll, visible);
+    let buf = f.buffer_mut();
+    for r in 0..visible {
+        let y = rect.y + r as u16;
+        if y >= area.height {
+            break;
+        }
+        let (glyph, color) = if visible < 3 {
+            ("┃", if overflow { ink.live } else { ink.idle })
+        } else if r == 0 {
+            ("▲", if overflow { ink.live } else { ink.idle })
+        } else if r + 1 == visible {
+            ("▼", if overflow { ink.live } else { ink.idle })
+        } else {
+            let tr = r - 1;
+            match geom {
+                Some((start, len)) if tr >= start && tr < start + len => ("┃", ink.live),
+                Some(_) => ("│", ink.track),
+                None => ("┃", ink.idle),
+            }
+        };
+        buf[(x, y)].set_symbol(glyph).set_style(Style::default().fg(color));
+    }
+}
+
+/// Divider row that joins the left border and stops at the scrollbar column:
+/// `├<run>│`, with the bar cell painted over the run's last cell. Used by
+/// panels whose group dividers cross the bar's rows.
+pub(crate) fn divider_over_bar(
+    f: &mut Frame,
+    outer: Rect,
+    y: u16,
+    content_w: usize,
+    edge: Style,
+    run: Style,
+) {
+    if outer.width < 2 {
+        return;
+    }
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("├", edge),
+            Span::styled("─".repeat(content_w + 1), run),
+            Span::styled("│", edge),
+        ])),
+        Rect::new(outer.x, y, outer.width, 1),
+    );
 }
 
 /// Opaque modal base: reset every cell under a modal to the theme

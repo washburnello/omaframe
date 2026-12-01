@@ -14,9 +14,11 @@ use omaframe::theme;
 use omaframe::widgets::{self, FieldType};
 
 use crate::app::{field_display, item_display, App, EditTarget, InspRow};
-use crate::ui::frame::{disp_w, paint_bar, panel_frame, tool_var, truncate_ellipsis, truncate_to};
+use crate::ui::frame::{
+    disp_w, draw_scrollbar, panel_frame, tool_var, truncate_ellipsis, truncate_to, BarInk,
+};
 use crate::ui::geometry::{
-    clamp_scroll, contains, hit_bar, outer_of, scrollbar_geom, BarHit, LayoutAreas,
+    clamp_scroll, contains, hit_bar, outer_of, LayoutAreas, BarHit,
 };
 
 /// One screen row mapped back to its inspector row. `delete` marks the
@@ -27,14 +29,9 @@ pub struct InspHit {
     pub delete: bool,
 }
 
-fn content_w(areas: &LayoutAreas, rows: usize, scroll: usize) -> usize {
-    let w = areas.widget_rows.width as usize;
-    let gh = areas.widget_rows.height as usize;
-    if scrollbar_geom(rows, scroll, gh).is_some() {
-        w.saturating_sub(1)
-    } else {
-        w
-    }
+/// Content width: the inner width minus the reserved scrollbar column.
+fn content_w(areas: &LayoutAreas, _rows: usize, _scroll: usize) -> usize {
+    (areas.widget_rows.width as usize).saturating_sub(1)
 }
 
 fn scroll_clamped(areas: &LayoutAreas, app: &App, rows: usize) -> usize {
@@ -117,7 +114,6 @@ pub(crate) fn render_inspector(f: &mut Frame, areas: &LayoutAreas, app: &App, t:
     let rows = app.inspector_rows();
     let gh = areas.widget_rows.height as usize;
     let scroll = scroll_clamped(areas, app, rows.len());
-    let bar = scrollbar_geom(rows.len(), scroll, gh);
     let cw = content_w(areas, rows.len(), scroll);
     let body = Style::default().fg(tool_var(t, "foreground"));
     let value_style = Style::default().fg(tool_var(t, "light_foreground"));
@@ -346,16 +342,7 @@ pub(crate) fn render_inspector(f: &mut Frame, areas: &LayoutAreas, app: &App, t:
         }
         lines.push(Line::from(spans));
     }
-    // The bar exists only when the rows overflow; every other panel's helper
-    // pads to the content width first, which the rows above do too.
-    if bar.is_some() {
-        paint_bar(
-            &mut lines,
-            gh,
-            bar,
-            Style::default().fg(tool_var(t, "light_foreground")),
-            Style::default().fg(tool_var(t, "selection")),
-        );
-    }
+    // The bar column is reserved on every row, overflow or not.
     f.render_widget(Paragraph::new(lines), areas.widget_rows);
+    draw_scrollbar(f, areas.widget_rows, rows.len(), scroll, &BarInk::panel(t));
 }

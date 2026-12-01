@@ -111,7 +111,7 @@ fn check_scroll_thumbs(
         app::ScrollBar::Palette,
         areas.palette_grid,
         palette_rows,
-        app.palette_scroll,
+        ui::palette_scroll_clamped(areas, app),
     ) {
         return Some(d);
     }
@@ -123,10 +123,15 @@ fn check_scroll_thumbs(
     ) {
         return Some(d);
     }
+    if app.builder.is_some() {
+        let (rect, total, scroll) = ui::builder_bar(areas, app);
+        return grab(app::ScrollBar::Builder, rect, total, scroll);
+    }
     if app.template.is_some() {
-        // The slot panel has no draggable bar.
-        None
-    } else if app.inspected_widget_id().is_some() {
+        let (rect, total, scroll) = ui::template_bar(areas, app);
+        return grab(app::ScrollBar::Template, rect, total, scroll);
+    }
+    if app.inspected_widget_id().is_some() {
         grab(
             app::ScrollBar::Widgets,
             areas.widget_rows,
@@ -138,7 +143,7 @@ fn check_scroll_thumbs(
             app::ScrollBar::Widgets,
             ui::widgets_list_rect(areas),
             ui::widgets_bar_total(app),
-            app.widgets_scroll,
+            ui::widgets_bar_start(areas, app),
         )
     }
 }
@@ -155,6 +160,14 @@ fn apply_scroll_drag(app: &mut App, areas: &LayoutAreas, row: u16) {
         app::ScrollBar::Colors => (ui::colors_total_rows(), areas.colors),
         app::ScrollBar::Palette => (palette_rows, areas.palette_grid),
         app::ScrollBar::Layers => (1 + app.doc.layers.len(), areas.layer_rows),
+        app::ScrollBar::Builder => {
+            let (rect, total, _) = ui::builder_bar(areas, app);
+            (total, rect)
+        }
+        app::ScrollBar::Template => {
+            let (rect, total, _) = ui::template_bar(areas, app);
+            (total, rect)
+        }
         app::ScrollBar::Widgets if inspecting => (app.inspector_rows().len(), areas.widget_rows),
         app::ScrollBar::Widgets => (ui::widgets_bar_total(app), ui::widgets_list_rect(areas)),
         app::ScrollBar::Dialog => return,
@@ -170,6 +183,12 @@ fn apply_scroll_drag(app: &mut App, areas: &LayoutAreas, row: u16) {
         app::ScrollBar::Colors => app.colors_scroll = scroll,
         app::ScrollBar::Palette => app.palette_scroll = scroll,
         app::ScrollBar::Layers => app.layers_scroll = scroll,
+        app::ScrollBar::Builder => {
+            if let Some(b) = app.builder.as_mut() {
+                b.scroll = scroll;
+            }
+        }
+        app::ScrollBar::Template => app.template_scroll = scroll,
         app::ScrollBar::Widgets if inspecting => app.set_inspector_scroll(scroll),
         app::ScrollBar::Widgets => app.set_widgets_scroll(scroll, rect.height as usize),
         app::ScrollBar::Dialog => {}
@@ -342,6 +361,54 @@ fn handle_browser_mouse(
                 }
                 return;
             }
+            // Both pane bars own their column: arrows step the pane's
+            // selection, a track click jumps proportionally.
+            let styles = app.browser.as_ref().map(|b| b.styles.len()).unwrap_or(0);
+            let start = app
+                .browser
+                .as_ref()
+                .map(|b| crate::app::browser_style_start(b.style_sel, layout.styles.height as usize))
+                .unwrap_or(0);
+            if let Some(bar) = ui::hit_bar(layout.styles, styles, start, col, row) {
+                match bar {
+                    ui::BarHit::Up => app.browser_move_style(-1),
+                    ui::BarHit::Down => app.browser_move_style(1),
+                    ui::BarHit::Jump(tr) => {
+                        let target =
+                            ui::bar_track_target(styles, layout.styles.height as usize, tr);
+                        if target < styles {
+                            app.browser_select_style(target);
+                        }
+                    }
+                }
+                return;
+            }
+            let (lines, pane_start, _) = ui::browser_pane(&layout, app);
+            if let Some(bar) =
+                ui::hit_bar(layout.widgets, lines.len(), pane_start, col, row)
+            {
+                let height = layout.widgets.height as usize;
+                let step = |app: &mut App, dir: i32| {
+                    let cur = app.browser.as_ref().map(|b| b.kind_sel).unwrap_or(0) as i32;
+                    let len = app.browser.as_ref().map(|b| b.items.len()).unwrap_or(0) as i32;
+                    app.browser_select_kind((cur + dir).clamp(0, (len - 1).max(0)) as usize);
+                };
+                match bar {
+                    ui::BarHit::Up => step(app, -1),
+                    ui::BarHit::Down => step(app, 1),
+                    ui::BarHit::Jump(tr) => {
+                        let target = ui::bar_track_target(lines.len(), height, tr);
+                        let item = lines
+                            .iter()
+                            .skip(target)
+                            .find_map(|l| l.cells.iter().find_map(|c| c.item));
+                        if let Some(item) = item {
+                            app.browser_select_kind(item);
+                        }
+                    }
+                }
+                return;
+            }
             if let Some(idx) = ui::hit_browser_style(&layout, app, col, row) {
                 app.browser_select_style(idx);
                 return;
@@ -450,6 +517,20 @@ fn handle_widgets_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) 
         return ui::over_widgets(areas, col, row);
     }
     if app.builder.is_some() {
+        let (rect, total, _) = ui::builder_bar(areas, app);
+        let visible = rect.height as usize;
+        if let Some(bar) = ui::hit_builder_bar(areas, app, col, row) {
+            match bar {
+                ui::BarHit::Up => app.scroll_builder(-1),
+                ui::BarHit::Down => app.scroll_builder(1),
+                ui::BarHit::Jump(tr) => {
+                    if let Some(b) = app.builder.as_mut() {
+                        b.scroll = ui::bar_track_target(total, visible, tr);
+                    }
+                }
+            }
+            return true;
+        }
         if let Some(hit) = ui::hit_builder(areas, app, col, row) {
             match hit {
                 ui::BuilderHit::Name => {
@@ -501,6 +582,18 @@ fn handle_widgets_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) 
     }
     // Template mode turns the box into the read-only slot panel.
     if app.template.is_some() {
+        let (rect, total, _) = ui::template_bar(areas, app);
+        let visible = rect.height as usize;
+        if let Some(bar) = ui::hit_template_bar(areas, app, col, row) {
+            match bar {
+                ui::BarHit::Up => app.scroll_template_slots(-1, visible),
+                ui::BarHit::Down => app.scroll_template_slots(1, visible),
+                ui::BarHit::Jump(tr) => {
+                    app.template_scroll = ui::bar_track_target(total, visible, tr);
+                }
+            }
+            return true;
+        }
         return ui::over_widgets(areas, col, row);
     }
     if app.inspected_widget_id().is_some() {
@@ -670,12 +763,20 @@ fn handle_palette_left(
         app.focus_search();
         return true;
     }
-    if let Some(dir) = ui::hit_palette_scroll(areas, app, col, row) {
-        // Scroll arrows page by nearly a full grid height.
+    if let Some(bar) = ui::hit_palette_scroll(areas, app, col, row) {
+        // Scroll arrows page by nearly a full grid height; a track click
+        // jumps proportionally (ends exact).
         let gh = areas.palette_grid.height as usize;
         let page = gh.saturating_sub(1).max(1) as i32;
         let cols = ui::palette_grid_cols(areas);
-        app.scroll_palette(dir * page, cols, gh);
+        match bar {
+            ui::BarHit::Up => app.scroll_palette(-page, cols, gh),
+            ui::BarHit::Down => app.scroll_palette(page, cols, gh),
+            ui::BarHit::Jump(tr) => {
+                let rows = app.palette_visible().len().div_ceil(cols.max(1));
+                app.palette_scroll = ui::bar_track_target(rows, gh, tr);
+            }
+        }
         return true;
     }
     if let Some(idx) = ui::hit_palette_grid(areas, app, col, row) {

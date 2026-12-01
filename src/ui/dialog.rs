@@ -13,9 +13,9 @@ use omaframe::theme;
 
 use crate::app::{fs_glyphs, App, DialogPurpose, FileDialog};
 use crate::ui::frame::{
-    bar_cell, clear_modal_rect, disp_w, fit_to, modal_frame, tool_var, truncate_to,
+    clear_modal_rect, disp_w, draw_scrollbar, fit_to, modal_frame, tool_var, truncate_to, BarInk,
 };
-use crate::ui::geometry::{contains, scrollbar_geom, BarHit, MIN_H, MIN_W};
+use crate::ui::geometry::{bar_column, contains, hit_bar, BarHit, MIN_H, MIN_W};
 
 /// Modal cap sizes: the dialog is `min(75, w-4)` × `min(28, h-2)`.
 pub const DLG_MAX_W: u16 = 75;
@@ -140,26 +140,7 @@ pub fn hit_dialog_bar(
     col: u16,
     row: u16,
 ) -> Option<BarHit> {
-    let gh = layout.list.height as usize;
-    if gh == 0 || !contains(layout.list, col, row) {
-        return None;
-    }
-    if col != layout.list.x + layout.list.width - 1 {
-        return None;
-    }
-    let r = (row - layout.list.y) as usize;
-    if r == 0 {
-        return Some(BarHit::Up);
-    }
-    if r + 1 == gh {
-        return Some(BarHit::Down);
-    }
-    let (tstart, tlen) = scrollbar_geom(total, start, gh)?;
-    let tr = r - 1;
-    if tr >= tstart && tr < tstart + tlen {
-        return None;
-    }
-    Some(BarHit::Jump(tr))
+    hit_bar(layout.list, total, start, col, row)
 }
 
 /// True when the cell is inside the dialog list (data rows including the bar
@@ -201,23 +182,17 @@ pub fn dialog_list_start(dlg: &FileDialog, height: u16) -> usize {
 }
 
 /// Map a click in the file list to a `FileDialog::entries` index. The
-/// scrollbar owns the last column when visible, so check the bar first.
+/// scrollbar owns the list's last column on every row, so check the bar first.
 pub fn hit_dialog_list(
     layout: &DialogLayout,
     dlg: &FileDialog,
     col: u16,
     row: u16,
 ) -> Option<usize> {
-    if !contains(layout.list, col, row) {
+    if !contains(layout.list, col, row) || bar_column(layout.list, col) {
         return None;
     }
     let start = dialog_list_start(dlg, layout.list.height);
-    let gh = layout.list.height as usize;
-    if scrollbar_geom(dlg.entries.len(), start, gh).is_some()
-        && col >= layout.list.x + layout.list.width - 1
-    {
-        return None;
-    }
     let idx = start + (row - layout.list.y) as usize;
     (idx < dlg.entries.len()).then_some(idx)
 }
@@ -569,7 +544,6 @@ pub(crate) fn render_dialog(f: &mut Frame, area: Rect, app: &App, t: &theme::The
     // The bar owns the trailing gap column before the border on every row.
     let list_start = dialog_list_start(dlg, l.list.height);
     let list_total = dlg.entries.len();
-    let bar_geom = scrollbar_geom(list_total, list_start, data_h);
     for i in 0..data_h {
         let y = l.list.y + i as u16;
         let side_text = match dlg.sidebar.get(1 + i) {
@@ -620,15 +594,15 @@ pub(crate) fn render_dialog(f: &mut Frame, area: Rect, app: &App, t: &theme::The
             Span::styled(mod_text, row_style),
             Span::styled(" ", row_style),
         ];
-        // Bar column: ends/thumb in the foreground ink, track in accent.
-        let (cell, active) = bar_cell(i, data_h, bar_geom);
-        spans.push(Span::styled(cell, if active { text } else { place }));
+        // The bar column is reserved here and painted over last.
+        spans.push(Span::styled(" ", row_style));
         spans.push(Span::styled("│", edge));
         f.render_widget(
             Paragraph::new(Line::from(spans)),
             Rect::new(ox as u16, y, dw as u16, 1),
         );
     }
+    draw_scrollbar(f, l.list, list_total, list_start, &BarInk::modal(t));
 
     // Conditional message row (failures + overwrite alarm, red): it
     // borrows the last list row, so the clean dialog is one row taller.

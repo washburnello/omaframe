@@ -13,9 +13,11 @@ use omaframe::theme;
 use omaframe::theme::ColorRow;
 
 use crate::app::App;
-use crate::ui::frame::{disp_w, paint_bar, panel_frame, tool_var, truncate_to};
+use crate::ui::frame::{
+    disp_w, draw_scrollbar, panel_frame, tool_var, truncate_to, BarInk,
+};
 use crate::ui::geometry::{
-    clamp_scroll, contains, hit_bar, outer_of, scrollbar_geom, BarHit, LayoutAreas,
+    bar_column, clamp_scroll, contains, hit_bar, outer_of, BarHit, LayoutAreas,
 };
 
 /// Total grouped Colors-panel rows (see `theme::color_rows`). The group
@@ -47,17 +49,11 @@ pub fn hit_colors_bar(areas: &LayoutAreas, app: &App, col: u16, row: u16) -> Opt
 /// (scroll-adjusted). The event layer maps the row: headers are not clickable,
 /// `Transparent` clears the pot, `Entry` sets it.
 pub fn hit_colors(areas: &LayoutAreas, app: &App, col: u16, row: u16) -> Option<usize> {
-    if !contains(areas.colors, col, row) {
+    if !contains(areas.colors, col, row) || bar_column(areas.colors, col) {
         return None;
     }
-    // The scrollbar owns the last column when visible.
     let total = colors_total_rows();
-    let gh = areas.colors.height as usize;
     let scroll = colors_scroll_clamped(areas, app);
-    if scrollbar_geom(total, scroll, gh).is_some() && col >= areas.colors.x + areas.colors.width - 1
-    {
-        return None;
-    }
     let idx = scroll + (row - areas.colors.y) as usize;
     (idx < total).then_some(idx)
 }
@@ -80,13 +76,12 @@ pub(crate) fn render_colors(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
     let rows = theme::color_rows();
     let groups = theme::color_groups();
     let gh = areas.colors.height as usize;
-    // Content width reserves the scrollbar column when visible.
+    // The scrollbar owns the last inner column unconditionally; content is
+    // clipped to `cw` so nothing can reach it.
     let scroll = colors_scroll_clamped(areas, app);
-    let bar_here = scrollbar_geom(rows.len(), scroll, gh).is_some();
-    let cw = if bar_here { w.saturating_sub(1) } else { w };
+    let cw = w.saturating_sub(1);
     // Geometry (inner width `w`, scrollbar last column): radio at x1, a
-    // 12-cell swatch, spacer, then the bar. Rows pad to `cw` so the bar lands
-    // in its column.
+    // 12-cell swatch, spacer, then the bar. Rows pad to `cw`.
     const SWATCH_W: usize = 12;
     // Pad a content line with spaces to `cw` cells.
     fn pad_to(line: &mut Line, used: usize, cw: usize) {
@@ -99,7 +94,10 @@ pub(crate) fn render_colors(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
     for r in 0..gh {
         let idx = scroll + r;
         let Some(row) = rows.get(idx) else {
-            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                " ".repeat(cw),
+                Style::default(),
+            )));
             continue;
         };
         match row {
@@ -168,14 +166,14 @@ pub(crate) fn render_colors(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
             }
         }
     }
-    paint_bar(
-        &mut lines,
-        gh,
-        scrollbar_geom(rows.len(), scroll, gh),
-        Style::default().fg(tool_var(t, "light_foreground")),
-        Style::default().fg(tool_var(t, "selection")),
-    );
     f.render_widget(Paragraph::new(lines), areas.colors);
+    draw_scrollbar(
+        f,
+        areas.colors,
+        rows.len(),
+        scroll,
+        &BarInk::panel(t),
+    );
 }
 
 #[cfg(test)]

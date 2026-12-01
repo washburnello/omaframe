@@ -549,7 +549,40 @@ embedded copies with the library versions as one `commit_styles` entry.
 Exports (`omaframe-export`, clipboard text, compose) use
 `render(doc)`/`Document`-embedded styles only, so they are hermetic.
 
-### 11.6 Inspector and Widgets panel
+### 11.6 Live animation
+
+Widgets can move on their own while editing, through the same render path as
+everything else — no UI-side special case. Two kinds animate for now:
+`spinner` cycles the glyphs of its `preset` and an `input` whose `focused` and
+`cursor` props are set blinks its caret.
+
+- The clock is `Anim { now_ms }`, elapsed session time. It reaches renderers as
+  `RenderCtx.anim`; `None` is the static render. Renderers fold it into their
+  stored state (`spinner` = `(frame + now_ms / interval) % frames.len()`,
+  caret = `(now_ms / 530) % 2 == 0` while focused) and do nothing when it is
+  absent. Intervals are per preset: braille 80 ms, dots/line 100 ms, arc
+  120 ms; the caret half-period is 530 ms.
+- Animation is view-only: the static render is used by `omaframe-export`,
+  clipboard copy, flatten, picks/hover and selection highlights, always from
+  `render`/`styled_overlays`. A spinner export shows its stored `frame` and the
+  caret is always shown, so nothing here can change a file, dirty the document
+  or push an undo entry.
+- The canvas overlay cache adds the animation phase to its key, but only while
+  something moves: `document_animation_step` returns the fastest step among
+  widgets on visible layers (document presence, not viewport intersection —
+  hiding the layer stops it), the key carries `now_ms / step` (or `None`), so
+  a static document never rebuilds overlays between frames.
+- The event loop polls at the fastest animated step (80–120 ms) while the
+  canvas animates and at the idle 250 ms otherwise, so no animated widget
+  means no extra wake-ups.
+- The switch is the Options row `animate widgets` (default on), persisted as
+  `animate_widgets=` in the options file and mirrored by the palette action
+  `toggle widget animation`. Off renders every widget statically.
+- The Widgets panel snippets and the browser previews still call
+  `cells_for_style` directly, so they stay static; animating them would need a
+  UI change.
+
+### 11.7 Inspector and Widgets panel
 
 With exactly one widget selected (`Sel::single() == Ent::Widget`) the
 Widgets panel renders the inspector for it; any other selection shows the
@@ -587,7 +620,7 @@ The Widgets list itself has a search row (`Ctrl-W` or click), category
 headers Containers / Data / Controls, and a one-row live mini preview per
 kind rendered from its default props and clipped to the row.
 
-### 11.6 New-widget defaults
+### 11.8 New-widget defaults
 
 Fresh stamps aim at a real TUI app rather than the historic bracket look.
 v1/v2 migration pins the old props, so legacy exports stay byte-identical
@@ -601,7 +634,7 @@ v1/v2 migration pins the old props, so legacy exports stay byte-identical
 | `radio` | `label` / `selected` | `on` / `false` | `option` / `true` |
 | `toggle` | `on` | `false` | `true` |
 
-### 11.7 Clipping and caps
+### 11.9 Clipping and caps
 
 Rendering clamps `w`/`h` at `MAX_BAKE_DIM` (256). Every line is measured and
 truncated by display width (`unicode-width`), never by char count; wide glyphs

@@ -106,6 +106,7 @@ pub enum Action {
     Quit,
     // view / panels
     TogglePreview,
+    ToggleWidgetAnimation,
     OpenOptions,
     OpenHelp,
 }
@@ -201,6 +202,7 @@ pub fn action_label(a: Action) -> &'static str {
         Action::Export => "export to clipboard",
         Action::Quit => "quit",
         Action::TogglePreview => "toggle dark/light preview",
+        Action::ToggleWidgetAnimation => "toggle widget animation",
         Action::OpenOptions => "open options",
         Action::OpenHelp => "keyboard cheat sheet",
     }
@@ -276,7 +278,8 @@ pub fn catalog() -> Vec<Action> {
         Action::AddTextSlot, Action::RenameTextSlot, Action::DeleteTextSlot,
         Action::CycleSlotAlign, Action::SaveWidgetAs,
         Action::New, Action::Open, Action::Save, Action::SaveAs, Action::Export,
-        Action::Quit, Action::TogglePreview, Action::OpenOptions, Action::OpenHelp,
+        Action::Quit, Action::TogglePreview, Action::ToggleWidgetAnimation,
+        Action::OpenOptions, Action::OpenHelp,
     ]
 }
 
@@ -296,6 +299,9 @@ pub struct Options {
     pub mouse_enabled: bool,
     /// Keep the palette search focused after picking a glyph.
     pub keep_search: bool,
+    /// Widgets with live motion (spinner, focused input caret) animate on the
+    /// canvas while editing. Off renders every widget statically.
+    pub animate_widgets: bool,
 }
 
 impl Default for Options {
@@ -305,6 +311,7 @@ impl Default for Options {
             confirm_quit: false,
             mouse_enabled: true,
             keep_search: false,
+            animate_widgets: true,
         }
     }
 }
@@ -323,6 +330,7 @@ impl Options {
             OptionRow { id: "confirm_quit", label: "confirm quit when clean", value: onoff(self.confirm_quit) },
             OptionRow { id: "mouse", label: "mouse enabled", value: onoff(self.mouse_enabled) },
             OptionRow { id: "keep_search", label: "keep search focused", value: onoff(self.keep_search) },
+            OptionRow { id: "animate_widgets", label: "animate widgets", value: onoff(self.animate_widgets) },
         ]
     }
 
@@ -333,17 +341,19 @@ impl Options {
             "confirm_quit" => self.confirm_quit = !self.confirm_quit,
             "mouse" => self.mouse_enabled = !self.mouse_enabled,
             "keep_search" => self.keep_search = !self.keep_search,
+            "animate_widgets" => self.animate_widgets = !self.animate_widgets,
             _ => {}
         }
     }
 
     fn to_text(&self) -> String {
         format!(
-            "wrap_cursor={}\nconfirm_quit={}\nmouse_enabled={}\nkeep_search={}\n",
+            "wrap_cursor={}\nconfirm_quit={}\nmouse_enabled={}\nkeep_search={}\nanimate_widgets={}\n",
             self.wrap_cursor as u8,
             self.confirm_quit as u8,
             self.mouse_enabled as u8,
             self.keep_search as u8,
+            self.animate_widgets as u8,
         )
     }
 
@@ -359,6 +369,7 @@ impl Options {
                 "confirm_quit" => o.confirm_quit = b(),
                 "mouse_enabled" => o.mouse_enabled = b(),
                 "keep_search" => o.keep_search = b(),
+                "animate_widgets" => o.animate_widgets = b(),
                 _ => {}
             }
         }
@@ -601,6 +612,7 @@ pub fn apply(app: &mut App, action: Action) -> bool {
         Action::Export => app.export_clipboard_text(),
         Action::Quit => app.request_quit(),
         Action::TogglePreview => app.toggle_preview(),
+        Action::ToggleWidgetAnimation => app.toggle_widget_animation(),
         Action::OpenOptions => app.open_options(),
         Action::OpenHelp => app.toggle_help(),
     }

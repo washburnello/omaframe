@@ -145,8 +145,10 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         app.expire_delete_arm();
         app.expire_copy_flash();
         app.expire_status();
-        // Poll (don't block) so the theme watcher gets a timeslice.
-        if poll(std::time::Duration::from_millis(250))? {
+        // Poll (don't block) so the theme watcher gets a timeslice; while the
+        // canvas animates, poll at the animation cadence instead of 250 ms.
+        let poll_ms = app.animation_poll_ms().unwrap_or(250);
+        if poll(std::time::Duration::from_millis(poll_ms))? {
             let ev = read()?;
             if let Some((w, h)) = event::dispatch(&mut app, term_area(tw, th), ev) {
                 tw = w;

@@ -16,13 +16,18 @@ use omaframe::theme;
 use omaframe::widgets;
 
 use crate::app::{App, StyleEditKind, WidgetsRow};
-use crate::ui::frame::{disp_w, paint_bar, panel_frame, tool_var, truncate_ellipsis, truncate_to};
+use crate::ui::frame::{
+    clip_spans, disp_w, divider_over_bar, draw_scrollbar, panel_frame, tool_var,
+    truncate_ellipsis, truncate_to, BarInk,
+};
 use crate::ui::geometry::{
-    clamp_scroll, contains, hit_bar, outer_of, scrollbar_geom, BarHit, LayoutAreas,
+    clamp_scroll, contains, hit_bar, outer_of, LayoutAreas, BarHit,
 };
 
 /// Style picker row (0), search row (1), divider (2), then the kind list.
 const LIST_TOP: u16 = 3;
+/// Slot panel readout rows (0-2), then its slot list.
+const SLOTS_HEADER_ROWS: u16 = 3;
 
 /// Which part of the style picker row a click hit.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -52,17 +57,16 @@ pub fn widgets_bar_total(app: &App) -> usize {
     app.widgets_rows().len()
 }
 
-/// Content width of the kind list (inner width minus the scrollbar column
-/// when visible). Shared by render and hit-testing.
-pub fn widgets_content_w(areas: &LayoutAreas, app: &App) -> usize {
-    let w = widgets_list_rect(areas).width as usize;
-    let gh = widgets_list_visible(areas);
-    let window = app.widgets_window(gh);
-    if scrollbar_geom(window.rows.len(), window.start, gh).is_some() {
-        w.saturating_sub(1)
-    } else {
-        w
-    }
+/// Content width of the kind list: the inner width minus the reserved
+/// scrollbar column. Shared by render and hit-testing.
+pub fn widgets_content_w(areas: &LayoutAreas, _app: &App) -> usize {
+    (widgets_list_rect(areas).width as usize).saturating_sub(1)
+}
+
+/// List offset the scrollbar draws from: the same normalized window start the
+/// renderer and the row map use.
+pub fn widgets_bar_start(areas: &LayoutAreas, app: &App) -> usize {
+    app.widgets_window(widgets_list_visible(areas)).start
 }
 
 /// Map a click in the Widgets panel's kind list to its kind key.
@@ -119,7 +123,7 @@ pub fn hit_widgets_bar(areas: &LayoutAreas, app: &App, col: u16, row: u16) -> Op
     hit_bar(
         widgets_list_rect(areas),
         widgets_bar_total(app),
-        app.widgets_scroll,
+        widgets_bar_start(areas, app),
         col,
         row,
     )
@@ -291,8 +295,7 @@ fn render_list(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) 
     let rows = window.rows;
     let scroll = window.start;
     let cw = widgets_content_w(areas, app);
-    let armed = app.pending_widget.as_deref();
-    let hovered = app.widgets_hover.as_deref();
+    let armed = app.pending_widget.as_deref();    let hovered = app.widgets_hover.as_deref();
     let kind_style = Style::default().fg(tool_var(t, "foreground"));
     let hover_style = Style::default().fg(tool_var(t, "selection"));
     let header_style = Style::default().fg(tool_var(t, "dark_foreground"));
@@ -303,14 +306,17 @@ fn render_list(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) 
     let mut dividers: Vec<u16> = Vec::new();
     if rows.is_empty() {
         lines.push(Line::from(Span::styled(
-            " no match",
+            truncate_to(" no match", cw),
             Style::default().fg(tool_var(t, "dark_foreground")),
         )));
     }
     let visible_rows = if rows.is_empty() { 0 } else { gh };
     for r in 0..visible_rows {
         let Some(row) = rows.get(scroll + r) else {
-            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                " ".repeat(cw),
+                Style::default(),
+            )));
             continue;
         };
         match row {
@@ -369,34 +375,18 @@ fn render_list(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) 
             }
         }
     }
-    let bar = scrollbar_geom(rows.len(), scroll, gh);
-    if bar.is_some() {
-        paint_bar(
-            &mut lines,
-            gh,
-            bar,
-            Style::default().fg(tool_var(t, "light_foreground")),
-            Style::default().fg(tool_var(t, "selection")),
-        );
-    }
     f.render_widget(Paragraph::new(lines), list);
-    // Entry dividers span the whole box, joining the side borders. They are
-    // painted after the bar, so a divider crosses its column.
+    // Entry dividers join the left border and stop at the scrollbar column;
+    // the bar paints over that cell last.
     let outer = outer_of(areas.widget_rows);
     if outer.width >= 2 {
         let edge = Style::default().fg(tool_var(t, "yellow"));
         let run = Style::default().fg(tool_var(t, "selection"));
         for y in dividers {
-            f.render_widget(
-                Paragraph::new(Line::from(vec![
-                    Span::styled("├", edge),
-                    Span::styled("─".repeat(outer.width.saturating_sub(2) as usize), run),
-                    Span::styled("┤", edge),
-                ])),
-                Rect::new(outer.x, y, outer.width, 1),
-            );
+            divider_over_bar(f, outer, y, cw, edge, run);
         }
     }
+    draw_scrollbar(f, list, rows.len(), scroll, &BarInk::panel(t));
 }
 
 /// One snippet row of `kind` rendered at `w × h` in `style`, resolved against
@@ -451,6 +441,38 @@ fn snippet_spans(
     spans
 }
 
+/// Inner rect of the slot panel's scrolling list, below the three readout
+/// rows.
+pub fn template_list_rect(areas: &LayoutAreas) -> Rect {
+    let top = SLOTS_HEADER_ROWS.min(areas.widget_rows.height);
+    Rect::new(
+        areas.widget_rows.x,
+        areas.widget_rows.y.saturating_add(top),
+        areas.widget_rows.width,
+        areas.widget_rows.height.saturating_sub(top),
+    )
+}
+
+/// Slot-panel scrollbar clicks over its list sub-rect.
+pub fn hit_template_bar(
+    areas: &LayoutAreas,
+    app: &App,
+    col: u16,
+    row: u16,
+) -> Option<BarHit> {
+    let (rect, total, scroll) = template_bar(areas, app);
+    hit_bar(rect, total, scroll, col, row)
+}
+
+/// Bar rect, total slot rows and scroll offset of the slot panel's list.
+pub fn template_bar(areas: &LayoutAreas, app: &App) -> (Rect, usize, usize) {
+    (
+        template_list_rect(areas),
+        app.template_slot_rows().len(),
+        app.template_scroll,
+    )
+}
+
 /// Template mode's box: the cell under the pointer/cursor on a sample, and
 /// the sample's slot list. Read-only — the canvas is the editor while a
 /// template is open.
@@ -462,6 +484,7 @@ pub(crate) fn render_slots(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &th
         return;
     }
     panel_frame(f, outer, "Slots", false, t);
+    let cw = w.saturating_sub(1);
     let accent = Style::default()
         .fg(tool_var(t, "accent"))
         .add_modifier(Modifier::BOLD);
@@ -479,18 +502,18 @@ pub(crate) fn render_slots(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &th
     // Row 0: the sample under the pointer (or the first one).
     let (title, count) = match sample {
         Some(sample) => (
-            truncate_ellipsis(&format!(" {}", sample.kind), w.saturating_sub(4)),
+            truncate_ellipsis(&format!(" {}", sample.kind), cw.saturating_sub(4)),
             format!("{} ", app.template_slot_rows().len()),
         ),
-        None => (truncate_ellipsis(&format!(" {style_name}"), w.saturating_sub(4)), String::new()),
+        None => (truncate_ellipsis(&format!(" {style_name}"), cw.saturating_sub(4)), String::new()),
     };
     let used = disp_w(&title);
-    let count = if used + disp_w(&count) <= w {
+    let count = if used + disp_w(&count) <= cw {
         count
     } else {
         String::new()
     };
-    let pad = w.saturating_sub(used + disp_w(&count));
+    let pad = cw.saturating_sub(used + disp_w(&count));
     lines.push(Line::from(vec![
         Span::styled(title, accent),
         Span::styled(" ".repeat(pad), Style::default()),
@@ -501,7 +524,7 @@ pub(crate) fn render_slots(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &th
     match &readout {
         Some(readout) if readout.slot.is_some() => {
             slot_line.push(Span::styled(
-                truncate_to(&readout.slot.clone().unwrap(), w.saturating_sub(1)),
+                truncate_to(&readout.slot.clone().unwrap(), cw.saturating_sub(1)),
                 value,
             ));
         }
@@ -510,7 +533,7 @@ pub(crate) fn render_slots(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &th
         }
         None => {
             slot_line.push(Span::styled(
-                truncate_to("move over a sample", w.saturating_sub(1)),
+                truncate_to("move over a sample", cw.saturating_sub(1)),
                 dim,
             ));
         }
@@ -528,15 +551,19 @@ pub(crate) fn render_slots(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &th
             role_line.push(Span::styled(truncate_to(bg, 5), body));
         }
     }
+    clip_spans(&mut role_line, cw);
     lines.push(Line::from(role_line));
     // Remaining rows: the sample's slot list (its current glyph + slot).
-    let list_h = gh.saturating_sub(3);
+    let list_h = gh.saturating_sub(SLOTS_HEADER_ROWS as usize);
     let rows = app.template_slot_rows();
     let scroll = clamp_scroll(app.template_scroll, rows.len(), list_h);
     let hovered = readout.as_ref().and_then(|r| r.slot.clone());
     for r in 0..list_h {
         let Some((slot, glyph, role)) = rows.get(scroll + r) else {
-            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                " ".repeat(cw),
+                Style::default(),
+            )));
             continue;
         };
         let compact = slot.strip_prefix("border.").unwrap_or(slot);
@@ -545,13 +572,13 @@ pub(crate) fn render_slots(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &th
         // slot falls back to its last segment (`tl`) to keep the role.
         let tail = compact.rsplit('.').next().unwrap_or(compact);
         let mut left = format!(" {glyph} {compact}");
-        if disp_w(&left) + 1 + disp_w(&role) > w {
+        if disp_w(&left) + 1 + disp_w(&role) > cw {
             let shorter = format!(" {glyph} {tail}");
-            if disp_w(&shorter) + 1 + disp_w(&role) <= w {
+            if disp_w(&shorter) + 1 + disp_w(&role) <= cw {
                 left = shorter;
             }
         }
-        let show_role = disp_w(&left) + 1 + disp_w(&role) <= w;
+        let show_role = disp_w(&left) + 1 + disp_w(&role) <= cw;
         let name_style = if hovered.as_deref() == Some(slot.as_str()) {
             accent
         } else {
@@ -560,18 +587,25 @@ pub(crate) fn render_slots(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &th
         let mut spans = vec![Span::styled(left.clone(), name_style)];
         let mut used = disp_w(&left);
         if show_role {
-            let pad = w.saturating_sub(used + disp_w(&role));
+            let pad = cw.saturating_sub(used + disp_w(&role));
             spans.push(Span::styled(" ".repeat(pad), Style::default()));
             used += pad;
             spans.push(Span::styled(role.clone(), dim));
             used += disp_w(&role);
         }
-        if used < w {
-            spans.push(Span::styled(" ".repeat(w - used), Style::default()));
+        if used < cw {
+            spans.push(Span::styled(" ".repeat(cw - used), Style::default()));
         }
         lines.push(Line::from(spans));
     }
     f.render_widget(Paragraph::new(lines), areas.widget_rows);
+    draw_scrollbar(
+        f,
+        template_list_rect(areas),
+        rows.len(),
+        scroll,
+        &BarInk::panel(t),
+    );
 }
 
 #[cfg(test)]

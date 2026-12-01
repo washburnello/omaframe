@@ -220,6 +220,7 @@ These have no bare key; use `Ctrl-K`, the rail, or the palette panel:
 - edit widget style, duplicate / rename / delete style, update widget styles
   from library
 - layer add / delete / rename / visibility
+- toggle widget animation (same switch as the Options row)
 - file and preview actions
 
 ## Workflows
@@ -312,6 +313,7 @@ immediately.
 | confirm quit when clean | always show Save/Discard/Cancel on quit |
 | mouse enabled | process mouse events (keyboard unaffected) |
 | keep search focused | stay in palette search after picking a glyph |
+| animate widgets | cycle `spinner` frames and blink a focused `input` caret on the canvas |
 
 ## Command palette
 

@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use omaframe::draw;
 use omaframe::model::{Document, Ent, History, Layer, PaintColor, Rect, Sel};
-use omaframe::widgets::StyleLibrary;
+use omaframe::widgets::{Anim, StyleLibrary};
 
 use crate::keys::{CommandPalette, Options};
 // Re-exported so every item keeps its `crate::app::…` path for sibling modules.
@@ -75,6 +75,8 @@ pub enum ScrollBar {
     Palette,
     Layers,
     Widgets,
+    Builder,
+    Template,
     Dialog,
 }
 
@@ -90,9 +92,10 @@ pub struct ScrollDrag {
     pub tr0: usize,
 }
 
-/// Cache key: history generation, live widget previews, and the style
-/// library generation (a reload can retint every widget).
-type OverlayKey = (u64, Vec<(u32, Rect)>, u64);
+/// Cache key: history generation, live widget previews, the style library
+/// generation (a reload can retint every widget) and the animation phase
+/// (`None` while nothing moves, so a static document never rebuilds).
+type OverlayKey = (u64, Vec<(u32, Rect)>, u64, Option<u64>);
 
 /// Derived widget overlays, cached on the history generation and the live
 /// widget previews. Rendering only: never saved, never a source of truth.
@@ -103,17 +106,21 @@ pub struct OverlayCache {
 }
 
 impl OverlayCache {
+    #[allow(clippy::too_many_arguments)]
     fn get(
         &self,
         generation: u64,
         style_generation: u64,
         preview: &[(u32, Rect)],
+        phase: Option<u64>,
+        anim: Option<Anim>,
         doc: &Document,
         styles: &StyleLibrary,
     ) -> std::cell::Ref<'_, Vec<Layer>> {
-        let key = Some((generation, preview.to_vec(), style_generation));
+        let key = Some((generation, preview.to_vec(), style_generation, phase));
         if *self.key.borrow() != key {
-            *self.layers.borrow_mut() = omaframe::widgets::render_with_library(doc, styles, preview);
+            *self.layers.borrow_mut() =
+                omaframe::widgets::render_with_library_anim(doc, styles, preview, anim);
             *self.key.borrow_mut() = key;
         }
         self.layers.borrow()
@@ -301,6 +308,8 @@ pub struct App {
     gesture_sel: Sel,
     /// User options (panel toggles), persisted on change.
     pub options: Options,
+    /// Session start: the origin of the widget animation clock. View-only.
+    anim_start: Instant,
     /// Command-palette overlay (`Ctrl-K` / `:` in vim).
     pub command: Option<CommandPalette>,
     /// Options overlay (`Ctrl-,`).
@@ -405,6 +414,7 @@ impl App {
             hover_on_canvas: true,
             gesture_sel: Sel::None,
             options: Options::load(),
+            anim_start: Instant::now(),
             command: None,
             options_open: false,
             options_sel: 0,
@@ -453,13 +463,22 @@ impl App {
         Some((self.status_msg.as_str(), self.status_kind == StatusKind::Error))
     }
 
-    /// Derived widget art per layer, cached on the history generation and
-    /// the style-library generation.
+    /// Derived widget art per layer, cached on the history generation, the
+    /// style-library generation and (while widgets animate) the animation
+    /// phase. `spinner` and a focused `input` caret move on this path; every
+    /// static reader (export, clipboard, flatten, pick) uses
+    /// [`Self::styled_overlays`] instead.
     pub fn widget_overlays(&self) -> std::cell::Ref<'_, Vec<Layer>> {
+        let (phase, anim) = match self.animation_clock() {
+            Some((phase, anim, _)) => (Some(phase), Some(anim)),
+            None => (None, None),
+        };
         self.overlay_cache.get(
             self.history.generation(),
             self.style_generation,
             &self.widget_preview,
+            phase,
+            anim,
             &self.doc,
             &self.styles,
         )
@@ -469,6 +488,43 @@ impl App {
     /// picks, copy and flatten).
     pub fn styled_overlays(&self) -> Vec<Layer> {
         omaframe::widgets::render_with_library(&self.doc, &self.styles, &[])
+    }
+
+    /// Live canvas animation: the clock, the phase the overlay cache keys on
+    /// and the step it came from, or `None` when the option is off or no
+    /// widget on a visible layer moves. The phase is the clock divided by the
+    /// fastest moving kind's step, so the cache rebuilds once per visible
+    /// step, never per frame.
+    fn animation_clock(&self) -> Option<(u64, Anim, u64)> {
+        if !self.options.animate_widgets {
+            return None;
+        }
+        let step = omaframe::widgets::document_animation_step(&self.doc)?;
+        let now_ms = self.anim_start.elapsed().as_millis() as u64;
+        Some((now_ms / step, Anim { now_ms }, step))
+    }
+
+    /// Event-loop poll timeout while the canvas animates, `None` for the idle
+    /// 250 ms poll. It tracks the fastest moving kind's step (capped so a slow
+    /// caret blink still flips soon after its boundary), and only moving
+    /// widgets shorten it, so a static document never wakes between events.
+    pub fn animation_poll_ms(&self) -> Option<u64> {
+        self.animation_clock()
+            .map(|(_, _, step)| step.clamp(16, 120))
+    }
+
+    /// Flip live widget animation (the palette twin of the Options row) and
+    /// persist it with the rest of the options.
+    pub fn toggle_widget_animation(&mut self) {
+        self.options.animate_widgets = !self.options.animate_widgets;
+        if !cfg!(test) {
+            self.options.save();
+        }
+        if self.options.animate_widgets {
+            self.set_status("widget animation on");
+        } else {
+            self.set_status("widget animation off · widgets render statically");
+        }
     }
 
     /// Hover hint for the status line, only while nothing else is showing

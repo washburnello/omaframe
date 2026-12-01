@@ -13,10 +13,10 @@ use omaframe::theme;
 
 use crate::app::{App, LayerHit};
 use crate::ui::frame::{
-    disp_w, draw_box, paint_bar, tool_var, tools_bottom, tools_top, truncate_to,
+    disp_w, draw_box, draw_scrollbar, tool_var, tools_bottom, tools_top, truncate_to, BarInk,
 };
 use crate::ui::geometry::{
-    clamp_scroll, contains, hit_bar, outer_of, scrollbar_geom, BarHit, LayoutAreas,
+    clamp_scroll, contains, hit_bar, outer_of, BarHit, LayoutAreas,
 };
 
 /// Map a click in the Layers panel: content row 0 is `~add_layer~`, then one
@@ -101,17 +101,11 @@ pub fn over_layers(areas: &LayoutAreas, col: u16, row: u16) -> bool {
     contains(areas.layer_rows, col, row)
 }
 
-/// Content width of the Layers panel (inner width minus the scrollbar column
-/// when visible). Shared by render and hit-testing so the delete-x column
+/// Content width of the Layers panel: the inner width minus the reserved
+/// scrollbar column. Shared by render and hit-testing so the delete-x column
 /// agrees with what is drawn.
-pub fn layers_content_w(areas: &LayoutAreas, n_layers: usize) -> usize {
-    let w = areas.layer_rows.width as usize;
-    let gh = areas.layer_rows.height as usize;
-    if scrollbar_geom(1 + n_layers, 0, gh).is_some() {
-        w.saturating_sub(1)
-    } else {
-        w
-    }
+pub fn layers_content_w(areas: &LayoutAreas, _n_layers: usize) -> usize {
+    (areas.layer_rows.width as usize).saturating_sub(1)
 }
 
 /// Layers title with the reorder arrows: `╭─┐Layers┌───┐↑ ↓┌─╮`. Each arrow's
@@ -160,12 +154,10 @@ pub(crate) fn render_layers_panel(f: &mut Frame, areas: &LayoutAreas, app: &App,
         tools_bottom(w, t),
     );
     let n = app.doc.layers.len();
-    // Content width reserves the scrollbar column when visible (same
-    // rule as the colors panel: overflow only).
+    // Content width reserves the scrollbar column on every row.
     let total_rows = 1 + n;
     let gh = areas.layer_rows.height as usize;
     let cw = layers_content_w(areas, n);
-    let bar_here = cw < w;
     // The delete x sits two cells before the content end: `x ␣ ┃`.
     let del_off = cw.saturating_sub(2);
     // Scroll window over the 1+n content rows (add row is content 0);
@@ -192,7 +184,7 @@ pub(crate) fn render_layers_panel(f: &mut Frame, areas: &LayoutAreas, app: &App,
         }
         let lr = c - 1;
         if lr >= n {
-            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(" ".repeat(cw), Style::default())));
             continue;
         }
         let idx = n - 1 - lr;
@@ -306,16 +298,8 @@ pub(crate) fn render_layers_panel(f: &mut Frame, areas: &LayoutAreas, app: &App,
         }
         lines.push(Line::from(spans));
     }
-    if bar_here {
-        paint_bar(
-            &mut lines,
-            gh,
-            scrollbar_geom(total_rows, scroll, gh),
-            Style::default().fg(tool_var(t, "light_foreground")),
-            Style::default().fg(tool_var(t, "selection")),
-        );
-    }
     f.render_widget(Paragraph::new(lines), areas.layer_rows);
+    draw_scrollbar(f, areas.layer_rows, total_rows, scroll, &BarInk::panel(t));
 }
 
 #[cfg(test)]

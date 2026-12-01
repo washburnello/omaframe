@@ -12,8 +12,12 @@ use ratatui::{
 use omaframe::theme;
 
 use crate::app::{App, GLYPH_CATEGORIES, GLYPH_TAB, PALETTE_TABS};
-use crate::ui::frame::{bar_cell, disp_w, panel_frame, tool_var, truncate_ellipsis};
-use crate::ui::geometry::{clamp_scroll, contains, frame_around, scrollbar_geom, LayoutAreas};
+use crate::ui::frame::{
+    disp_w, draw_scrollbar, panel_frame, tool_var, truncate_ellipsis, truncate_to, BarInk,
+};
+use crate::ui::geometry::{
+    clamp_scroll, contains, frame_around, hit_bar, BarHit, LayoutAreas,
+};
 
 /// Map a click in the 2×2 tab grid: row 0 → Basic | Blocks, row 1 →
 /// Symbols | Glyphs. The midpoint splits each row's halves.
@@ -52,21 +56,13 @@ pub fn palette_grid_cols(areas: &LayoutAreas) -> usize {
     ((areas.palette_grid.width.saturating_sub(2) / 2).max(1)) as usize
 }
 
-/// Palette scroll clamped to the visible window.
-fn palette_scroll_clamped(areas: &LayoutAreas, app: &App) -> usize {
+/// Palette scroll clamped to the visible window. The bar draws and hit-tests
+/// this same offset.
+pub(crate) fn palette_scroll_clamped(areas: &LayoutAreas, app: &App) -> usize {
     let gh = areas.palette_grid.height as usize;
     let cols = palette_grid_cols(areas).max(1);
     let rows = app.palette_visible().len().div_ceil(cols);
     clamp_scroll(app.palette_scroll, rows, gh)
-}
-
-/// `(thumb_start, thumb_len)` for the palette grid, in track rows. `None`
-/// when the grid fits or there is no room for a bar (`gh < 3`).
-fn palette_bar_geom(areas: &LayoutAreas, app: &App) -> Option<(usize, usize)> {
-    let gh = areas.palette_grid.height as usize;
-    let cols = palette_grid_cols(areas).max(1);
-    let rows = app.palette_visible().len().div_ceil(cols);
-    scrollbar_geom(rows, palette_scroll_clamped(areas, app), gh)
 }
 
 /// Whether more rows exist above/below the visible window. Render and
@@ -82,14 +78,18 @@ pub fn palette_scroll_hint(areas: &LayoutAreas, app: &App) -> (bool, bool) {
     (scroll > 0, (scroll + gh) * cols < len)
 }
 
-/// Map a click on the palette scrollbar to its direction (`-1` up, `+1`
-/// down). Callers must consult this before [`hit_palette_grid`]: the bar owns
-/// its cells. With room for the bar (`gh >= 3`) the reserved last column
-/// scrolls: `▲` up, `▼` down, a track click steps toward the click. The thumb
-/// is a miss (see [`bar_thumb_grab`]). Without room, the last slot of the
-/// first and last row act as arrows; on a single-row grid up wins because
-/// there is only one slot.
-pub fn hit_palette_scroll(areas: &LayoutAreas, app: &App, col: u16, row: u16) -> Option<i32> {
+/// Map a click on the palette scrollbar to a [`BarHit`]. Callers must consult
+/// this before [`hit_palette_grid`]: the bar owns its column. With room for
+/// the bar (`gh >= 2`) the reserved last column is the shared bar (`▲` up,
+/// `▼` down, a track click reports its row, a fitting grid has no target).
+/// Without room, the last slot of the first/last row acts as the arrow; on a
+/// single-row grid up wins because there is only one slot.
+pub fn hit_palette_scroll(
+    areas: &LayoutAreas,
+    app: &App,
+    col: u16,
+    row: u16,
+) -> Option<BarHit> {
     if !contains(areas.palette_grid, col, row) {
         return None;
     }
@@ -97,22 +97,16 @@ pub fn hit_palette_scroll(areas: &LayoutAreas, app: &App, col: u16, row: u16) ->
     if gh == 0 {
         return None;
     }
-    let rel_row = (row - areas.palette_grid.y) as usize;
-    if let Some((tstart, tlen)) = palette_bar_geom(areas, app) {
-        if col != areas.palette_grid.x + areas.palette_grid.width.saturating_sub(1) {
-            return None;
-        }
-        if rel_row == 0 {
-            return Some(-1);
-        }
-        if rel_row + 1 == gh {
-            return Some(1);
-        }
-        let tr = rel_row - 1;
-        if tr >= tstart && tr < tstart + tlen {
-            return None;
-        }
-        return Some(if tr < tstart { -1 } else { 1 });
+    if gh >= 2 {
+        let cols = palette_grid_cols(areas).max(1);
+        let rows = app.palette_visible().len().div_ceil(cols);
+        return hit_bar(
+            areas.palette_grid,
+            rows,
+            palette_scroll_clamped(areas, app),
+            col,
+            row,
+        );
     }
     let (up, down) = palette_scroll_hint(areas, app);
     if !up && !down {
@@ -127,11 +121,12 @@ pub fn hit_palette_scroll(areas: &LayoutAreas, app: &App, col: u16, row: u16) ->
     if rel_col + 1 != cols {
         return None;
     }
+    let rel_row = (row - areas.palette_grid.y) as usize;
     if up && rel_row == 0 {
-        return Some(-1);
+        return Some(BarHit::Up);
     }
-    if down && rel_row == gh - 1 && !(gh == 1 && up) {
-        return Some(1);
+    if down && rel_row == gh - 1 {
+        return Some(BarHit::Down);
     }
     None
 }
@@ -144,9 +139,8 @@ pub fn hit_palette_grid(areas: &LayoutAreas, app: &App, col: u16, row: u16) -> O
     }
     let cols = palette_grid_cols(areas);
     let items = app.palette_visible();
-    // The bar owns the last column whenever there is room for its ends.
-    let gh = areas.palette_grid.height as usize;
-    if gh >= 2 && col == areas.palette_grid.x + areas.palette_grid.width.saturating_sub(1) {
+    // The reserved last column belongs to the bar.
+    if col + 1 >= areas.palette_grid.x + areas.palette_grid.width {
         return None;
     }
     // The 1-cell left pad never picks.
@@ -312,10 +306,7 @@ pub(crate) fn render_palette(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &
     let scroll = palette_scroll_clamped(areas, app);
     let (up, down) = palette_scroll_hint(areas, app);
     let down_row_only = down && !(gh == 1 && up);
-    let bar = palette_bar_geom(areas, app);
-    // Scrollbar roles, same as the colors/layers panels.
     let bar_on = Style::default().fg(tool_var(t, "light_foreground"));
-    let bar_off = Style::default().fg(tool_var(t, "selection"));
     let no_match_style = Style::default().fg(tool_var(t, "dark_foreground"));
     let item_style = Style::default().fg(tool_var(t, "foreground"));
     // Selected char: accent block, like the active tool-rail row.
@@ -323,17 +314,25 @@ pub(crate) fn render_palette(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &
         .bg(t.accent)
         .fg(tool_var(t, "background"))
         .add_modifier(Modifier::BOLD);
+    // With room for the bar the last column is reserved on every row.
+    let cw = if gh >= 2 { gw.saturating_sub(1) } else { gw };
     let mut lines: Vec<Line> = Vec::new();
     for r in 0..gh {
         if no_match && r == 0 {
-            lines.push(Line::from(vec![Span::styled(" no match", no_match_style)]));
+            let text = truncate_to(" no match", cw);
+            let mut spans = vec![Span::styled(text.clone(), no_match_style)];
+            let pad = cw.saturating_sub(disp_w(&text));
+            if pad > 0 {
+                spans.push(Span::styled(" ".repeat(pad), Style::default()));
+            }
+            lines.push(Line::from(spans));
             continue;
         }
         let mut spans: Vec<Span> = Vec::new();
         spans.push(Span::styled(" ", item_style));
         let mut used = 1usize;
         if gh >= 2 {
-            // Persistent bar: content slots, padding, then the bar cell.
+            // Content slots, padding to the reserved bar column.
             for c in 0..cols {
                 let idx = (scroll + r) * cols + c;
                 if idx >= items.len() {
@@ -347,14 +346,6 @@ pub(crate) fn render_palette(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &
                 // Each char in a 2-wide cell so clicks map 1:1.
                 spans.push(Span::styled(format!("{:<2}", items[idx]), style));
                 used += 2;
-            }
-            while used + 1 < gw {
-                spans.push(Span::styled(" ", item_style));
-                used += 1;
-            }
-            let (cell, active) = bar_cell(r, gh, bar);
-            if gw > 0 {
-                spans.push(Span::styled(cell, if active { bar_on } else { bar_off }));
             }
         } else {
             // No room for a bar: last-slot arrows when hinted.
@@ -381,9 +372,25 @@ pub(crate) fn render_palette(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &
                 spans.push(Span::styled(format!("{:<2}", items[idx]), style));
             }
         }
+        if gh >= 2 {
+            while used < cw {
+                spans.push(Span::styled(" ", item_style));
+                used += 1;
+            }
+        }
         lines.push(Line::from(spans));
     }
     f.render_widget(Paragraph::new(lines), areas.palette_grid);
+    if gh >= 2 {
+        let bar_rows = items.len().div_ceil(cols.max(1));
+        draw_scrollbar(
+            f,
+            areas.palette_grid,
+            bar_rows,
+            scroll,
+            &BarInk::panel(t),
+        );
+    }
     if areas.palette_name.height > 0 {
         let nw = areas.palette_name.width as usize;
         let title = crate::app::glyph_title(&app.ch);
@@ -402,7 +409,7 @@ pub(crate) fn render_palette(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &
 mod tests {
     use super::*;
 
-    use crate::ui::geometry::compute_layout_mode;
+    use crate::ui::geometry::{compute_layout_mode, BarHit};
     use crate::ui::test_support::{
         harness, render_to_buf, render_to_buf_sized, screen_text,
     };
@@ -456,7 +463,6 @@ mod tests {
         assert!(gh >= 3, "tall grid fits a bar");
         let cols = palette_grid_cols(&areas);
         let len = app.palette_visible().len();
-        assert!(palette_bar_geom(&areas, &app).is_some(), "bar on overflow");
         let bar_x = areas.palette_grid.x + areas.palette_grid.width - 1;
         let first_y = areas.palette_grid.y;
         let last_y = first_y + areas.palette_grid.height - 1;
@@ -464,11 +470,20 @@ mod tests {
         assert_eq!(buf[(bar_x, first_y)].symbol(), "▲");
         assert_eq!(buf[(bar_x, last_y)].symbol(), "▼");
         assert_eq!(buf[(bar_x, first_y + 1)].symbol(), "┃", "thumb at top");
-        // Ends step, the thumb is inert, the track steps toward the click.
-        assert_eq!(hit_palette_scroll(&areas, &app, bar_x, first_y), Some(-1));
-        assert_eq!(hit_palette_scroll(&areas, &app, bar_x, last_y), Some(1));
+        // Ends step, the thumb is inert, a track click reports its row.
+        assert_eq!(
+            hit_palette_scroll(&areas, &app, bar_x, first_y),
+            Some(BarHit::Up)
+        );
+        assert_eq!(
+            hit_palette_scroll(&areas, &app, bar_x, last_y),
+            Some(BarHit::Down)
+        );
         assert_eq!(hit_palette_scroll(&areas, &app, bar_x, first_y + 1), None);
-        assert_eq!(hit_palette_scroll(&areas, &app, bar_x, last_y - 1), Some(1));
+        assert!(matches!(
+            hit_palette_scroll(&areas, &app, bar_x, last_y - 1),
+            Some(BarHit::Jump(_))
+        ));
         // Every content cell maps back to its item, past the left pad; the
         // bar column never picks.
         assert_eq!(hit_palette_grid(&areas, &app, bar_x, first_y + 1), None);
@@ -501,7 +516,7 @@ mod tests {
         assert_eq!(buf[(bar_x, first_y + 1)].symbol(), "│", "track above");
         assert_eq!(
             hit_palette_scroll(&areas, &app, bar_x, first_y + 1),
-            Some(-1)
+            Some(BarHit::Jump(0))
         );
     }
 

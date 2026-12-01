@@ -11,7 +11,7 @@ use crate::widgets::RenderCtx;
 fn render_fill_input(ctx: &RenderCtx, buf: &mut CellBuf) {
     let value = ctx.text("value");
     let placeholder = ctx.text("placeholder");
-    let caret = if ctx.flag("cursor") {
+    let caret = if ctx.flag("cursor") && ctx.caret_on(ctx.flag("focused")) {
         ctx.glyph("input.cursor")
     } else {
         ""
@@ -59,8 +59,9 @@ fn render_fill_input(ctx: &RenderCtx, buf: &mut CellBuf) {
 pub(crate) fn render_input(ctx: &RenderCtx, buf: &mut CellBuf) {
     let value = ctx.text("value");
     let placeholder = ctx.text("placeholder");
-    let cursor = ctx.flag("cursor");
     let focused = ctx.flag("focused");
+    // A focused field's caret blinks on the canvas; static renders show it.
+    let cursor = ctx.flag("cursor") && ctx.caret_on(focused);
     let style = ctx.text("style");
     let caret = if cursor {
         ctx.glyph("input.cursor")
@@ -414,7 +415,8 @@ pub(crate) fn render_sparkline(ctx: &RenderCtx, buf: &mut CellBuf) {
 }
 
 pub(crate) fn render_spinner(ctx: &RenderCtx, buf: &mut CellBuf) {
-    let slot = match ctx.text("preset") {
+    let preset = ctx.text("preset");
+    let slot = match preset {
         "dots" => "spinner.dots",
         "line" => "spinner.line",
         "arc" => "spinner.arc",
@@ -424,7 +426,12 @@ pub(crate) fn render_spinner(ctx: &RenderCtx, buf: &mut CellBuf) {
     if frames.is_empty() {
         return;
     }
-    let frame = ctx.int("frame").max(0) as usize % frames.len();
+    let stored = ctx.int("frame").max(0) as usize % frames.len();
+    // Live: fold the clock into the stored frame; static: that frame as-is.
+    let frame = match ctx.anim_step(crate::widgets::spinner_interval_ms(preset)) {
+        Some(step) => (stored + step as usize) % frames.len(),
+        None => stored,
+    };
     let mut x = buf.glyph_token(0, 0, &frames[frame].to_string(), slot, ctx, "accent");
     let label = ctx.text("label");
     if !label.is_empty() && x < ctx.w {

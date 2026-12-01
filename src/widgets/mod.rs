@@ -45,6 +45,64 @@ pub use style::{StyleDef, StyleLibrary, StyleSource, BUILTIN_STYLE};
 /// or runaway resize can never allocate a `256×256`-plus cell vec.
 pub const MAX_BAKE_DIM: u32 = 256;
 
+/// Live render clock: elapsed milliseconds since the app opened. View-only —
+/// never stored, never part of the document, an export or an undo entry.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Anim {
+    pub now_ms: u64,
+}
+
+/// Input caret blink half-period (ms).
+pub const CARET_BLINK_MS: u64 = 530;
+
+/// Spinner glyph advance per preset (ms): braille is the densest cycle, arc
+/// the slowest.
+pub(super) fn spinner_interval_ms(preset: &str) -> u64 {
+    match preset {
+        "dots" | "line" => 100,
+        "arc" => 120,
+        _ => 80,
+    }
+}
+
+/// True when this input's render actually paints the caret: a placeholder
+/// hides it in every style but `fill`, so such a field would tick without
+/// changing.
+fn input_paints_caret(widget: &WidgetInstance) -> bool {
+    if widget.text("style").unwrap_or("fill") == "fill" {
+        return true;
+    }
+    widget.text("value").is_some_and(|v| !v.is_empty())
+}
+
+/// Live motion step of one widget (ms): the spinner's glyph interval, or the
+/// caret blink half-period for a focused input that shows a cursor. `None`
+/// for every kind that renders the same at every instant.
+pub fn animation_step_ms(widget: &WidgetInstance) -> Option<u64> {
+    match widget.kind.as_str() {
+        "spinner" => Some(spinner_interval_ms(widget.text("preset").unwrap_or(""))),
+        "input"
+            if widget.flag("cursor").unwrap_or(false)
+                && widget.flag("focused").unwrap_or(false)
+                && input_paints_caret(widget) =>
+        {
+            Some(CARET_BLINK_MS)
+        }
+        _ => None,
+    }
+}
+
+/// Fastest live motion among the widgets on visible layers (ms), or `None`
+/// when the document renders the same at every instant. Hidden layers do not
+/// tick: their art never reaches the screen.
+pub fn document_animation_step(doc: &Document) -> Option<u64> {
+    doc.widgets
+        .iter()
+        .filter(|w| doc.layers.get(w.layer).is_some_and(|l| l.visible))
+        .filter_map(animation_step_ms)
+        .min()
+}
+
 /// Cell output of one render function.
 pub type RenderFn = fn(&RenderCtx, &mut CellBuf);
 
@@ -68,6 +126,9 @@ pub struct RenderCtx<'a> {
     pub kind: &'static str,
     pub w: usize,
     pub h: usize,
+    /// Live clock on the canvas path; `None` for every static render (export,
+    /// clipboard, flatten, pick).
+    pub anim: Option<Anim>,
     props: &'a BTreeMap<String, PropValue>,
     roles: &'a BTreeMap<String, String>,
     skin: &'a Skin,
@@ -100,6 +161,21 @@ impl RenderCtx<'_> {
             .get(key)
             .and_then(PropValue::as_list)
             .unwrap_or(EMPTY)
+    }
+
+    /// Steps elapsed at one glyph interval, or `None` while static. Renderers
+    /// fold this into their stored frame so exports keep that frame.
+    pub fn anim_step(&self, interval_ms: u64) -> Option<u64> {
+        self.anim.map(|a| a.now_ms / interval_ms.max(1))
+    }
+
+    /// Input caret visibility: always on while static or unfocused, blinking
+    /// at [`CARET_BLINK_MS`] while a focused field animates.
+    pub fn caret_on(&self, focused: bool) -> bool {
+        match self.anim_step(CARET_BLINK_MS) {
+            Some(step) => !focused || step % 2 == 0,
+            None => true,
+        }
     }
 
     pub fn glyph(&self, slot: &str) -> &str {
@@ -675,6 +751,7 @@ pub fn cells_with_prov(
         kind: entry.key,
         w: w.clamp(1, MAX_BAKE_DIM) as usize,
         h: h.clamp(1, MAX_BAKE_DIM) as usize,
+        anim: None,
         props: &props,
         roles: &BTreeMap::new(),
         skin,
@@ -698,6 +775,16 @@ pub fn widget_cells_with(widget: &WidgetInstance, source: StyleSource<'_>) -> Ve
 
 /// [`widget_cells`] with an explicit style and the instance's role overrides.
 pub fn widget_cells_styled(widget: &WidgetInstance, style: &Style) -> Vec<((i32, i32), Cell)> {
+    widget_cells_styled_anim(widget, style, None)
+}
+
+/// [`widget_cells_styled`] with a live clock. Only animated kinds look
+/// different; every other kind renders exactly as the static path.
+pub fn widget_cells_styled_anim(
+    widget: &WidgetInstance,
+    style: &Style,
+    anim: Option<Anim>,
+) -> Vec<((i32, i32), Cell)> {
     if style.freeform(&widget.kind).is_some() {
         let (w, h) = (widget.rect.w, widget.rect.h);
         return cells_for_style(&widget.kind, w, h, &widget.props, style)
@@ -724,6 +811,7 @@ pub fn widget_cells_styled(widget: &WidgetInstance, style: &Style) -> Vec<((i32,
         kind: entry.key,
         w: widget.rect.w.clamp(1, MAX_BAKE_DIM) as usize,
         h: widget.rect.h.clamp(1, MAX_BAKE_DIM) as usize,
+        anim,
         props: &props,
         roles: &widget.roles,
         skin,
@@ -772,13 +860,25 @@ pub fn render_with_library(
     library: &StyleLibrary,
     preview: &[(u32, Rect)],
 ) -> Vec<Layer> {
-    render_with_source(
+    render_with_library_anim(doc, library, preview, None)
+}
+
+/// [`render_with_library`] with a live clock, for the canvas overlay cache.
+/// Exports, clipboard, flatten and picks stay on the static path.
+pub fn render_with_library_anim(
+    doc: &Document,
+    library: &StyleLibrary,
+    preview: &[(u32, Rect)],
+    anim: Option<Anim>,
+) -> Vec<Layer> {
+    render_with_source_anim(
         doc,
         StyleSource {
             embedded: &doc.styles,
             library: Some(library),
         },
         preview,
+        anim,
     )
 }
 
@@ -802,6 +902,16 @@ pub fn render_with_source(
     source: StyleSource<'_>,
     preview: &[(u32, Rect)],
 ) -> Vec<Layer> {
+    render_with_source_anim(doc, source, preview, None)
+}
+
+/// [`render_with_source`] with a live clock.
+pub fn render_with_source_anim(
+    doc: &Document,
+    source: StyleSource<'_>,
+    preview: &[(u32, Rect)],
+    anim: Option<Anim>,
+) -> Vec<Layer> {
     let mut layers = vec![Layer::new(); doc.layers.len()];
     for widget in &doc.widgets {
         let rect = preview
@@ -815,7 +925,9 @@ pub fn render_with_source(
             rect,
             ..widget.clone()
         };
-        for ((x, y), cell) in widget_cells_styled(&preview_widget, source.for_widget(widget)) {
+        for ((x, y), cell) in
+            widget_cells_styled_anim(&preview_widget, source.for_widget(widget), anim)
+        {
             target.set(x, y, cell);
         }
     }

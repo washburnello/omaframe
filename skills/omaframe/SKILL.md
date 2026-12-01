@@ -142,6 +142,11 @@ their `{x, y, w, h}` or change `props`; do not add their art to `layers`.
 - **Recolor** = change `fg` (or `bg`) in place. Coordinates and `ch`
   stay identical. Example: selected-state highlight = `"foreground"` ->
   `"cyan"`. Use theme variable names only; never slots or hex.
+- **Animation is not state.** A file stores `spinner.frame` and whether an
+  `input` shows a `cursor`; the app fills in the live motion (spinner cycles,
+  a focused input's caret blinks) and Options has an `animate widgets` switch.
+  Exports, clipboard and flatten always render the stored `frame` with the
+  caret shown, so animation never changes the file.
 - **Label** (hand-drawn text) = append cells to the topmost text layer
   (`Text`): one cell per character, starting at the label's `(x, y)`,
   skipping spaces (transparent — do not store them). Overwriting border cells
