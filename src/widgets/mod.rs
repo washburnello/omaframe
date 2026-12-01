@@ -50,6 +50,10 @@ pub const MAX_BAKE_DIM: u32 = 256;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Anim {
     pub now_ms: u64,
+    /// Timeline frame the canvas is showing. A spinner folds it into its
+    /// stored frame, so on an animation the art is a pure function of the
+    /// playhead instead of the clock.
+    pub frame: u32,
 }
 
 /// Input caret blink half-period (ms).
@@ -94,7 +98,8 @@ pub fn animation_step_ms(widget: &Node) -> Option<u64> {
 
 /// Fastest live motion among the widgets on visible layers (ms), or `None`
 /// when the document renders the same at every instant. Hidden layers do not
-/// tick: their art never reaches the screen.
+/// tick: their art never reaches the screen. Only a one-frame document runs
+/// on this clock; an animation advances widget motion with the playhead.
 pub fn document_animation_step(doc: &Document) -> Option<u64> {
     doc.nodes
         .iter()
@@ -168,6 +173,12 @@ impl RenderCtx<'_> {
     /// fold this into their stored frame so exports keep that frame.
     pub fn anim_step(&self, interval_ms: u64) -> Option<u64> {
         self.anim.map(|a| a.now_ms / interval_ms.max(1))
+    }
+
+    /// The timeline frame the canvas shows (0 when nothing is timed). A
+    /// renderer that loops glyphs adds it to the clock step.
+    pub fn timeline_frame(&self) -> u32 {
+        self.anim.map_or(0, |a| a.frame)
     }
 
     /// Input caret visibility: always on while static or unfocused, blinking

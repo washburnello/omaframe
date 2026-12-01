@@ -427,11 +427,9 @@ pub(crate) fn render_spinner(ctx: &RenderCtx, buf: &mut CellBuf) {
         return;
     }
     let stored = ctx.int("frame").max(0) as usize % frames.len();
-    // Live: fold the clock into the stored frame; static: that frame as-is.
-    let frame = match ctx.anim_step(crate::widgets::spinner_interval_ms(preset)) {
-        Some(step) => (stored + step as usize) % frames.len(),
-        None => stored,
-    };
+    // Live: the clock step; on a timeline: the playhead. Static: that frame.
+    let step = ctx.anim_step(crate::widgets::spinner_interval_ms(preset)).unwrap_or(0);
+    let frame = (stored + step as usize + ctx.timeline_frame() as usize) % frames.len();
     let mut x = buf.glyph_token(0, 0, &frames[frame].to_string(), slot, ctx, "accent");
     let label = ctx.text("label");
     if !label.is_empty() && x < ctx.w {

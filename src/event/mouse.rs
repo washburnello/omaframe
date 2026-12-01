@@ -254,6 +254,12 @@ pub(crate) fn handle_mouse(
             handle_left_down(app, areas, &groups, col, row, shift, alt)
         }
         MouseEventKind::Drag(MouseButton::Left) => {
+            if app.key_drag.is_some() {
+                if let Some(frame) = ui::timeline_frame_under(areas, app, col) {
+                    app.track_drag(frame);
+                }
+                return;
+            }
             if app.scrub_drag {
                 if let Some(frame) = ui::timeline_frame_under(areas, app, col) {
                     app.set_frame(frame);
@@ -274,6 +280,9 @@ pub(crate) fn handle_mouse(
             }
         }
         MouseEventKind::Up(MouseButton::Left) => {
+            if app.track_release() {
+                return;
+            }
             if app.scrub_drag {
                 app.scrub_drag = false;
                 return;
@@ -860,7 +869,15 @@ fn handle_widgets_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) 
         }
         if let Some(hit) = ui::hit_inspector(areas, app, col, row) {
             if let Some(entry) = app.inspector_rows().get(hit.row).cloned() {
-                app.inspector_click(entry, false, hit.delete);
+                app.inspector_click(
+                    entry,
+                    app::InspTap {
+                        delete: hit.delete,
+                        diamond: hit.diamond,
+                        interp: hit.interp,
+                        ..Default::default()
+                    },
+                );
             }
             return true;
         }
@@ -953,8 +970,8 @@ fn set_timeline_hover(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) {
         Some(ui::TimelineHit::Header(frame)) => app.timeline_header_hover = Some(frame),
         Some(ui::TimelineHit::RowLabel(canvas)) => app.timeline_hover = Some(canvas),
         Some(ui::TimelineHit::Cel(canvas, frame)) => {
+            app.timeline_cel_hover = Some((canvas.clone(), frame));
             app.timeline_hover = Some(canvas);
-            app.timeline_cel_hover = Some((canvas, frame));
         }
         Some(ui::TimelineHit::Bar(_)) | None => {}
     }
@@ -1001,9 +1018,15 @@ fn handle_timeline_click(
             }
         }
         ui::TimelineHit::RowLabel(canvas) => {
-            app.timeline_pick_canvas(canvas, app.frame as usize)
+            app.timeline_pick_canvas(&canvas, app.frame as usize)
         }
-        ui::TimelineHit::Cel(canvas, frame) => app.timeline_pick_canvas(canvas, frame),
+        ui::TimelineHit::Cel(canvas, frame) => {
+            if app::App::track_row(&canvas) {
+                app.track_press(canvas, frame);
+            } else {
+                app.timeline_pick_canvas(&canvas, frame);
+            }
+        }
     }
     true
 }
@@ -1038,15 +1061,19 @@ fn handle_timeline_right(app: &mut App, areas: &LayoutAreas, col: u16, row: u16)
     app.pause_playback();
     match ui::hit_timeline(areas, app, col, row) {
         Some(ui::TimelineHit::Cel(canvas, frame)) => {
-            app.set_frame(frame);
-            app.toggle_cel(canvas, frame);
+            if app::App::track_row(&canvas) {
+                app.track_delete_key(&canvas, frame);
+            } else {
+                app.set_frame(frame);
+                app.toggle_cel(&canvas, frame);
+            }
         }
         Some(ui::TimelineHit::Header(frame)) => {
             app.set_frame(frame);
             app.begin_timeline_edit(app::TimelineEditKind::Duration(frame));
         }
         Some(ui::TimelineHit::RowLabel(canvas)) => {
-            app.timeline_pick_canvas(canvas, app.frame as usize)
+            app.timeline_pick_canvas(&canvas, app.frame as usize)
         }
         _ => {}
     }
@@ -1179,7 +1206,14 @@ fn handle_right_down(
     if app.inspected_widget_id().is_some() {
         if let Some(hit) = ui::hit_inspector(areas, app, col, row) {
             if let Some(entry) = app.inspector_rows().get(hit.row).cloned() {
-                app.inspector_click(entry, true, hit.delete);
+                app.inspector_click(
+                    entry,
+                    app::InspTap {
+                        right: true,
+                        delete: hit.delete,
+                        ..Default::default()
+                    },
+                );
             }
             return;
         }

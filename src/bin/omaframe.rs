@@ -1,9 +1,12 @@
 //! Headless export CLI for scripts and agents.
 //!
 //! ```text
-//! omaframe --open FILE.oframe --export {txt|md|ansi} [--to OUT]
+//! omaframe --open FILE.oframe --export {txt|md|ansi} [--frame N] [--to OUT]
 //!          [--selection x,y,w,h] [--copy]
 //!          [--theme {default|live|PATH}] [--no-theme]
+//! omaframe --open FILE.oframe --export {txt|ansi} --frames DIR [--force]
+//! omaframe --open FILE.oframe --export cast [--to OUT.cast]
+//! omaframe --open FILE.oframe --export ansi-play [--to OUT.sh]
 //! omaframe --open FILE.oframe --flatten [--to OUT]
 //! ```
 //!
@@ -14,37 +17,50 @@
 //! Loading goes through [`model::load_file`], so the CLI enforces the same
 //! `.oframe` extension gate as the app.
 //!
-//! ANSI export is hermetic by default: theme variables concretize against
-//! the built-in [`omaframe::theme::defaults`], never the live system theme.
-//! `--theme live` opts into the live theme, `--theme PATH` reads an explicit
-//! `colors.toml`.
+//! ANSI, cast and ansi-play output is hermetic by default: theme variables
+//! concretize against the built-in [`omaframe::theme::defaults`], never the
+//! live system theme. `--theme live` opts into the live theme, `--theme PATH`
+//! reads an explicit `colors.toml`.
 //!
 //! [`run`] is the testable core: it performs load/export/`--to`/`--copy`
 //! without spawning a subprocess.
 
+use std::path::Path;
+
 use omaframe::clipboard;
-use omaframe::model::{self, Rect};
+use omaframe::model::{self, Document, Rect};
 use omaframe::theme;
 
 /// CLI usage text. `--help` returns this on the `Ok` path (exit 0); argument
 /// errors stay `Err` (exit 1).
 fn usage() -> String {
     [
-        "usage: omaframe --open FILE.oframe --export {txt|md|ansi} [--to OUT]",
+        "usage: omaframe --open FILE.oframe --export {txt|md|ansi} [--frame N] [--to OUT]",
         "       [--selection x,y,w,h] [--copy] [--theme {default|live|PATH}] [--no-theme]",
+        "       omaframe --open FILE.oframe --export {txt|ansi} --frames DIR [--force]",
+        "       omaframe --open FILE.oframe --export cast [--to OUT.cast]",
+        "       omaframe --open FILE.oframe --export ansi-play [--to OUT.sh]",
         "       omaframe --open FILE.oframe --flatten|--convert [--to OUT]",
         "",
         "  --open FILE    .oframe file to load (other extensions are rejected,",
         "                 same gate as model::load_file).",
-        "  --export FMT   txt (plain), md (fenced), ansi (SGR colors).",
+        "  --export FMT   txt (plain), md (fenced), ansi (SGR colors),",
+        "                 cast (asciinema v2), ansi-play (self-playing sh script).",
+        "  --frame N      export one frame, 0-based like the file format",
+        "                 (default 0); N must be below the frame count.",
+        "  --frames DIR   write one file per frame (f000.txt/f000.ansi on, 3+",
+        "                 digit pad) instead of a single text export.",
+        "  --force        let --frames write into a non-empty DIR.",
         "  --flatten      bake every widget into its layer and write the",
         "                 resulting .oframe JSON (no text export).",
         "  --convert      load and rewrite the canonically formatted .oframe",
         "                 JSON (upgrades v1/v2/v3 to v4; no text export).",
-        "  --to OUT       write output to OUT instead of stdout.",
+        "  --to OUT       write output to OUT instead of stdout (cast/ansi-play",
+        "                 included; ansi-play gets the executable bit).",
         "  --selection x,y,w,h  export only a rect (unbounded canvas).",
-        "  --copy         also pipe output through the clipboard backend.",
-        "  --theme default|live|PATH  ansi theme: built-in defaults (hermetic,",
+        "  --copy         also pipe output through the clipboard backend",
+        "                 (single-frame txt/md/ansi only).",
+        "  --theme default|live|PATH  ansi/cast theme: built-in defaults (hermetic,",
         "                 used when neither --theme nor --no-theme is given),",
         "                 the live system theme, or an explicit colors.toml PATH.",
         "  --no-theme     alias for --theme default (wins over --theme).",
@@ -53,9 +69,9 @@ fn usage() -> String {
     .join("\n")
 }
 
-/// Outcome of [`run`]. `wrote_to` records whether `--to` was given, tracked
-/// from the parsed flags so a file literally named `--to` passed as
-/// `--open`'s value does not count.
+/// Outcome of [`run`]. `wrote_to` records whether output reached a file or
+/// clipboard already, tracked from the parsed flags so a file literally
+/// named `--to` passed as `--open`'s value does not count.
 #[derive(Debug, PartialEq, Eq)]
 pub enum RunResult {
     Help(String),
@@ -114,6 +130,89 @@ fn resolve_theme(no_theme: bool, theme_opt: Option<&str>) -> Result<theme::Theme
     }
 }
 
+/// Parse `--frame N`: 0-based, no negatives, no sign noise.
+fn parse_frame(raw: &str) -> Result<usize, String> {
+    let n: usize = raw
+        .trim()
+        .parse()
+        .map_err(|_| format!("bad --frame {raw:?} (want a 0-based frame index)"))?;
+    Ok(n)
+}
+
+/// Unix seconds for the cast header.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Write one file per frame into `dir`. Refuses a non-empty directory unless
+/// `force`, and creates the directory when missing.
+fn write_frames(
+    dir: &str,
+    doc: &Document,
+    format: &str,
+    selection: Option<Rect>,
+    theme: &theme::Theme,
+    force: bool,
+) -> Result<(), String> {
+    let path = Path::new(dir);
+    if path.exists() {
+        if !path.is_dir() {
+            return Err(format!("--frames {dir}: not a directory"));
+        }
+        let non_empty = std::fs::read_dir(path)
+            .map_err(|e| format!("cannot read --frames {dir}: {e}"))?
+            .next()
+            .is_some();
+        if non_empty && !force {
+            return Err(format!(
+                "--frames {dir}: directory is not empty (pass --force to write anyway)"
+            ));
+        }
+    }
+    std::fs::create_dir_all(path).map_err(|e| format!("cannot create --frames {dir}: {e}"))?;
+    let count = doc.frames.len();
+    let pad = (count.saturating_sub(1)).to_string().len().max(3);
+    let ext = if format == "ansi" { "ansi" } else { "txt" };
+    for idx in 0..count {
+        let rect = selection.unwrap_or_else(|| {
+            let (x, y, w, h) = model::export_frame(doc, idx as u32);
+            Rect::new(x, y, w, h)
+        });
+        model::ensure_export_area(&rect).map_err(|e| e.to_string())?;
+        let body = if format == "ansi" {
+            model::export_ansi_in_rect(doc, idx as u32, &rect, theme)
+        } else {
+            model::export_selection(doc, idx as u32, &rect)
+        };
+        let out = path.join(format!("f{idx:0pad$}.{ext}"));
+        std::fs::write(&out, body).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
+    }
+    Ok(())
+}
+
+/// Mark a written script executable so `./OUT.sh` runs as-is.
+#[cfg(unix)]
+fn make_executable(path: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::metadata(path).map_err(|e| format!("cannot stat {path}: {e}"))?;
+    let mut perms = meta.permissions();
+    perms.set_mode(perms.mode() | 0o111);
+    std::fs::set_permissions(path, perms).map_err(|e| format!("cannot chmod {path}: {e}"))
+}
+
+#[cfg(not(unix))]
+fn make_executable(_path: &str) -> Result<(), String> {
+    Ok(())
+}
+
+/// Reject flag combinations that would silently ignore part of the request.
+fn require(cond: bool, message: &str) -> Result<(), String> {
+    if cond { Ok(()) } else { Err(message.to_string()) }
+}
+
 /// Parse `args`, load, export, handle `--to`/`--copy`.
 ///
 /// `args` is the full argv including the program name at `args[0]`; a slice
@@ -141,6 +240,9 @@ pub fn run(args: &[String]) -> Result<RunResult, String> {
     let mut no_theme = false;
     let mut flatten = false;
     let mut convert = false;
+    let mut frame: Option<usize> = None;
+    let mut frames_dir: Option<String> = None;
+    let mut force = false;
 
     let mut i = 0;
     while i < argv.len() {
@@ -155,7 +257,10 @@ pub fn run(args: &[String]) -> Result<RunResult, String> {
             "--export" => {
                 i += 1;
                 if i >= argv.len() {
-                    return Err("missing value for --export (want txt|md|ansi)".to_string());
+                    return Err(
+                        "missing value for --export (want txt|md|ansi|cast|ansi-play)"
+                            .to_string(),
+                    );
                 }
                 export = Some(argv[i].clone());
             }
@@ -165,6 +270,23 @@ pub fn run(args: &[String]) -> Result<RunResult, String> {
                     return Err("missing value for --to".to_string());
                 }
                 to = Some(argv[i].clone());
+            }
+            "--frame" => {
+                i += 1;
+                if i >= argv.len() {
+                    return Err("missing value for --frame (want N)".to_string());
+                }
+                frame = Some(parse_frame(&argv[i])?);
+            }
+            "--frames" => {
+                i += 1;
+                if i >= argv.len() {
+                    return Err("missing value for --frames (want DIR)".to_string());
+                }
+                frames_dir = Some(argv[i].clone());
+            }
+            "--force" => {
+                force = true;
             }
             "--selection" => {
                 i += 1;
@@ -210,8 +332,14 @@ pub fn run(args: &[String]) -> Result<RunResult, String> {
         None if flatten || convert => String::new(),
         None => return Err(usage()),
     };
-    if !flatten && !convert && export_fmt != "txt" && export_fmt != "md" && export_fmt != "ansi" {
-        return Err(format!("bad --export {export_fmt:?} (want txt|md|ansi)"));
+    let known = ["txt", "md", "ansi", "cast", "ansi-play"];
+    if !flatten && !convert && !known.contains(&export_fmt.as_str()) {
+        return Err(format!(
+            "bad --export {export_fmt:?} (want txt|md|ansi|cast|ansi-play)"
+        ));
+    }
+    if (flatten || convert) && (frame.is_some() || frames_dir.is_some()) {
+        return Err("--frame/--frames do not apply to --flatten or --convert".to_string());
     }
 
     let (mut doc, warnings) = model::load_file_with_warnings(&open_path)
@@ -234,10 +362,65 @@ pub fn run(args: &[String]) -> Result<RunResult, String> {
         }
         return Ok(RunResult::Export { output, wrote_to });
     }
+
     let selection_rect = match selection.as_deref() {
         Some(s) => Some(parse_selection(s)?),
         None => None,
     };
+
+    if let Some(dir) = frames_dir {
+        require(
+            export_fmt == "txt" || export_fmt == "ansi",
+            "--frames needs --export txt or ansi",
+        )?;
+        require(frame.is_none(), "--frame and --frames are exclusive")?;
+        require(to.is_none(), "--frames writes a directory; drop --to")?;
+        require(!copy, "--copy is single-payload only; drop it with --frames")?;
+        // txt ignores the theme; only ansi reads it, as with a single export.
+        let theme = if export_fmt == "ansi" {
+            resolve_theme(no_theme, theme_opt.as_deref())?
+        } else {
+            theme::defaults()
+        };
+        write_frames(&dir, &doc, &export_fmt, selection_rect, &theme, force)?;
+        return Ok(RunResult::Export {
+            output: String::new(),
+            wrote_to: true,
+        });
+    }
+
+    let timeline = export_fmt == "cast" || export_fmt == "ansi-play";
+    if timeline {
+        require(frame.is_none(), "--frame does not apply to cast or ansi-play")?;
+        require(!copy, "--copy is single-payload only; drop it here")?;
+        let theme = resolve_theme(no_theme, theme_opt.as_deref())?;
+        let rect = model::union_rect(&doc, selection_rect);
+        model::ensure_export_area(&rect).map_err(|e| e.to_string())?;
+        let output = if export_fmt == "cast" {
+            model::cast(&doc, rect, &theme, unix_now())
+        } else {
+            model::ansi_play(&doc, rect, &theme)
+        };
+        let wrote_to = to.is_some();
+        if let Some(out_path) = to {
+            std::fs::write(&out_path, &output)
+                .map_err(|e| format!("cannot write {out_path}: {e}"))?;
+            if export_fmt == "ansi-play" {
+                make_executable(&out_path)?;
+            }
+        }
+        return Ok(RunResult::Export { output, wrote_to });
+    }
+
+    let frame_idx = frame.unwrap_or(0);
+    let frame_count = doc.frames.len();
+    if frame_idx >= frame_count {
+        return Err(format!(
+            "--frame {frame_idx}: document has {frame_count} frame(s) (0-based, \
+             so {frame_idx} is past the end)"
+        ));
+    }
+    let frame_no = frame_idx as u32;
     // The theme only feeds the ansi exporter, so txt/md must not fail on an
     // unreadable `--theme PATH`.
     let theme = if export_fmt == "ansi" {
@@ -248,20 +431,20 @@ pub fn run(args: &[String]) -> Result<RunResult, String> {
     // Loud area check on whichever rect this export walks; the in-app
     // exporters clamp instead, since their callers only see a `String`.
     let rect = selection_rect.unwrap_or_else(|| {
-        let (x, y, w, h) = model::export_frame(&doc, 0);
+        let (x, y, w, h) = model::export_frame(&doc, frame_no);
         Rect::new(x, y, w, h)
     });
     model::ensure_export_area(&rect).map_err(|e| e.to_string())?;
 
     let output = match (export_fmt.as_str(), selection_rect) {
-        ("txt", _) => model::export_selection(&doc, 0, &rect),
-        ("md", None) => model::export_md(&doc, 0),
+        ("txt", _) => model::export_selection(&doc, frame_no, &rect),
+        ("md", None) => model::export_md(&doc, frame_no),
         ("md", Some(_)) => format!(
             "# {}\n```text\n{}```\n",
             doc.name,
-            model::export_selection(&doc, 0, &rect)
+            model::export_selection(&doc, frame_no, &rect)
         ),
-        ("ansi", _) => model::export_ansi_in_rect(&doc, 0, &rect, &theme),
+        ("ansi", _) => model::export_ansi_in_rect(&doc, frame_no, &rect, &theme),
         _ => unreachable!("--export validated above"),
     };
 
@@ -478,5 +661,8 @@ mod tests {
         // Unknown flag and missing flag value.
         assert!(run(&["omaframe".to_string(), "--frobnicate".to_string()]).is_err());
         assert!(run(&args(&demo_oframe(), "ansi", &["--theme"])).is_err());
+        // A frame past the end and a non-numeric frame are loud.
+        assert!(run(&args(&demo_oframe(), "txt", &["--frame", "1"])).is_err());
+        assert!(run(&args(&demo_oframe(), "txt", &["--frame", "-1"])).is_err());
     }
 }

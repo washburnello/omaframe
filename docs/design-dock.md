@@ -622,6 +622,18 @@ Style-template mode replaces this list with the slot panel (§11.4).
   `dark_foreground`; empty text values are `—` in `dark_foreground`.
   While editing a value the row shows ` {label} {buffer}█` with the
   buffer on an `accent` block (`background` ink, BOLD); the caret is `█`.
+- Keyframe diamonds: when the document has more than one frame or the
+  timeline is open, every scalar field row (Int, Bool, Enum, Text — never a
+  list) starts with a one-cell diamond in column 0 and the label moves to
+  column 2: `◇` no track (`dark_foreground`), `◆` a key at the current frame
+  (`accent`), `◈` animated but holding from another frame
+  (`dark_foreground`). The value shown is the value sampled at the playhead.
+  A press on the diamond keys what the row shows at the playhead, or removes
+  that key; the last key takes the track with it. On a one-frame document with
+  the timeline closed the diamonds are absent and rows keep ` {label}`.
+- An Int track keeps the row's last content cell for its interpolation:
+  `━` hold (`dark_foreground`), `╱` linear (`accent`); a press cycles it.
+  The value right-aligns one cell in from that toggle.
 - List fields: ` {▸|▾} {label} ({n})` header, expander in `accent`.
   Expanded, each item is ` {n} {display}` with a trailing `x` in `red`
   (remove). Records render their columns compactly
@@ -648,6 +660,10 @@ Style-template mode replaces this list with the slot panel (§11.4).
   `normalize_props` before it is committed.
 - List items edit like Text; add/remove are one entry each. A record row
   edits its first column; the inspector has no keyboard column walk.
+- A property with a keyframe track writes its edit as a key at the playhead
+  (never to the base prop), so typing at frame 5 changes frame 5 and leaves
+  the other frames holding their own keys. The diamond and the interp toggle
+  are one entry each.
 - Edit-menu actions commit a live edit before they run.
 
 ### 11.4 Style-template mode (slot panel)
@@ -896,7 +912,7 @@ state, never stored in the file.
   ` fps {buffer}█` or ` frame 03 ms {buffer}█`, the buffer on a full-bleed
   `accent` block with `background` ink and a `█` caret (`light_foreground`
   label).
-- Frame header: one 4-cell column per frame. A frame number is `01`
+- Frame header: one 5-cell column per frame. A frame number is `01`
   (zero-padded); a frame whose duration differs from `1000/fps` shows
   `·{ms}` instead. The current frame is a full-bleed `accent` block with
   `background` ink; a hovered number is `accent`.
@@ -907,6 +923,15 @@ state, never stored in the file.
   is a solid accent block with `background` ink on every row; the active
   canvas row's gutter is a full-bleed accent block (its name in `background`);
   a hovered cel tints `accent` + BOLD.
+- Track rows: a widget with keyframe tracks gets one row per animated property
+  directly under its object's row, indented two more cells, labelled
+  `{field label} ◆` in `dark_foreground` (hover tints `accent`); an object
+  with no canvas row of its own is named in the label (`{object} {field} ◆`).
+  A cell shows `◆` where the track has a key (BOLD `foreground`, `accent`
+  under the pointer), `─` over the frames it holds or ramps from its first key
+  (`dark_foreground`), and blank before the first key; the current frame
+  column is the usual accent block. A press on the row label selects the
+  object.
 - Horizontal window: frames scroll with Shift+wheel when they do not fit;
   playback keeps the playhead's column in view. The row list scrolls with
   the wheel and the bar; the wheel over the `{fps} fps` label (or a live
@@ -924,10 +949,14 @@ state, never stored in the file.
   after the current one and moves the playhead there, `─` inserts a hold
   before the current one, `⧉` duplicates the current frame (own copies) after
   it, `✕` deletes the current frame (never the last one).
+- Track mouse: a press on a track cell sets the playhead; a press on a `◆`
+  starts a horizontal key drag that previews live and commits one undo entry
+  on release (dropping onto a frame that already has a key is refused);
+  right-clicking a `◆` deletes that key (one entry).
 - Playback: while playing the canvas is read-only (a press pauses it), onion
-  ghosts are hidden and the widget live animation is off, so a frame is a
-  pure function of the index. The play button shows `⏸`; the status line
-  carries the frame readout (§10).
+  ghosts are hidden and the widget live clock is off; a spinner advances with
+  the playhead instead, so a frame is a pure function of the index. The play
+  button shows `⏸`; the status line carries the frame readout (§10).
 - Every structural edit (insert, duplicate, hold, delete, reorder, one cel's
   own/hold, fps, loop, per-frame ms) is exactly one undo entry; the playhead
   and scrubbing push none.

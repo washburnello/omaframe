@@ -545,7 +545,7 @@ fn widgets_shape(app: &App, areas: &LayoutAreas, col: u16, row: u16) -> Option<S
     }
     if app.inspected_widget_id().is_some() {
         let hit = ui::hit_inspector(areas, app, col, row)?;
-        if hit.delete {
+        if hit.delete || hit.diamond || hit.interp {
             return Some(Shape::Pointer);
         }
         return Some(

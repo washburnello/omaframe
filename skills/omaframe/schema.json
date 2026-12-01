@@ -201,7 +201,7 @@
     },
     "track": {
       "type": "object",
-      "description": "One animated widget property. The app does not play tracks yet (they are authored data until the timeline lands).",
+      "description": "One animated widget property, sampled at the timeline's current frame. Values hold from the previous key; a linear track ramps integers between keys and still holds text, flags and lists. Only scalar props animate (list props are not keyed in this version).",
       "required": ["keys"],
       "additionalProperties": false,
       "properties": {

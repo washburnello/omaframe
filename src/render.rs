@@ -23,8 +23,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::draw::{self, BoxStyle};
 use crate::model::{
-    Body, Cell, Document, Interp, Keyframe, Layer, LineEnd, Node, PropValue, Rect, ResolvedEnd,
-    Route, Track, WidgetBody,
+    Body, Cell, Document, Layer, LineEnd, Node, PropValue, Rect, ResolvedEnd, Route, WidgetBody,
 };
 use crate::widgets::{Anim, StyleSource, widget_cells_styled_anim};
 
@@ -480,44 +479,10 @@ fn sampled_props(body: &WidgetBody, frame: u32) -> Option<BTreeMap<String, PropV
     }
     let mut props = body.props.clone();
     for (key, track) in &body.anim.props {
-        if let Some(value) = sample_track(track, frame) {
+        if let Some(value) = track.sample(frame) {
             props.insert(key.clone(), value);
         }
     }
     Some(props)
 }
 
-/// One track's value at `frame`: the nearest earlier keyframe on a hold, the
-/// interpolation between neighbours on a linear track. Only integers ramp;
-/// text, flags and list values hold.
-fn sample_track(track: &Track, frame: u32) -> Option<PropValue> {
-    let mut keys: Vec<&Keyframe> = track.keys.iter().collect();
-    keys.sort_by_key(|k| k.frame);
-    let first = keys.first()?;
-    if frame <= first.frame {
-        return Some(first.value.clone());
-    }
-    let mut prev = first;
-    for key in keys.iter().skip(1) {
-        if key.frame > frame {
-            return Some(match track.interp {
-                Interp::Hold => prev.value.clone(),
-                Interp::Linear => lerp(&prev.value, &key.value, frame - prev.frame, key.frame - prev.frame),
-            });
-        }
-        prev = key;
-    }
-    Some(prev.value.clone())
-}
-
-fn lerp(a: &PropValue, b: &PropValue, step: u32, span: u32) -> PropValue {
-    match (a, b) {
-        (PropValue::Int(x), PropValue::Int(y)) => {
-            let span = span.max(1) as i128;
-            let delta = *y as i128 - *x as i128;
-            let value = *x as i128 + delta * step as i128 / span;
-            PropValue::Int(value.clamp(i64::MIN as i128, i64::MAX as i128) as i64)
-        }
-        _ => a.clone(),
-    }
-}

@@ -126,8 +126,8 @@ skip fully-empty trailing rows
 
 Frame 0 is the cel at index 0, or the nearest earlier owning frame when it
 holds. Author and read frame 0 for a static wireframe; later frames are the
-animation. The CLI still exports frame 0, while the app's timeline (§2.3)
-edits any frame and plays them.
+animation. The CLI exports frame 0 by default and any other with `--frame N`
+(0-based); the app's timeline (§2.3) edits any frame and plays them.
 
 Width rule: terminals are monospace, but some glyphs (CJK, some Nerd icons)
 are 2 cells wide. A wide glyph is stored once at its anchor; the next column
@@ -239,12 +239,35 @@ cargo run --bin omaframe-export -- \
   --open testdata/demo.oframe --export txt --to /tmp/demo.txt
 ```
 
-Flags: `--export {txt|md|ansi}`, `--to OUT` (default stdout),
+Flags: `--export {txt|md|ansi|cast|ansi-play}`, `--to OUT` (default stdout),
+`--frame N` (0-based, default 0; must be below the frame count),
 `--selection x,y,w,h`, `--copy`, `--theme {default|live|PATH}`, `--no-theme`,
 `--flatten` (write a `.oframe` with every widget baked into paint instead of
 a text export), `--convert` (rewrite the canonically formatted `.oframe`;
-upgrades v1–v3 to v4). Exports compose **frame 0**; the app's timeline edits
-and plays the other frames.
+upgrades v1–v3 to v4). Exports compose **frame 0** unless `--frame` names
+another one; the app's timeline edits and plays the other frames.
+
+Animation exports read the whole timeline:
+
+- `--frames DIR --export txt|ansi` writes one file per frame
+  (`f000.txt`/`f000.ansi`, zero-padded to the frame count's width, min 3).
+  The directory is created when missing, and a non-empty one is refused
+  without `--force`. `--to` and `--copy` do not apply.
+- `--export cast --to OUT.cast` writes an asciinema v2 recording: one header
+  line (`version`, `width`/`height` of the union export frame, `timestamp`,
+  `title`, `TERM`), then `[t, "o", data]` events carrying cursor-home,
+  clear-to-end and the frame's ANSI rows at cumulative `ms` (a frame's `ms`
+  of 0 means `1000/fps`). The cursor hides in the first event and shows in a
+  final event at the total duration.
+- `--export ansi-play --to OUT.sh` writes an executable POSIX `sh` script
+  that plays the same payloads with `sleep` (fractional, whole-second
+  fallback), on the alternate screen, restoring the screen and cursor on
+  exit and on Ctrl-C.
+
+Loop mode shapes one pass: `once` and `loop` play the frames once (players
+loop a cast themselves; the script wraps `loop` in `while :; do … done`),
+`pingpong` goes forward then back without repeating the end frames. Selections
+and `EXPORT_MAX_CELLS` apply exactly as in the single-frame exporters.
 
 ### 2.3 Frames as authored data
 
@@ -257,6 +280,12 @@ the JSON only; the app's timeline (click a cel, draw, `+`/`⧉`/`─`/`✕`/
 Shift-drag to reorder) does copy-on-write when you paint a hold frame, a
 behaviour worth mirroring in scripts: copy the resolved cells into the new
 frame's cel rather than leaving a hold where content should change.
+
+Widget properties animate through `anim` (one track per prop, `{"frame": n,
+"value": …}` keys, `interp` `hold` or `linear`); a value holds from its key
+and an `Int` may ramp between keys. Scripts that animate a widget should key
+the value on the frames it changes instead of writing several widget copies;
+a key is per frame index, so inserting frames later does not shift it.
 
 ## 3. How to modify
 
@@ -412,9 +441,12 @@ renderer composes its art from `kind`, `rect`, `props` and `roles`.
 - `style_set`: widget style name (absent = `omarchy`). Independent of the
   kind's `style` prop, which is shape state (`bracket`, `rounded`, …). See §7.
 - `anim`: property keyframes (`{ "prop": { "keys": [{"frame":0,"value":…}],
-  "interp": "hold" | "linear" } }`), sampled at the app's current frame. The
-  timeline plays them by frame index; live widget animation only runs while
-  playback is paused.
+  "interp": "hold" | "linear" } }`), sampled at the app's current frame:
+  values hold from the previous key, `linear` ramps integers between keys, and
+  only scalar props (text, int, bool, enum) animate in this version (never a
+  list). The timeline plays them by frame index; a spinner advances with the
+  playhead too, so a frame's output depends only on its index. Omit a key's
+  `interp` for `hold`; text and flags hold even on a `linear` track.
 - Deprecated aliases map on load: `panel` → `window` (its `style` becomes
   `border`), `close` → `button` with `{label:"X", style:"compact"}`.
 

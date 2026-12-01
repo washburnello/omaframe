@@ -12,6 +12,7 @@ mod frames;
 mod gesture;
 mod inspector;
 mod interior;
+mod keyframes;
 mod layers;
 mod menu;
 mod palette;
@@ -53,7 +54,12 @@ pub use frames::{
 #[allow(unused_imports)]
 pub use gesture::{Handle, HandleSet, Hover, Pick, ResizeAxes, SelectDrag};
 #[allow(unused_imports)]
-pub use inspector::{field_display, item_display, Edit, EditTarget, InspRow, Inspector};
+pub use inspector::{
+    field_animatable, field_display, field_flag, field_value, item_display, Edit, EditTarget,
+    InspRow, InspTap, Inspector,
+};
+#[allow(unused_imports)]
+pub use keyframes::{KeyDrag, KeyMark};
 #[allow(unused_imports)]
 pub use layers::{DELETE_ARM_TIMEOUT_MS, PanelRow, TreeHit, TreeRow};
 #[allow(unused_imports)]
@@ -215,6 +221,8 @@ pub struct App {
     pub scrub_drag: bool,
     /// Frame being dragged to a new index (Shift + drag on its number).
     pub reorder_drag: Option<usize>,
+    /// Keyframe being dragged along a timeline track row.
+    pub key_drag: Option<KeyDrag>,
     /// Canvas row under the pointer in the timeline (hover tint).
     pub timeline_hover: Option<TimelineRow>,
     /// Toolbar control, frame header and cel under the pointer.
@@ -475,6 +483,7 @@ impl App {
             timeline_scroll_x: 0,
             scrub_drag: false,
             reorder_drag: None,
+            key_drag: None,
             timeline_hover: None,
             timeline_button_hover: None,
             timeline_header_hover: None,
@@ -696,12 +705,20 @@ impl App {
         out
     }
 
-    /// Live canvas animation: the clock, the phase the overlay cache keys on
-    /// and the step it came from, or `None` when the option is off or no
-    /// widget on a visible layer moves. The phase is the clock divided by the
-    /// fastest moving kind's step, so the cache rebuilds once per visible
-    /// step, never per frame.
-    fn animation_clock(&self) -> Option<(u64, Anim, u64)> {
+    /// Live canvas animation: the cache phase, the clock and the step it came
+    /// from. On an animation the playhead drives widget motion (`now_ms` stays
+    /// 0 and no poll is needed); on a single frame the clock does, while the
+    /// option is on and nothing plays. `None` when nothing moves.
+    fn animation_clock(&self) -> Option<(u64, Anim, Option<u64>)> {
+        if self.doc.frames.len() > 1 {
+            // The playhead owns the frame: a given frame always draws the same
+            // cells, paused on the timeline as well as during playback.
+            let anim = Anim {
+                now_ms: 0,
+                frame: self.frame,
+            };
+            return Some((self.frame as u64, anim, None));
+        }
         // Playback owns the frame: live widget motion would make it
         // non-deterministic, so phase 1 only runs while paused.
         if !self.options.animate_widgets || self.playback.playing {
@@ -709,7 +726,8 @@ impl App {
         }
         let step = omaframe::widgets::document_animation_step(&self.doc)?;
         let now_ms = self.anim_start.elapsed().as_millis() as u64;
-        Some((now_ms / step, Anim { now_ms }, step))
+        let anim = Anim { now_ms, frame: 0 };
+        Some((now_ms / step, anim, Some(step)))
     }
 
     /// Event-loop poll timeout while the canvas animates, `None` for the idle
@@ -718,7 +736,8 @@ impl App {
     /// widgets shorten it, so a static document never wakes between events.
     pub fn animation_poll_ms(&self) -> Option<u64> {
         self.animation_clock()
-            .map(|(_, _, step)| step.clamp(16, 120))
+            .and_then(|(_, _, step)| step)
+            .map(|step| step.clamp(16, 120))
     }
 
     /// Hover hint for the status line, only while nothing else is showing

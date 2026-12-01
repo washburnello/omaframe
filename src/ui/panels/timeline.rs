@@ -69,7 +69,7 @@ pub fn timeline_geom(areas: &LayoutAreas, app: &App) -> Option<TimelineGeom> {
         .timeline_rows()
         .iter()
         .map(|row| {
-            let (indent, label) = app.timeline_row_label(*row);
+            let (indent, label) = app.timeline_row_label(row);
             indent + disp_w(&label)
         })
         .max()
@@ -196,14 +196,14 @@ pub fn toolbar_layout(app: &App, width: u16) -> Vec<(TimelineButton, u16, String
 }
 
 /// Where a click (or hover) in the timeline lands.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TimelineHit {
     Button(TimelineButton),
     /// Frame header cell (playhead).
     Header(usize),
-    /// A canvas row's gutter (activates that canvas).
+    /// A row's gutter (activates that canvas, or selects a track's object).
     RowLabel(TimelineRow),
-    /// One canvas's cel on one frame.
+    /// One canvas's cel (or one track's key cell) on one frame.
     Cel(TimelineRow, usize),
     Bar(BarHit),
 }
@@ -240,7 +240,7 @@ pub fn hit_timeline(
     if contains(g.rows, col, row) && col < g.rows.x + g.rows.width.saturating_sub(1) {
         let index = g.first_row + (row - g.rows.y) as usize;
         let rows = app.timeline_rows();
-        let canvas = rows.get(index).copied()?;
+        let canvas = rows.get(index)?.clone();
         if col < g.rows.x + g.gutter {
             return Some(TimelineHit::RowLabel(canvas));
         }
@@ -407,7 +407,10 @@ fn header_line(app: &App, g: &TimelineGeom, t: &theme::Theme, width: usize) -> L
     Line::from(spans)
 }
 
-/// One canvas row: its name in the gutter and one cel glyph per frame.
+/// One grid row: a canvas's name and its cel per frame, or a property track's
+/// name and its key cells. A track shows `◆` where it has a key and `─` over
+/// the frames it holds or ramps from its first key; frames before that are
+/// blank.
 fn row_line(
     app: &App,
     g: &TimelineGeom,
@@ -418,17 +421,22 @@ fn row_line(
     let foreground = Style::default().fg(tool_var(t, "foreground"));
     let dim = Style::default().fg(tool_var(t, "dark_foreground"));
     let background = tool_var(t, "background");
-    let active = app.timeline_row_active(canvas);
-    let hovered = app.timeline_hover == Some(canvas);
-    let (indent, label) = app.timeline_row_label(canvas);
+    let track = App::track_row(&canvas);
+    let active = app.timeline_row_active(&canvas);
+    let hovered = app.timeline_hover.as_ref() == Some(&canvas);
+    let (indent, label) = app.timeline_row_label(&canvas);
     let gutter = g.gutter as usize;
     let name_room = gutter.saturating_sub(1 + indent);
     let text = format!(" {}{}", " ".repeat(indent), truncate_to(&label, name_room));
+    let keys = app.track_key_frames(&canvas);
+    let first_key = keys.first().copied();
     let mut spans: Vec<Span<'static>> = Vec::new();
     let name_style = if active {
         Style::default().fg(background).bg(t.accent)
     } else if hovered {
         Style::default().fg(t.accent)
+    } else if track {
+        dim
     } else {
         foreground
     };
@@ -446,13 +454,25 @@ fn row_line(
     let mut used = gutter;
     let mut frame = g.first_frame;
     while used + FRAME_W as usize <= width {
-        let (glyph, soft) = if frame < app.frame_count() {
-            cel_cell(app.cel_mark(canvas, frame))
-        } else {
+        let (glyph, soft) = if frame >= app.frame_count() {
             (" ", true)
+        } else if track {
+            if keys.binary_search(&(frame as u32)).is_ok() {
+                ("◆", false)
+            } else if first_key.is_some_and(|first| frame >= first as usize) {
+                ("─", true)
+            } else {
+                (" ", true)
+            }
+        } else {
+            let mark = app.cel_mark(&canvas, frame).unwrap_or(CelMark::Hold);
+            cel_cell(mark)
         };
         let current = frame == app.frame as usize;
-        let cel_hovered = app.timeline_cel_hover == Some((canvas, frame));
+        let cel_hovered = app
+            .timeline_cel_hover
+            .as_ref()
+            .is_some_and(|(row, f)| *row == canvas && *f == frame);
         let mut style = if current {
             Style::default().fg(background).bg(t.accent)
         } else if soft {
@@ -462,6 +482,9 @@ fn row_line(
         };
         if cel_hovered && !current {
             style = style.fg(t.accent).add_modifier(Modifier::BOLD);
+        }
+        if track && !soft && !current {
+            style = style.add_modifier(Modifier::BOLD);
         }
         let mut cell = format!(" {glyph} ");
         while disp_w(&cell) < FRAME_W as usize {
@@ -513,7 +536,7 @@ pub(crate) fn render_timeline(f: &mut Frame, areas: &LayoutAreas, app: &App, t: 
     let rows = app.timeline_rows();
     for r in 0..g.visible_rows {
         let index = g.first_row + r;
-        match rows.get(index).copied() {
+        match rows.get(index).cloned() {
             Some(canvas) => lines.push(row_line(app, &g, t, inner_w, canvas)),
             None => lines.push(Line::from(Span::styled(
                 " ".repeat(inner_w),

@@ -587,25 +587,31 @@ everything else — no UI-side special case. Two kinds animate for now:
 `spinner` cycles the glyphs of its `preset` and an `input` whose `focused` and
 `cursor` props are set blinks its caret.
 
-- The clock is `Anim { now_ms }`, elapsed session time. It reaches renderers as
-  `RenderCtx.anim`; `None` is the static render. Renderers fold it into their
-  stored state (`spinner` = `(frame + now_ms / interval) % frames.len()`,
-  caret = `(now_ms / 530) % 2 == 0` while focused) and do nothing when it is
-  absent. Intervals are per preset: braille 80 ms, dots/line 100 ms, arc
-  120 ms; the caret half-period is 530 ms.
+- Two drivers reach renderers as `RenderCtx.anim`; `None` is the static render.
+  On a one-frame document it is the clock, `Anim { now_ms }`, elapsed session
+  time, while `animate widgets` is on and nothing plays. On an animation
+  (more than one frame) the playhead drives it instead — `Anim { now_ms: 0,
+  frame }`, paused on the timeline as well as during playback — so a frame
+  always draws the same cells. Renderers fold both into their stored state
+  (`spinner` = `(frame + now_ms / interval + timeline frame) % frames.len()`,
+  caret = `(now_ms / 530) % 2 == 0` while focused) and do nothing when both
+  are zero/absent. Intervals are per preset: braille 80 ms, dots/line 100 ms,
+  arc 120 ms; the caret half-period is 530 ms.
 - Animation is view-only: the static render is used by `omaframe-export`,
   clipboard copy, flatten, picks/hover and selection highlights, always from
   `render`/`styled_overlays`. A spinner export shows its stored `frame` and the
   caret is always shown, so nothing here can change a file, dirty the document
   or push an undo entry.
 - The canvas overlay cache adds the animation phase to its key, but only while
-  something moves: `document_animation_step` returns the fastest step among
-  widgets on visible layers (document presence, not viewport intersection —
-  hiding the layer stops it), the key carries `now_ms / step` (or `None`), so
-  a static document never rebuilds overlays between frames.
-- The event loop polls at the fastest animated step (80–120 ms) while the
-  canvas animates and at the idle 250 ms otherwise, so no animated widget
-  means no extra wake-ups.
+  something moves: on an animation the phase is the playhead (the cache key
+  already carries the frame), on a single frame `document_animation_step`
+  returns the fastest step among widgets on visible layers (document presence,
+  not viewport intersection — hiding the layer stops it) and the key carries
+  `now_ms / step`, so a static document never rebuilds overlays between frames.
+- The event loop polls at the fastest animated step (80–120 ms) while a
+  one-frame document animates and at the idle 250 ms otherwise (an animation
+  already ticks with the playhead), so no animated widget means no extra
+  wake-ups.
 - The switch is the Options row `animate widgets` (default on), persisted as
   `animate_widgets=` in the options file and mirrored by the palette action
   `toggle widget animation`. Off renders every widget statically.
@@ -898,5 +904,54 @@ exactly as they were.
   tick (a suspended terminal does not replay the timeline); the event loop
   polls for the time left on the current frame, capped at 33 ms, and 250 ms
   when idle. While playing the canvas is read-only (a press pauses), onion
-  ghosts are hidden and the widget phase-1 animation is off, so the rendered
+  ghosts are hidden and the widget live clock is off, so the rendered
   frame depends only on its index.
+
+## 16. Keyframes
+
+Widget properties animate on the timeline. A property with a track shows its
+value **sampled at the playhead** and holds the last value between keys; an
+`Int` may ramp linearly instead.
+
+- **Data.** `WidgetBody.anim: Tracks` maps a prop key to
+  `Track { keys: Vec<Keyframe { frame, value }>, interp }`. Keys are kept
+  ascending. `interp` is `hold` (default) or `linear`. Wire form:
+  `"anim": { "<prop>": { "keys": [{ "frame": 0, "value": 0 }],
+  "interp": "linear" } }`; a missing `interp` is `hold`, an unknown one is a
+  loud load error. Lists are not animatable in v1.
+- **Sampling** (`Track::sample`, `WidgetBody::prop_at`): before the first key
+  the first key's value; at or after the last key the last key's value; between
+  two keys `hold` keeps the earlier one and `linear` interpolates integers
+  (`a + (b - a) * step / span`, truncated toward zero, clamped to `i64`). A
+  `linear` track still holds for text, flags and lists — only integers ramp.
+  Renderers see sampled props, so `label`, `value`, `progress`, `focused` and
+  the rest all animate without per-kind code (`render::sampled_props`).
+- **The spinner** rides the playhead: on an animation its glyph is
+  `(stored frame + timeline frame) % glyphs`, paused or playing, and the live
+  clock is not used. A one-frame document keeps phase-1 live animation (clock,
+  paused, `animate widgets` on).
+- **Inspector.** When the document has more than one frame or the timeline is
+  open, every scalar field row (Int, Bool, Enum, Text) starts with a diamond:
+  `◇` no track (`dark_foreground`), `◆` the property has a key at the
+  playhead (`accent`), `◈` animated but holding from another frame
+  (`dark_foreground`). A press on the diamond keys the value the row shows at
+  the playhead (creating the track) or removes that key (the last key drops
+  the track). An Int track shows `━` (hold, dim) or `╱` (linear, accent) in
+  the row's last content cell; a press cycles it.
+- **Editing a tracked property** writes (or updates) its key at the playhead
+  instead of the base prop — text and int edits, bool toggles and enum cycles
+  alike. The base prop stays as the value frames without a track show.
+- **Timeline rows.** Every widget with at least one track gets one row per
+  animated property under its object row (or in its place when it has no
+  canvas), indented two more cells, labelled `{field label} ◆`. A cell shows
+  `◆` where the track has a key, `─` over the frames it holds or ramps from
+  its first key, and blank before the first key; the current frame column is
+  the usual accent block.
+- **Track mouse.** A press on a track cell sets the playhead; a press on a key
+  starts a horizontal drag that previews live and commits **one** undo entry on
+  release (refused onto a frame that already holds a key); a right-click on a
+  key removes it (one entry). Each inspector diamond/toggle/interp change is
+  one entry too, from the pre-change node list (`nodes_before`).
+- **Undo** restores the whole node list, so keys, tracks and interp travel
+  with the widget they belong to; frame insertion/removal does not move keys
+  (they stay on their frame index).

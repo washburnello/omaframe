@@ -13,7 +13,9 @@ use omaframe::model::PropValue;
 use omaframe::theme;
 use omaframe::widgets::{self, FieldType};
 
-use crate::app::{field_display, item_display, App, EditTarget, InspRow};
+use crate::app::{
+    field_animatable, field_display, field_flag, item_display, App, EditTarget, InspRow, KeyMark,
+};
 use crate::ui::frame::{
     disp_w, draw_scrollbar, panel_frame, tool_var, truncate_ellipsis, truncate_to, BarInk,
 };
@@ -22,11 +24,14 @@ use crate::ui::geometry::{
 };
 
 /// One screen row mapped back to its inspector row. `delete` marks the
-/// per-item remove affordance in the last content column.
+/// per-item remove affordance in the last content column, `diamond` the
+/// keyframe cell at its left, `interp` the hold/linear toggle at its right.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InspHit {
     pub row: usize,
     pub delete: bool,
+    pub diamond: bool,
+    pub interp: bool,
 }
 
 /// Content width: the inner width minus the reserved scrollbar column.
@@ -62,8 +67,22 @@ pub fn hit_inspector(areas: &LayoutAreas, app: &App, col: u16, row: u16) -> Opti
     }
     let idx = scroll + (row - areas.widget_rows.y) as usize;
     let inspector_row = rows.get(idx)?;
+    let field = match inspector_row {
+        InspRow::Field(field) => Some(*field),
+        _ => None,
+    };
+    let diamond =
+        field.is_some_and(field_animatable) && app.frames_ui() && off == 0;
+    let interp = field.is_some_and(|field| {
+        app.field_interp(field).is_some() && off + 1 == cw
+    });
     let delete = matches!(inspector_row, InspRow::ListItem { .. }) && off + 1 == cw;
-    Some(InspHit { row: idx, delete })
+    Some(InspHit {
+        row: idx,
+        delete,
+        diamond,
+        interp,
+    })
 }
 
 /// Compact label for the Colours column: `_fg`/`_bg` roles are abbreviated so
@@ -208,8 +227,22 @@ pub(crate) fn render_inspector(f: &mut Frame, areas: &LayoutAreas, app: &App, t:
                 ));
             }
             InspRow::Field(field) => {
-                let label = truncate_ellipsis(&format!(" {}", field.label), 11);
-                used = disp_w(&label);
+                let marked = app.frames_ui() && field_animatable(field);
+                used = 0;
+                if marked {
+                    let (glyph, style) = match app.field_key_mark(field) {
+                        KeyMark::Key => ("◆", accent_style),
+                        KeyMark::Animated => ("◈", dim_style),
+                        KeyMark::Untracked => ("◇", dim_style),
+                    };
+                    spans.push(Span::styled(glyph.to_string(), style));
+                    used = 1;
+                }
+                let label = truncate_ellipsis(
+                    &format!(" {}", field.label),
+                    if marked { 9 } else { 11 },
+                );
+                used += disp_w(&label);
                 spans.push(Span::styled(
                     label,
                     if focused { accent_style } else { body },
@@ -226,10 +259,10 @@ pub(crate) fn render_inspector(f: &mut Frame, areas: &LayoutAreas, app: &App, t:
                     used += disp_w(&text);
                     spans.push(Span::styled(text, edit_style));
                 } else {
-                    let display = field_display(widget, field);
+                    let display = field_display(widget, field, app.frame);
                     let style = match field.ty {
                         FieldType::Bool => {
-                            if widget.flag(field.key).unwrap_or(false) {
+                            if field_flag(widget, field, app.frame) {
                                 accent_style
                             } else {
                                 dim_style
@@ -238,10 +271,24 @@ pub(crate) fn render_inspector(f: &mut Frame, areas: &LayoutAreas, app: &App, t:
                         _ if display == "—" => dim_style,
                         _ => value_style,
                     };
-                    let display = truncate_ellipsis(&display, cw.saturating_sub(used + 1));
-                    pad_to(&mut spans, &mut used, cw.saturating_sub(disp_w(&display)));
-                    used += disp_w(&display);
+                    // A tracked Int keeps the last content cell for its
+                    // hold/linear toggle.
+                    let toggle = usize::from(app.field_interp(field).is_some());
+                    let room = cw.saturating_sub(used + 1 + toggle);
+                    let display = truncate_ellipsis(&display, room);
+                    let width = disp_w(&display);
+                    pad_to(&mut spans, &mut used, cw.saturating_sub(width + toggle));
+                    used += width;
                     spans.push(Span::styled(display, style));
+                    if toggle == 1 {
+                        let (glyph, style) = match app.field_interp(field) {
+                            Some(omaframe::model::Interp::Linear) => ("╱", accent_style),
+                            _ => ("━", dim_style),
+                        };
+                        pad_to(&mut spans, &mut used, cw.saturating_sub(1));
+                        used += 1;
+                        spans.push(Span::styled(glyph.to_string(), style));
+                    }
                 }
             }
             InspRow::Slot(name) => {

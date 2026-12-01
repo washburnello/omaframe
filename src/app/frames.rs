@@ -88,11 +88,13 @@ impl TimelineButton {
     }
 }
 
-/// One canvas row in the timeline grid (the Layers tree's canvas leaves).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+/// One canvas row in the timeline grid (the Layers tree's canvas leaves), or
+/// one animated property of a widget (`Track(id, prop)`), indented under it.
+#[derive(Clone, PartialEq, Eq, Debug, Hash)]
 pub enum TimelineRow {
     Layer(usize),
     Node(u32),
+    Track(u32, String),
 }
 
 /// What a cel shows in the grid.
@@ -162,7 +164,8 @@ impl App {
     }
 
     /// Canvas rows topmost first: every layer, then its objects with an
-    /// interior (indented like the Layers tree).
+    /// interior (indented like the Layers tree), each followed by a row per
+    /// animated property.
     pub fn timeline_rows(&self) -> Vec<TimelineRow> {
         let mut rows = Vec::new();
         for idx in (0..self.doc.layers.len()).rev() {
@@ -189,50 +192,81 @@ impl App {
             {
                 rows.push(TimelineRow::Node(id));
             }
+            for prop in self
+                .doc
+                .node(id)
+                .and_then(|n| n.tracks())
+                .map(|tracks| tracks.props.keys().cloned().collect::<Vec<_>>())
+                .unwrap_or_default()
+            {
+                rows.push(TimelineRow::Track(id, prop));
+            }
             self.push_timeline_nodes(rows, layer, Some(id));
         }
     }
 
-    fn row_owner(&self, row: TimelineRow) -> Owner {
+    fn row_owner(&self, row: &TimelineRow) -> Option<Owner> {
         match row {
-            TimelineRow::Layer(idx) => Owner::Layer(idx),
-            TimelineRow::Node(id) => Owner::Interior(id),
+            TimelineRow::Layer(idx) => Some(Owner::Layer(*idx)),
+            TimelineRow::Node(id) => Some(Owner::Interior(*id)),
+            TimelineRow::Track(..) => None,
         }
     }
 
     /// Canvas row under the pointer's active state: the active layer's row,
     /// or the entered object's.
-    pub fn timeline_row_active(&self, row: TimelineRow) -> bool {
+    pub fn timeline_row_active(&self, row: &TimelineRow) -> bool {
         match row {
-            TimelineRow::Layer(idx) => self.entered_id().is_none() && idx == self.doc.active(),
-            TimelineRow::Node(id) => self.entered_id() == Some(id),
+            TimelineRow::Layer(idx) => self.entered_id().is_none() && *idx == self.doc.active(),
+            TimelineRow::Node(id) => self.entered_id() == Some(*id),
+            TimelineRow::Track(..) => false,
         }
     }
 
-    /// Label and indentation for a canvas row (two cells per tree depth).
-    pub fn timeline_row_label(&self, row: TimelineRow) -> (usize, String) {
+    /// Label and indentation for a row (two cells per tree depth; a track row
+    /// sits one step in from its object and names its property).
+    pub fn timeline_row_label(&self, row: &TimelineRow) -> (usize, String) {
         match row {
             TimelineRow::Layer(idx) => (
                 0,
                 self.doc
                     .layers
-                    .get(idx)
+                    .get(*idx)
                     .map(|l| l.name.clone())
                     .unwrap_or_default(),
             ),
             TimelineRow::Node(id) => {
-                let depth = self.doc.node_depth(id) + 1;
+                let depth = self.doc.node_depth(*id) + 1;
                 (
                     depth.min(4) * 2,
-                    self.doc.node(id).map(Self::node_label).unwrap_or_default(),
+                    self.doc.node(*id).map(Self::node_label).unwrap_or_default(),
                 )
+            }
+            TimelineRow::Track(id, prop) => {
+                let depth = self.doc.node_depth(*id) + 1;
+                let field = self
+                    .doc
+                    .node(*id)
+                    .map(|node| prop_label(node, prop))
+                    .unwrap_or_else(|| prop.clone());
+                // A track row nests under its object's canvas row; an object
+                // without one is named here instead.
+                let label = match self.doc.node(*id) {
+                    Some(node) if node.interior_rect().is_none() => {
+                        format!("{} {field} ◆", Self::node_label(node))
+                    }
+                    _ => format!("{field} ◆"),
+                };
+                ((depth.min(4) * 2) + 2, label)
             }
         }
     }
 
-    /// A canvas's cel on one frame, as the grid draws it.
-    pub fn cel_mark(&self, row: TimelineRow, frame: usize) -> CelMark {
-        match self.doc.cel_at(self.row_owner(row), frame) {
+    /// A canvas's cel on one frame, as the grid draws it; `None` for a track
+    /// row, which has no canvas.
+    pub fn cel_mark(&self, row: &TimelineRow, frame: usize) -> Option<CelMark> {
+        let owner = self.row_owner(row)?;
+        Some(match self.doc.cel_at(owner, frame) {
             Cel::Own(layer) => {
                 if layer.is_empty() {
                     CelMark::Empty
@@ -241,7 +275,7 @@ impl App {
                 }
             }
             Cel::Hold => CelMark::Hold,
-        }
+        })
     }
 
     /// Move the playhead (view state: no undo, no dirty). Clamps to the
@@ -273,22 +307,27 @@ impl App {
         self.set_frame(next as usize);
     }
 
-    /// Click a cel: the playhead to that frame and that canvas active.
-    pub fn timeline_pick_canvas(&mut self, row: TimelineRow, frame: usize) {
+    /// Click a cel: the playhead to that frame and that canvas active. A
+    /// track row selects the object that owns it.
+    pub fn timeline_pick_canvas(&mut self, row: &TimelineRow, frame: usize) {
         self.set_frame(frame);
         match row {
             TimelineRow::Layer(idx) => {
-                if idx < self.doc.layers.len() {
+                if *idx < self.doc.layers.len() {
                     self.jump_to_level(0);
-                    self.selected_row = Some(crate::app::TreeRow::Layer(idx));
-                    self.doc.set_active(idx);
+                    self.selected_row = Some(crate::app::TreeRow::Layer(*idx));
+                    self.doc.set_active(*idx);
                 }
             }
             TimelineRow::Node(id) => {
-                self.selected_row = Some(crate::app::TreeRow::Node(id));
-                if !self.enter_node(id) {
-                    self.select_tree_node(id);
+                self.selected_row = Some(crate::app::TreeRow::Node(*id));
+                if !self.enter_node(*id) {
+                    self.select_tree_node(*id);
                 }
+            }
+            TimelineRow::Track(id, _) => {
+                self.selected_row = Some(crate::app::TreeRow::Node(*id));
+                self.select_tree_node(*id);
             }
         }
         self.history.touch();
@@ -296,11 +335,13 @@ impl App {
 
     /// Invert a cel between own and hold. Own -> hold drops this frame's
     /// content; hold -> own materializes the copy it showed. One entry.
-    pub fn toggle_cel(&mut self, row: TimelineRow, frame: usize) {
+    pub fn toggle_cel(&mut self, row: &TimelineRow, frame: usize) {
         if frame >= self.frame_count() {
             return;
         }
-        let owner = self.row_owner(row);
+        let Some(owner) = self.row_owner(row) else {
+            return;
+        };
         let before = self.doc.cel_at(owner, frame);
         let after = match &before {
             Cel::Own(_) => Cel::Hold,
@@ -789,5 +830,15 @@ impl App {
         self.timeline_edit = None;
         self.scrub_drag = false;
         self.reorder_drag = None;
+        self.cancel_track_drag();
     }
+}
+
+/// Display name of one animated property: its schema label, else its key.
+fn prop_label(node: &omaframe::model::Node, prop: &str) -> String {
+    omaframe::widgets::fields(node.kind())
+        .iter()
+        .find(|field| field.key == prop)
+        .map(|field| field.label.to_string())
+        .unwrap_or_else(|| prop.to_string())
 }

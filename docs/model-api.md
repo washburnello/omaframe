@@ -462,6 +462,59 @@ Shapes are still authored by hand in the file (no tool creates them yet —
 shape tools are a later phase), but they render and export like any other
 node. Zero-size bodies, duplicate ids and id 0 are loud load errors.
 
+### 6.3 Keyframes
+
+`WidgetBody.anim` animates props; everything that reads a widget reads it
+through the sampled value:
+
+```rust
+pub struct Tracks { pub props: BTreeMap<String, Track> }
+pub struct Track { pub keys: Vec<Keyframe>, pub interp: Interp } // keys ascending
+pub struct Keyframe { pub frame: u32, pub value: PropValue }
+pub enum Interp { Hold, Linear }                                // default Hold
+
+impl Track {
+    pub fn key_index(&self, frame: u32) -> Option<usize>;
+    pub fn sample(&self, frame: u32) -> Option<PropValue>;
+    pub fn set_key(&mut self, frame: u32, value: PropValue);
+    pub fn remove_key(&mut self, frame: u32) -> bool;
+    pub fn move_key(&mut self, from: u32, to: u32) -> bool;      // refused on a key
+    pub fn cycle_interp(&mut self) -> Interp;
+}
+
+impl Tracks {
+    pub fn animated(&self, prop: &str) -> bool;
+    pub fn key_at(&self, prop: &str, frame: u32) -> bool;
+    pub fn sample(&self, prop: &str, frame: u32) -> Option<PropValue>;
+    pub fn key_frames(&self, prop: &str) -> Vec<u32>;
+    pub fn set_key(&mut self, prop: &str, frame: u32, value: PropValue); // creates
+    pub fn remove_key(&mut self, prop: &str, frame: u32) -> bool; // last key drops it
+    pub fn move_key(&mut self, prop: &str, from: u32, to: u32) -> bool;
+    pub fn cycle_interp(&mut self, prop: &str) -> Option<Interp>;
+}
+
+impl WidgetBody {
+    pub fn prop_at(&self, key: &str, frame: u32) -> Option<PropValue>;
+}
+```
+
+Sampling rules, shared by the render walk, the inspector and the timeline:
+
+- No keys → the track shows nothing and the base `props` value is used.
+- `frame <= first key.frame` → the first key's value.
+- Between two keys → `hold` keeps the earlier key's value; `linear`
+  interpolates only `Int` values (`a + (b - a) * step / span`, integer
+  division, clamped to `i64`) and holds everything else.
+- `frame >= last key.frame` → the last key's value (it holds to the end of
+  the timeline).
+- The spinner is not a track: its glyph advances with the timeline frame
+  (`render::Anim.frame`), so a frame is a pure function of its index.
+
+A key is the unit of edit: the inspector's diamond keys or unkeys the current
+frame, and editing a tracked property writes its key at the playhead instead
+of the base prop. Frame structure edits (`insert_frame` / `remove_frame`) move
+cels but not keys, so a key stays on its frame index.
+
 ## 7. Unicode width
 
 - Width comes from the `unicode-width` crate: 0, 1 or 2 cells.
@@ -604,13 +657,46 @@ Every exporter takes the frame index it reads:
 - `content_bounds(doc, frame)` and `export_frame(doc, frame)` walk the same
   frame.
 
-The CLI exports frame 0. The app's canvas, Edit ▸ Export to clipboard and
-the clipboard read `App.frame` (the playhead). Onion skinning (the persisted
-`onion_skin` / `onion_frames` options) is view-only: it never changes an
-export, a copy, a flatten or a pick. Playback only moves the playhead.
+The CLI exports frame 0 by default; `--frame N` (0-based, matching the file
+format) picks another and is an error at or past the frame count. The app's
+canvas, Edit ▸ Export to clipboard and the clipboard read `App.frame` (the
+playhead). Onion skinning (the persisted `onion_skin` / `onion_frames`
+options) is view-only: it never changes an export, a copy, a flatten or a
+pick. Playback only moves the playhead.
 
-`EXPORT_MAX_CELLS` bounds a single export walk. The CLI checks it up front
-and fails loudly; the in-app exporters clamp.
+`EXPORT_MAX_CELLS` bounds one export walk. The CLI checks it up front and
+fails loudly; the in-app exporters clamp. Per-frame exports check every
+frame they walk.
+
+### 9.1 Animation exports (`src/model/anim_export.rs`)
+
+Both animation formats share one payload per frame: `\x1b[H\x1b[J` (cursor
+home, clear to end) followed by [`export_ansi_in_rect`] of that frame, with
+`\n` turned into `\r\n`. They render in `union_rect(doc, selection)`: the
+union of every frame's [`export_frame`] (or the selection), so the canvas
+never resizes mid-playback. Theme resolution is the ansi one. A frame's
+duration is its `ms`, or `1000/fps` when `ms` is 0. `frame_sequence` gives
+one pass: `once` and `loop` are forward only (players loop a cast), and
+`pingpong` adds the interior frames in reverse (the end frames are not
+repeated at the turn).
+
+- `.cast` (`cast(doc, rect, theme, timestamp)`): asciicast v2. The header
+  line is `{"version":2,"width":W,"height":H,"timestamp":<unix>,
+  "title":<name>,"env":{"TERM":"xterm-256color"}}`, then `[t, "o", data]`
+  event lines where `t` is the cumulative start time in seconds. The first
+  event's data begins with `\x1b[?25l`; a final event at the total duration
+  carries `\x1b[?25h`.
+- `.sh` (`ansi_play(doc, rect, theme)`): `#!/bin/sh` with one `printf '%b'`
+  function per frame, `_omaframe_sleep <seconds> <whole>` (fractional `sleep`
+  with a whole-second fallback), alternate screen on entry and a trap that
+  resets SGR, shows the cursor and leaves the alternate screen on exit, INT,
+  HUP and TERM. `once` runs the pass straight through, `loop`/`pingpong` wrap
+  it in `while :; do … done`. The CLI sets the executable bit on `--to`.
+
+`--frames DIR` writes `f000.txt` / `f000.ansi` … (zero-padded to the frame
+count's width, min 3), creating `DIR` and refusing a non-empty one without
+`--force`. `--copy` is single-payload only, so it does not combine with
+`--frames`, `cast` or `ansi-play`.
 
 Snapshot tests: `testdata/*.oframe → expected/*.txt` golden files.
 `export_txt(&Document) -> String` is pure of TUI state, so tests never boot

@@ -45,9 +45,11 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-`omaframe-export` is the headless CLI: `--export {txt|md|ansi}`, `--to OUT`,
-`--selection x,y,w,h`, `--copy`, and `--theme {default|live|PATH}` /
-`--no-theme`.
+`omaframe-export` is the headless CLI: `--export {txt|md|ansi|cast|ansi-play}`,
+`--frame N` (0-based, default 0), `--to OUT`, `--selection x,y,w,h`,
+`--frames DIR` (one file per frame, `--force` to overwrite), `--copy`, and
+`--theme {default|live|PATH}` / `--no-theme`. `cast` writes an asciinema v2
+recording and `ansi-play` a self-playing `sh` script for the whole timeline.
 
 ## Repo layout
 

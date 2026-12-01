@@ -65,6 +65,17 @@ pub enum EditTarget {
     Slot(String),
 }
 
+/// What part of an inspector row a press landed on. `diamond` is the
+/// keyframe cell at the row's left, `interp` the hold/linear toggle at its
+/// right.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct InspTap {
+    pub right: bool,
+    pub delete: bool,
+    pub diamond: bool,
+    pub interp: bool,
+}
+
 /// Live inline edit: buffer + cursor, and the widget snapshot the whole edit
 /// commits as one entry.
 #[derive(Clone, Debug)]
@@ -148,17 +159,20 @@ fn scalar_text(value: &PropValue) -> String {
     }
 }
 
-/// Field value shown on its row.
-pub fn field_display(widget: &WidgetBody, field: &Field) -> String {
+/// Field value shown on its row, sampled at `frame` when the prop animates.
+pub fn field_display(widget: &WidgetBody, field: &Field, frame: u32) -> String {
     match &field.ty {
         FieldType::Bool => {
-            if widget.flag(field.key).unwrap_or(false) {
+            if field_flag(widget, field, frame) {
                 "[x]".to_string()
             } else {
                 "[ ]".to_string()
             }
         }
-        FieldType::Int { .. } => widget.int(field.key).unwrap_or(0).to_string(),
+        FieldType::Int { .. } => field_value(widget, field, frame)
+            .and_then(|v| v.as_int())
+            .unwrap_or(0)
+            .to_string(),
         FieldType::List(_) => {
             let n = widget
                 .props
@@ -168,14 +182,34 @@ pub fn field_display(widget: &WidgetBody, field: &Field) -> String {
             format!("({n})")
         }
         _ => {
-            let s = widget.text(field.key).unwrap_or("");
+            let s = field_value(widget, field, frame)
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default();
             if s.is_empty() {
                 "—".to_string()
             } else {
-                s.to_string()
+                s
             }
         }
     }
+}
+
+/// One field's value at `frame`: the sampled track value, else the stored
+/// prop.
+pub fn field_value(widget: &WidgetBody, field: &Field, frame: u32) -> Option<PropValue> {
+    widget.prop_at(field.key, frame)
+}
+
+pub fn field_flag(widget: &WidgetBody, field: &Field, frame: u32) -> bool {
+    field_value(widget, field, frame)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+/// True when a field row carries a keyframe diamond: scalar kinds only (a
+/// list is never animated in v1).
+pub fn field_animatable(field: &Field) -> bool {
+    !matches!(field.ty, FieldType::List(_))
 }
 
 fn list_slot<'a>(widget: &'a WidgetBody, field: &Field, item: usize) -> Option<&'a PropValue> {
@@ -294,20 +328,26 @@ fn col_type(field: &Field, col: &str) -> Option<ColType> {
     cols.iter().find(|c| c.key == col).map(|c| c.ty)
 }
 
-fn write_target(widget: &mut WidgetBody, target: &EditTarget, value: &str) {
+/// Write a field value: a prop with a track takes a key at `frame` instead of
+/// touching the base prop.
+fn write_field(widget: &mut WidgetBody, field: &'static Field, value: PropValue, frame: u32) {
+    if widget.anim.animated(field.key) {
+        widget.anim.set_key(field.key, frame, value);
+    } else {
+        widget.props.insert(field.key.to_string(), value);
+    }
+}
+
+fn write_target(widget: &mut WidgetBody, target: &EditTarget, value: &str, frame: u32) {
     match target {
         EditTarget::Field(field) => match field.ty {
-            FieldType::Int { .. } => {
+            FieldType::Int { min, max } => {
                 if let Ok(n) = value.trim().parse::<i64>() {
-                    widget
-                        .props
-                        .insert(field.key.to_string(), PropValue::Int(n));
+                    write_field(widget, field, PropValue::Int(n.clamp(min, max)), frame);
                 }
             }
             FieldType::Text => {
-                widget
-                    .props
-                    .insert(field.key.to_string(), PropValue::Text(value.to_string()));
+                write_field(widget, field, PropValue::Text(value.to_string()), frame);
             }
             _ => {}
         },
@@ -351,13 +391,11 @@ fn write_target(widget: &mut WidgetBody, target: &EditTarget, value: &str) {
     }
 }
 
-fn toggle_target(widget: &mut WidgetBody, target: &EditTarget) {
+fn toggle_target(widget: &mut WidgetBody, target: &EditTarget, frame: u32) {
     match target {
         EditTarget::Field(field) => {
-            let next = !widget.flag(field.key).unwrap_or(false);
-            widget
-                .props
-                .insert(field.key.to_string(), PropValue::Bool(next));
+            let next = !field_flag(widget, field, frame);
+            write_field(widget, field, PropValue::Bool(next), frame);
         }
         EditTarget::Item { field, item, col } => {
             let Some(PropValue::List(items)) = widget.props.get_mut(field.key) else {
@@ -590,15 +628,21 @@ impl App {
     }
 
     fn start_edit(&mut self, target: EditTarget) {
+        let frame = self.frame;
         let Some(widget) = self.inspected_widget() else {
             return;
         };
         let numeric = self.target_is_int(&target);
         let buffer = match &target {
             EditTarget::Field(field) => match field.ty {
-                FieldType::Int { .. } => widget.int(field.key).unwrap_or(0).to_string(),
+                FieldType::Int { .. } => field_value(widget, field, frame)
+                    .and_then(|v| v.as_int())
+                    .unwrap_or(0)
+                    .to_string(),
                 FieldType::Bool => String::new(),
-                _ => widget.text(field.key).unwrap_or("").to_string(),
+                _ => field_value(widget, field, frame)
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default(),
             },
             EditTarget::Item { field, item, col } => {
                 item_value(widget, field, *item, col.as_deref())
@@ -631,7 +675,8 @@ impl App {
         };
         let target = edit.target.clone();
         let buffer = edit.buffer.clone();
-        self.preview_widget(id, |widget| write_target(widget, &target, &buffer));
+        let frame = self.frame;
+        self.preview_widget(id, |widget| write_target(widget, &target, &buffer, frame));
     }
 
     /// Commit the live edit as one undo entry (Enter / blur / row switch).
@@ -762,7 +807,9 @@ impl App {
             .and_then(|e| e.buffer.trim().parse::<i64>().ok());
         let current = typed
             .or_else(|| match &target {
-                EditTarget::Field(field) => widget.int(field.key),
+                EditTarget::Field(field) => widget
+                    .prop_at(field.key, self.frame)
+                    .and_then(|v| v.as_int()),
                 EditTarget::Item { field, item, col } => match col.as_deref() {
                     Some(col) => list_slot(widget, field, *item)
                         .and_then(|slot| match slot {
@@ -797,6 +844,7 @@ impl App {
             let Some(id) = self.inspected_widget_id() else {
                 return;
             };
+            let frame = self.frame;
             self.widget_edit(id, |widget| {
                 toggle_target(
                     widget,
@@ -805,6 +853,7 @@ impl App {
                         item,
                         col: col.clone(),
                     },
+                    frame,
                 );
             });
             return;
@@ -817,8 +866,9 @@ impl App {
         let Some(id) = self.inspected_widget_id() else {
             return;
         };
+        let frame = self.frame;
         self.widget_edit(id, |widget| {
-            toggle_target(widget, &EditTarget::Field(field));
+            toggle_target(widget, &EditTarget::Field(field), frame);
         });
     }
 
@@ -833,17 +883,21 @@ impl App {
         let Some(id) = self.inspected_widget_id() else {
             return;
         };
-        let current = self.inspected_widget().and_then(|w| w.text(field.key)).unwrap_or("");
+        let frame = self.frame;
+        let Some(widget) = self.inspected_widget() else {
+            return;
+        };
+        let current = field_value(widget, field, frame)
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
         let idx = options
             .iter()
-            .position(|o| *o == current)
+            .position(|o| *o == current.as_str())
             .map_or(0, |i| i as i32);
         let next = (idx + dir).rem_euclid(options.len() as i32) as usize;
         let value = options[next].to_string();
         self.widget_edit(id, |widget| {
-            widget
-                .props
-                .insert(field.key.to_string(), PropValue::Text(value));
+            write_field(widget, field, PropValue::Text(value), frame);
         });
     }
 
@@ -926,13 +980,24 @@ impl App {
         });
     }
 
-    fn inspector_activate_row(&mut self, row: InspRow, right: bool, delete: bool) {
-        if delete {
+    fn inspector_activate_row(&mut self, row: InspRow, tap: InspTap) {
+        if tap.delete {
             if let InspRow::ListItem { field, item } = row {
                 self.inspector_list_delete(field, item);
             }
             return;
         }
+        if let InspRow::Field(field) = &row {
+            if tap.diamond {
+                self.toggle_field_key(field);
+                return;
+            }
+            if tap.interp {
+                self.cycle_field_interp(field);
+                return;
+            }
+        }
+        let right = tap.right;
         match &row {
             InspRow::Field(field) => match field.ty {
                 FieldType::Bool => self.inspector_toggle_field(field),
@@ -995,12 +1060,13 @@ impl App {
         }
     }
 
-    /// Mouse click on an inspector row. `delete` is the per-row remove
-    /// affordance; `right` cycles enums/colours backwards or resets a role.
-    pub fn inspector_click(&mut self, row: InspRow, right: bool, delete: bool) {
+    /// Mouse click on an inspector row. `tap` says which part of the row was
+    /// hit (the keyframe diamond, the interp toggle, a right-click or a
+    /// list item's remove cell).
+    pub fn inspector_click(&mut self, row: InspRow, tap: InspTap) {
         self.commit_inspector_edit();
         self.inspector.focus = Some(row.clone());
-        self.inspector_activate_row(row, right, delete);
+        self.inspector_activate_row(row, tap);
     }
 
     /// Commit a live edit when the pointer leaves the inspector panel.

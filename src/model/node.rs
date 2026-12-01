@@ -215,11 +215,106 @@ impl Route {
     }
 }
 
-/// One animated property: keyframes plus how to get between them.
+/// One animated property: keyframes plus how to get between them. Keys are
+/// kept ascending by frame, so [`Track::sample`] can walk them in order.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Track {
     pub keys: Vec<Keyframe>,
     pub interp: Interp,
+}
+
+impl Track {
+    /// Index of the key at `frame`.
+    pub fn key_index(&self, frame: u32) -> Option<usize> {
+        self.keys.iter().position(|k| k.frame == frame)
+    }
+
+    /// The value this track shows at `frame`: the nearest earlier key on a
+    /// hold, the ramp between neighbours on a linear track. Only integers
+    /// interpolate; text, flags and lists hold. `None` while the track is
+    /// empty.
+    pub fn sample(&self, frame: u32) -> Option<PropValue> {
+        let first = self.keys.first()?;
+        if frame <= first.frame {
+            return Some(first.value.clone());
+        }
+        let mut prev = first;
+        for key in self.keys.iter().skip(1) {
+            if key.frame > frame {
+                return Some(match self.interp {
+                    Interp::Hold => prev.value.clone(),
+                    Interp::Linear => lerp(
+                        &prev.value,
+                        &key.value,
+                        frame - prev.frame,
+                        key.frame - prev.frame,
+                    ),
+                });
+            }
+            prev = key;
+        }
+        Some(prev.value.clone())
+    }
+
+    /// Add or replace the key at `frame`.
+    pub fn set_key(&mut self, frame: u32, value: PropValue) {
+        match self.key_index(frame) {
+            Some(idx) => self.keys[idx].value = value,
+            None => {
+                self.keys.push(Keyframe { frame, value });
+                self.keys.sort_by_key(|k| k.frame);
+            }
+        }
+    }
+
+    pub fn remove_key(&mut self, frame: u32) -> bool {
+        match self.key_index(frame) {
+            Some(idx) => {
+                self.keys.remove(idx);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Move the key at `from` to `to`. Refused when `to` already holds a key.
+    pub fn move_key(&mut self, from: u32, to: u32) -> bool {
+        if from == to {
+            return false;
+        }
+        let Some(idx) = self.key_index(from) else {
+            return false;
+        };
+        if self.key_index(to).is_some() {
+            return false;
+        }
+        let mut key = self.keys.remove(idx);
+        key.frame = to;
+        self.keys.push(key);
+        self.keys.sort_by_key(|k| k.frame);
+        true
+    }
+
+    /// Flip hold/linear.
+    pub fn cycle_interp(&mut self) -> Interp {
+        self.interp = match self.interp {
+            Interp::Hold => Interp::Linear,
+            Interp::Linear => Interp::Hold,
+        };
+        self.interp
+    }
+}
+
+fn lerp(a: &PropValue, b: &PropValue, step: u32, span: u32) -> PropValue {
+    match (a, b) {
+        (PropValue::Int(x), PropValue::Int(y)) => {
+            let span = span.max(1) as i128;
+            let delta = *y as i128 - *x as i128;
+            let value = *x as i128 + delta * step as i128 / span;
+            PropValue::Int(value.clamp(i64::MIN as i128, i64::MAX as i128) as i64)
+        }
+        _ => a.clone(),
+    }
 }
 
 /// One keyframe: the value a property holds from `frame` on.
@@ -269,6 +364,65 @@ impl Tracks {
     pub fn get(&self, key: &str) -> Option<&Track> {
         self.props.get(key)
     }
+
+    /// True when `prop` has a track.
+    pub fn animated(&self, prop: &str) -> bool {
+        self.props.contains_key(prop)
+    }
+
+    /// True when `prop` has a key exactly at `frame`.
+    pub fn key_at(&self, prop: &str, frame: u32) -> bool {
+        self.get(prop)
+            .is_some_and(|track| track.key_index(frame).is_some())
+    }
+
+    /// `prop`'s value at `frame` through its track, or `None` when it has no
+    /// track (or the track is empty, which editing never leaves behind).
+    pub fn sample(&self, prop: &str, frame: u32) -> Option<PropValue> {
+        self.get(prop).and_then(|track| track.sample(frame))
+    }
+
+    pub fn key_frames(&self, prop: &str) -> Vec<u32> {
+        self.get(prop)
+            .map(|track| track.keys.iter().map(|k| k.frame).collect())
+            .unwrap_or_default()
+    }
+
+    /// Key `prop` at `frame`, creating its track on a first key.
+    pub fn set_key(&mut self, prop: &str, frame: u32, value: PropValue) {
+        self.props
+            .entry(prop.to_string())
+            .or_insert_with(|| Track {
+                keys: Vec::new(),
+                interp: Interp::Hold,
+            })
+            .set_key(frame, value);
+    }
+
+    /// Drop `prop`'s key at `frame`; the track goes with its last key.
+    pub fn remove_key(&mut self, prop: &str, frame: u32) -> bool {
+        let Some(track) = self.props.get_mut(prop) else {
+            return false;
+        };
+        if !track.remove_key(frame) {
+            return false;
+        }
+        if track.keys.is_empty() {
+            self.props.remove(prop);
+        }
+        true
+    }
+
+    pub fn move_key(&mut self, prop: &str, from: u32, to: u32) -> bool {
+        self.props
+            .get_mut(prop)
+            .is_some_and(|track| track.move_key(from, to))
+    }
+
+    /// Flip one track's interpolation; `None` when it has no track.
+    pub fn cycle_interp(&mut self, prop: &str) -> Option<Interp> {
+        self.props.get_mut(prop).map(Track::cycle_interp)
+    }
 }
 
 /// A widget object: kind, geometry, state props, colour roles, style set and
@@ -298,6 +452,14 @@ impl WidgetBody {
 
     pub fn int(&self, key: &str) -> Option<i64> {
         self.prop(key).and_then(PropValue::as_int)
+    }
+
+    /// A property as the canvas shows it on `frame`: its track sampled, else
+    /// the stored prop.
+    pub fn prop_at(&self, key: &str, frame: u32) -> Option<PropValue> {
+        self.anim
+            .sample(key, frame)
+            .or_else(|| self.props.get(key).cloned())
     }
 }
 

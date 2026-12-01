@@ -25,12 +25,14 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::widgets::Style;
 
+mod anim_export;
 mod export;
 mod frames;
 mod history;
 mod io;
 mod node;
 
+pub use anim_export::{ansi_play, cast, frame_ms, frame_sequence, union_rect};
 pub use export::{
     EXPORT_MAX_CELLS, content_bounds, ensure_export_area, export_ansi, export_ansi_in_rect,
     export_frame, export_md, export_selection, export_txt, push_cell_escape,
