@@ -192,15 +192,43 @@ impl History {
         selection: Sel,
         nodes_before: Option<Vec<Node>>,
     ) -> bool {
+        let canvases: Vec<(CanvasId, Layer)> = patches
+            .iter()
+            .map(|(idx, patch)| (CanvasId::layer(*idx, 0), patch.clone()))
+            .collect();
+        self.commit_canvases(doc, &canvases, selection, nodes_before)
+    }
+
+    /// Commit `patch` to one canvas (a layer, or an object's interior) as one
+    /// undo entry. The diff is canvas-qualified, so undo cannot land it on a
+    /// layer that merely shares a frame.
+    pub fn commit_canvas(
+        &mut self,
+        doc: &mut Document,
+        canvas: CanvasId,
+        patch: &Layer,
+        selection: Sel,
+    ) -> bool {
+        self.commit_canvases(doc, &[(canvas, patch.clone())], selection, None)
+    }
+
+    /// Commit one patch per touched canvas as a single entry. Canvases that
+    /// vanished are skipped; a gesture that changes nothing pushes no entry
+    /// but still clears redo.
+    pub fn commit_canvases(
+        &mut self,
+        doc: &mut Document,
+        patches: &[(CanvasId, Layer)],
+        selection: Sel,
+        nodes_before: Option<Vec<Node>>,
+    ) -> bool {
         self.redo.clear();
         let mut diffs = Vec::new();
-        for (layer_idx, patch) in patches {
-            let Some(layer) = doc.layers.get_mut(*layer_idx) else {
+        for (canvas, patch) in patches {
+            let Some(diff) = canvas.resolve_mut(doc).and_then(|l| l.apply(patch)) else {
                 continue;
             };
-            if let Some(diff) = layer.cel_mut(0).apply(patch) {
-                diffs.push((CanvasId::layer(*layer_idx, 0), diff));
-            }
+            diffs.push((*canvas, diff));
         }
         // No cell change but an object change still needs an entry (e.g. a
         // stamp whose cells matched, or a pure relabel).

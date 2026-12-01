@@ -729,8 +729,12 @@ pub fn snap_patch(doc: &Document, layer_idx: usize, scratch: &mut Layer) {
     if layer_idx >= doc.layers.len() {
         return;
     }
-    let committed = doc.layers[layer_idx].cel(0);
+    snap_patch_with(doc.layers[layer_idx].cel(0), scratch);
+}
 
+/// [`snap_patch`] against an explicit committed view (a layer's cel, or an
+/// object's interior resolved to document coordinates).
+pub fn snap_patch_with(committed: &Layer, scratch: &mut Layer) {
     // Snapshot scratch keys (raw, markers included) — we mutate at the end.
     let raw_keys: Vec<(i32, i32)> = scratch.keys().collect();
     if raw_keys.is_empty() {

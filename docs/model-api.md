@@ -152,10 +152,12 @@ blend modes. Every layer read goes through its cel for the frame asked for
 Node art is a derived overlay: `render::render_frame(doc, frame, source,
 preview, anim)` (§6) builds one `Layer` per document layer, and the `*_with`
 readers insert it under that layer's own cells and above the layer beneath —
-hand paint wins over a shape or a widget. The TUI caches the overlay on the
-history generation, the frame, the live resize previews, the style-library
-generation and the animation phase; exporters, the clipboard, flatten and
-picks build it per call. Node art is never stored in cels.
+hand paint wins over a shape or a widget. An object's interior content (§6.1)
+is part of that overlay too, at document coordinates. The TUI caches the
+overlay on the history generation, the frame, the live resize previews, the
+style-library generation and the animation phase; exporters, the clipboard,
+flatten and picks build it per call. Node art is never stored in cels; an
+interior cel is stored inside its node and only ever painted through the walk.
 
 ## 5. Undo
 
@@ -190,6 +192,11 @@ pub struct History {
 
 - `commit(doc, patch)` commits to the active layer on frame 0.
 - `commit_layer(doc, idx, patch, selection)` commits to one layer on frame 0.
+- `commit_canvas(doc, canvas, patch, selection)` commits to one canvas — a
+  layer or an object's interior — and `commit_canvases(doc, patches,
+  selection, nodes_before)` does several in one entry. Interior edits are
+  always canvas-qualified this way (`CanvasId::Interior(id)`), so undo can
+  never land them on a layer that shares the frame.
 - `commit_multi(doc, patches, selection, nodes_before)` commits one patch per
   layer as a single entry (a move can span layers).
 - `commit_full(..., nodes_before)` is the one-layer form and also snapshots
@@ -206,8 +213,9 @@ pub struct History {
   the document (the select-tool hover pick); `touch()` bumps it for structural
   toggles that change what is drawn without an undo entry (layer visibility).
 - `CanvasId` resolve: `Owner::Layer(i)` reads `layers[i].cel_mut(frame)`,
-  `Owner::Interior(id)` reads `node(id).cel_mut(frame)`. An entry whose canvas
-  vanished stays on the stack and the undo reports false.
+  `Owner::Interior(id)` reads `node(id).cel_mut(frame)`. `Document::canvas`
+  is the read-only read of the same address. An entry whose canvas vanished
+  stays on the stack and the undo reports false.
 
 Rules: an entry is pushed only when the diff is non-empty — except an object
 change with identical cells, which still needs an entry. Any commit clears
@@ -253,7 +261,7 @@ pub struct Node {
     pub visible: bool,
     pub locked: bool,
     pub body: Body,
-    pub cels: Vec<Cel>,        // interior canvases (empty in P1)
+    pub cels: Vec<Cel>,        // interior canvases, one per frame (§6.1)
 }
 
 pub enum Body {
@@ -262,6 +270,12 @@ pub enum Body {
     Oval { rect: Rect, style: String },
     Line { ends: [LineEnd; 2], arrow: bool, style: String, route: Route },
     Widget(WidgetBody),
+}
+
+impl Body {
+    pub fn has_interior(&self) -> bool;
+    pub fn interior_inset(&self) -> Option<(i32, i32)>; // top-left inset
+    pub fn interior_rect(&self) -> Option<Rect>;        // rect minus the inset
 }
 
 pub struct WidgetBody {
@@ -296,8 +310,9 @@ unique across shapes, folders and widgets; `Document::node(id)` /
 `widget_body_mut()` are the typed access into a widget; `kind()`, `rect()`,
 `props()`, `roles()`, `style_set()`, `tracks()` and the `prop`/`text`/`flag`/
 `int` readers are conveniences that answer for widget nodes and are empty /
-zero for the rest. Coordinates are absolute today; body rects are the
-projection used at runtime, so parent-interior-local coordinates can land
+zero for the rest. Node coordinates (`x`, `y`, `w`, `h`, line ends) are
+absolute document cells; only an object's interior cel is local to its own
+interior (§6.1), so parent-interior-local node coordinates can still land
 without changing the file format.
 
 Widgets are live objects. Their art is rendered at compose time from the kind
@@ -365,7 +380,37 @@ registry in `src/widgets/` and is never written into cels.
 - Rendering clamps `w`/`h` at `MAX_BAKE_DIM` (256) and caps list walks, so a
   hostile rect or list cannot allocate or loop without bound; 1×1 and huge
   rects render without panicking.
-### 6.1 Render walk
+
+### 6.1 Object interiors
+
+Some bodies own a drawable canvas inside themselves:
+
+| Body | Interior | Inset |
+|---|---|---|
+| `Box`, `Oval` | yes | `(1, 1)` |
+| widget `window`, `dialog`, `tabs` | yes | `(1, 1)` |
+| widget `group` | yes | `(1, 1)` when its `border` prop is `box`, else `(0, 0)` |
+| widget `custom:*` | yes | `(0, 0)` |
+| other widgets, `Folder`, `Line` | none | — |
+
+`Body::interior_rect()` is `rect` shrunk by the inset on both sides. Interior
+cells are stored per frame in `Node.cels` (same `Cel` grammar as a layer,
+hold resolution included), sparse and unbounded, in **interior-local**
+coordinates: local `(0, 0)` is the interior's top-left, so a document cell is
+`(rect.x + ox + cx, rect.y + oy + cy)`. Because the coordinates are relative
+to the interior origin, moving the object carries its content and resizing
+from a W/N edge moves the origin with the edge — no cell ever has to be
+rewritten. Shrinking only clips (the rendered region is
+`interior_rect ∩ every ancestor interior`); growing reveals the cells again.
+Cells outside the region stay stored.
+
+The app enters an interior by double-clicking an object with the Select tool
+(`App::entered: Vec<u32>`, a node-id path, session-only, never saved) or from
+a breadcrumb click. `App::active_canvas()` then names the entered object's
+interior, and every tool reads and commits through that canvas; leaving
+(Esc, or the layer segment of the breadcrumb) returns to the layer canvas.
+
+### 6.2 Render walk
 
 `render::render_frame` is the one walk every reader shares (canvas, export,
 clipboard copy, picks, content bounds). Per layer it draws the layer's nodes
@@ -385,6 +430,10 @@ in z-order into the layer's overlay:
 - `Widget` → the kit art at its rect, with every property track sampled at
   the frame: `hold` keeps the previous keyframe, `linear` ramps integer
   values and holds everything else.
+- An object with an interior then paints its interior cel (clipped to
+  `interior_rect ∩ every ancestor interior`), and its children draw after
+  that, inside the same clip, in z-order. Interior paint is not a shape, so it
+  never feeds the junction pass.
 
 A derived junction pass then joins the layer's shape cells (§9 of
 `tools-spec.md`). Layer cels are not part of the walk: callers compose them on
@@ -489,7 +538,10 @@ Field rules:
   role names to theme names. `style_set` names a widget style (absent =
   `omarchy`); it is unrelated to the kind's `style` prop. `anim` maps a
   property to `{keys, interp}`; keys sort by frame on load. `cels` on a node
-  is its interior, same grammar as a layer's.
+  is its interior canvas, same grammar as a layer's (one entry per frame, a
+  cell array or `"hold"`), holding coordinates local to the interior (§6.1).
+  Only box, oval, `window`, `dialog`, `tabs`, `group` and `custom:*` bodies
+  draw one; on another body the cel is kept but never rendered.
 - `styles` is an optional map of full style definitions for the non-built-in
   styles the document uses; embedded copies are document truth and take
   precedence over the user library. `preview` and `paletteTab` are optional

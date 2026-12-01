@@ -1029,6 +1029,15 @@ impl Document {
         self.nodes.iter_mut().find(|n| n.id == id)
     }
 
+    /// The cells of one canvas on the frame it names; `None` when the canvas
+    /// no longer exists.
+    pub fn canvas(&self, canvas: CanvasId) -> Option<&Layer> {
+        match canvas.owner {
+            Owner::Layer(idx) => self.layers.get(idx).map(|nl| nl.cel(canvas.frame)),
+            Owner::Interior(id) => self.node(id).map(|n| n.cel(canvas.frame)),
+        }
+    }
+
     /// Next unused object id (first free positive integer across the one id
     /// space).
     pub fn next_node_id(&self) -> u32 {

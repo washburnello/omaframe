@@ -171,6 +171,48 @@ impl Body {
             Self::Folder | Self::Line { .. } => None,
         }
     }
+
+    /// Top-left inset of this body's interior canvas, or `None` when it has
+    /// none. Boxes, ovals and the window/dialog/tabs containers inset one
+    /// cell for their border; a group insets when its border prop is `box`
+    /// and takes its whole rect otherwise, and a freeform `custom:*` widget
+    /// has no border to skip.
+    pub fn interior_inset(&self) -> Option<(i32, i32)> {
+        match self {
+            Self::Box { .. } | Self::Oval { .. } => Some((1, 1)),
+            Self::Widget(w) => match w.kind.as_str() {
+                "window" | "dialog" | "tabs" => Some((1, 1)),
+                "group" => Some(if w.text("border") == Some("box") {
+                    (1, 1)
+                } else {
+                    (0, 0)
+                }),
+                kind if kind.starts_with("custom:") => Some((0, 0)),
+                _ => None,
+            },
+            Self::Folder | Self::Line { .. } => None,
+        }
+    }
+
+    pub fn has_interior(&self) -> bool {
+        self.interior_inset().is_some()
+    }
+
+    /// The interior canvas in document coordinates: `rect` shrunk by
+    /// [`Body::interior_inset`]. `None` when the body has no interior or no
+    /// rect; the result may be empty (a degenerate body).
+    pub fn interior_rect(&self) -> Option<Rect> {
+        let (ox, oy) = self.interior_inset()?;
+        let r = self.rect()?;
+        let shrink_x = (ox.max(0) as u32).saturating_mul(2);
+        let shrink_y = (oy.max(0) as u32).saturating_mul(2);
+        Some(Rect::new(
+            r.x.saturating_add(ox),
+            r.y.saturating_add(oy),
+            r.w.saturating_sub(shrink_x),
+            r.h.saturating_sub(shrink_y),
+        ))
+    }
 }
 
 /// One object: shapes, folders and widgets share the id space.
@@ -329,6 +371,11 @@ impl Node {
 
     pub fn int(&self, key: &str) -> Option<i64> {
         self.widget_body().and_then(|w| w.int(key))
+    }
+
+    /// The interior canvas in document coordinates, when the body has one.
+    pub fn interior_rect(&self) -> Option<Rect> {
+        self.body.interior_rect()
     }
 
     /// The interior canvas on `frame`, resolved through holds. Empty for a

@@ -9,6 +9,7 @@ mod dialogs;
 mod files;
 mod gesture;
 mod inspector;
+mod interior;
 mod layers;
 mod menu;
 mod palette;
@@ -178,6 +179,11 @@ pub struct App {
     /// Frame index the canvas, exports and picks read. The app edits frame 0
     /// until the timeline lands; node props still sample at this frame.
     pub frame: u32,
+    /// Entered object path (node ids, outermost first): tools paint on the
+    /// innermost object's interior. Session state, never saved.
+    pub entered: Vec<u32>,
+    /// Last Select press on the canvas, for double-click enter.
+    last_canvas_click: Option<((i32, i32), Instant)>,
     /// Pointer is over the Layers title-bar onion button (status hint).
     /// Onion skinning itself lives in [`Options::onion_skin`](crate::options).
     pub onion_hover: bool,
@@ -398,6 +404,8 @@ impl App {
             viewport: (0, 0),
             visible: (80, 24),
             frame: 0,
+            entered: Vec::new(),
+            last_canvas_click: None,
             onion_hover: false,
             palette_tab,
             palette_scroll: 0,
@@ -650,6 +658,7 @@ impl App {
             });
         }
         self.hover_hint()
+            .or_else(|| self.entered_id().map(|_| self.interior_hint()))
     }
 
     fn overlay_open(&self) -> bool {
@@ -699,7 +708,7 @@ impl App {
     /// Resolve the cursor off wide-char continuation guards. The canvas is
     /// infinite: no grid clamping, the cursor roams free.
     pub fn clamp_cursor(&mut self) {
-        if self.doc.is_continuation(self.cursor.0, self.cursor.1) && self.cursor.0 > 0 {
+        if self.cursor.0 > 0 && self.canvas_is_continuation(self.cursor.0, self.cursor.1) {
             self.cursor.0 -= 1;
         }
     }

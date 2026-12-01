@@ -81,7 +81,11 @@ impl App {
                 }
             }
         } else {
-            match omaframe::model::content_bounds(&self.doc, self.frame) {
+            let bounds = match self.entered_id() {
+                Some(_) => self.canvas_bounds(),
+                None => omaframe::model::content_bounds(&self.doc, self.frame),
+            };
+            match bounds {
                 Some(b) => b,
                 None => {
                     self.set_status("nothing to copy");
@@ -238,8 +242,7 @@ impl App {
             self.set_status("nothing to paste");
             return;
         }
-        self.history.set_pending_selection(Sel::None);
-        if self.history.commit(&mut self.doc, &patch) {
+        if self.commit_canvas_patch(&patch, Sel::None) {
             self.dirty = true;
             self.set_status("pasted");
         }

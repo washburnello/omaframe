@@ -10,6 +10,10 @@
 //! - `Line` routes its two ends with [`crate::draw::draw_line`] and puts an
 //!   arrowhead on its far end.
 //! - `Widget` renders the kit art with its props sampled at the frame.
+//! - An object with an interior canvas (`Body::interior_inset`) paints its
+//!   interior cel after its own art, and its children after that, clipped to
+//!   the interior. Local interior coords are relative to the interior origin,
+//!   so moving or resizing the object carries its content.
 //!
 //! A derived light-glyph pass then joins the shape cells of each layer (see
 //! [`junctions`]). Layer cels are never folded in here: callers compose them
@@ -19,7 +23,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::draw::{self, BoxStyle};
 use crate::model::{
-    Body, Cell, Document, Interp, Keyframe, Layer, LineEnd, PropValue, Rect, Route, Track,
+    Body, Cell, Document, Interp, Keyframe, Layer, LineEnd, Node, PropValue, Rect, Route, Track,
     WidgetBody,
 };
 use crate::widgets::{Anim, StyleSource, widget_cells_styled_anim};
@@ -50,14 +54,20 @@ pub fn render_frame(
         let Some(target) = layers.get_mut(node.layer) else {
             continue;
         };
+        // A child draws inside every ancestor interior, and an object's own
+        // interior content inside its rect.
+        let clip = node_clip(doc, node);
+        if clip.is_some_and(|r| r.is_empty()) {
+            continue;
+        }
         let owned = &mut owners[node.layer];
         match &node.body {
             Body::Folder => {}
             Body::Box { rect, style } => {
-                stamp(target, owned, &draw::draw_box(*rect, box_style(style)));
+                stamp(target, owned, &draw::draw_box(*rect, box_style(style)), clip);
             }
             Body::Oval { rect, .. } => {
-                stamp(target, owned, &draw::draw_ellipse(*rect));
+                stamp(target, owned, &draw::draw_ellipse(*rect), clip);
             }
             Body::Line {
                 ends,
@@ -65,7 +75,7 @@ pub fn render_frame(
                 route,
                 ..
             } => {
-                stamp(target, owned, &line_layer(*ends, *arrow, *route));
+                stamp(target, owned, &line_layer(*ends, *arrow, *route), clip);
             }
             Body::Widget(body) => {
                 let rect = preview
@@ -94,9 +104,30 @@ pub fn render_frame(
                     anim,
                 );
                 for ((x, y), cell) in art {
+                    if !clip_allows(clip, x, y) {
+                        continue;
+                    }
                     target.set(x, y, cell);
                     owned.remove(&(x, y));
                 }
+            }
+        }
+        // The object's own canvas: its interior cel, in local coords, clipped
+        // to the interior and to every ancestor interior. Interior content is
+        // paint, never a junction source.
+        if let Some(rect) = node.interior_rect() {
+            let region = match clip {
+                Some(c) => intersect_rects(c, rect),
+                None => rect,
+            };
+            for ((cx, cy), cell) in node.cel(frame).entries() {
+                let x = rect.x.saturating_add(cx);
+                let y = rect.y.saturating_add(cy);
+                if !clip_allows(Some(region), x, y) {
+                    continue;
+                }
+                target.set(x, y, cell);
+                owned.remove(&(x, y));
             }
         }
     }
@@ -122,12 +153,63 @@ pub fn overlays(doc: &Document, frame: u32) -> Vec<Layer> {
 }
 
 /// Paint a pure patch into a layer and record which cells its topmost shape
-/// now owns.
-fn stamp(target: &mut Layer, owned: &mut HashMap<(i32, i32), String>, patch: &Layer) {
+/// now owns. Cells outside `clip` are skipped.
+fn stamp(
+    target: &mut Layer,
+    owned: &mut HashMap<(i32, i32), String>,
+    patch: &Layer,
+    clip: Option<Rect>,
+) {
     for ((x, y), cell) in patch.entries() {
+        if !clip_allows(clip, x, y) {
+            continue;
+        }
         owned.insert((x, y), cell.ch.clone());
         target.set(x, y, cell);
     }
+}
+
+/// Where a node may draw: the intersection of every ancestor's interior rect.
+/// `None` means no ancestor has an interior (the whole canvas); an empty rect
+/// means nothing of it is visible.
+pub fn node_clip(doc: &Document, node: &Node) -> Option<Rect> {
+    let mut clip: Option<Rect> = None;
+    let mut cur = node.parent;
+    let mut guard = 0usize;
+    while let Some(pid) = cur {
+        guard += 1;
+        if guard > doc.nodes.len() {
+            break;
+        }
+        let Some(parent) = doc.node(pid) else {
+            break;
+        };
+        if let Some(interior) = parent.interior_rect() {
+            clip = Some(match clip {
+                None => interior,
+                Some(c) => intersect_rects(c, interior),
+            });
+        }
+        cur = parent.parent;
+    }
+    clip
+}
+
+/// True when `(x, y)` survives `clip` (`None` clips nothing).
+pub(crate) fn clip_allows(clip: Option<Rect>, x: i32, y: i32) -> bool {
+    clip.is_none_or(|r| r.contains(x, y))
+}
+
+/// Two rects' overlap; empty (zero-sized) when they do not meet.
+pub fn intersect_rects(a: Rect, b: Rect) -> Rect {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = a.right().min(b.right());
+    let y1 = a.bottom().min(b.bottom());
+    if x1 < x0 || y1 < y0 {
+        return Rect::new(x0, y0, 0, 0);
+    }
+    Rect::from_points(x0, y0, x1, y1)
 }
 
 /// Glyph set for a box/oval `style` string; an unknown or empty name is the

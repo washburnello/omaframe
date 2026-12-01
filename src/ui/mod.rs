@@ -61,8 +61,12 @@ pub fn render(f: &mut Frame, app: &App, t: &theme::Theme) {
     render_widgets_panel(f, &areas, app, t);
     render_layers_panel(f, &areas, app, t);
     // A hovered or dragged panel border lights up in accent; the glyphs stay
-    // the box frames, only the ink changes.
-    if let Some(edge) = app.resize_drag.or(app.resize_hover) {
+    // the box frames, only the ink changes. With pointer shapes live the
+    // resize cursor replaces the hover recolour (the drag keeps it).
+    let hover = app
+        .resize_hover
+        .filter(|_| !crate::pointer::effective(app.options.pointer_shapes));
+    if let Some(edge) = app.resize_drag.or(hover) {
         frame::highlight_border(f, areas.resize_rect(edge), t);
     }
     // Reserved bottom row, under every panel. Modals render after it and may

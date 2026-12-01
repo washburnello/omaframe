@@ -12,6 +12,39 @@ use crate::app::App;
 /// Section titles of the Settings panel, in display order.
 pub const SECTIONS: [&str; 6] = ["General", "Canvas", "Widgets", "Panels", "Files", "About"];
 
+/// Mouse pointer shapes: auto follows OSC 22 detection, on/off override it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PointerMode {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl PointerMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            PointerMode::Auto => "auto",
+            PointerMode::On => "on",
+            PointerMode::Off => "off",
+        }
+    }
+
+    fn parse(value: &str) -> Self {
+        match value {
+            "on" => PointerMode::On,
+            "off" => PointerMode::Off,
+            _ => PointerMode::Auto,
+        }
+    }
+
+    fn cycle(self, dir: i32) -> Self {
+        const ORDER: [PointerMode; 3] = [PointerMode::Auto, PointerMode::On, PointerMode::Off];
+        let idx = ORDER.iter().position(|m| *m == self).unwrap_or(0) as i32;
+        ORDER[(idx + dir).rem_euclid(ORDER.len() as i32) as usize]
+    }
+}
+
 /// How a Settings row responds to the mouse.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RowKind {
@@ -53,6 +86,13 @@ pub const ROWS: &[SettingDef] = &[
         label: "keep search focused",
         kind: RowKind::Toggle,
         hint: "leave the palette search focused after a pick",
+    },
+    SettingDef {
+        id: "pointer_shapes",
+        section: 0,
+        label: "pointer shapes",
+        kind: RowKind::Choice,
+        hint: "terminal mouse pointer shapes · auto, on or off · click cycles",
     },
     SettingDef {
         id: "new_w",
@@ -194,6 +234,13 @@ pub const ROWS: &[SettingDef] = &[
         kind: RowKind::Info,
         hint: "read-only · .oframe schema version",
     },
+    SettingDef {
+        id: "pointer_support",
+        section: 5,
+        label: "pointer shapes",
+        kind: RowKind::Info,
+        hint: "read-only · detection and the effective setting",
+    },
 ];
 
 /// Live inline numeric edit: the row's id, its buffer, and whether the buffer
@@ -213,6 +260,8 @@ pub struct Options {
     pub confirm_quit: bool,
     /// Keep the palette search focused after picking a glyph.
     pub keep_search: bool,
+    /// Mouse pointer shapes: auto (OSC 22 detection), forced on or off.
+    pub pointer_shapes: PointerMode,
     /// Widgets with live motion (spinner, focused input caret) animate on the
     /// canvas while editing. Off renders every widget statically.
     pub animate_widgets: bool,
@@ -245,6 +294,7 @@ impl Default for Options {
         Self {
             confirm_quit: false,
             keep_search: false,
+            pointer_shapes: PointerMode::Auto,
             animate_widgets: true,
             new_file_w: 80,
             new_file_h: 24,
@@ -280,6 +330,7 @@ impl Options {
         Some(match id {
             "confirm_quit" => onoff(self.confirm_quit),
             "keep_search" => onoff(self.keep_search),
+            "pointer_shapes" => self.pointer_shapes.label().to_string(),
             "animate_widgets" => onoff(self.animate_widgets),
             "new_w" => self.new_file_w.to_string(),
             "new_h" => self.new_file_h.to_string(),
@@ -308,9 +359,10 @@ impl Options {
 
     fn to_text(&self) -> String {
         format!(
-            "confirm_quit={}\nkeep_search={}\nanimate_widgets={}\nnew_file_w={}\nnew_file_h={}\nnew_preview_dark={}\norigin_guides={}\nonion_skin={}\nwidget_style={}\nshow_recent={}\npanel_left_w={}\npanel_right_w={}\npanel_tools_h={}\npanel_palette_h={}\npanel_widgets_h={}\npanel_layers_h={}\n",
+            "confirm_quit={}\nkeep_search={}\npointer_shapes={}\nanimate_widgets={}\nnew_file_w={}\nnew_file_h={}\nnew_preview_dark={}\norigin_guides={}\nonion_skin={}\nwidget_style={}\nshow_recent={}\npanel_left_w={}\npanel_right_w={}\npanel_tools_h={}\npanel_palette_h={}\npanel_widgets_h={}\npanel_layers_h={}\n",
             self.confirm_quit as u8,
             self.keep_search as u8,
+            self.pointer_shapes.label(),
             self.animate_widgets as u8,
             self.new_file_w,
             self.new_file_h,
@@ -346,6 +398,7 @@ impl Options {
             match k {
                 "confirm_quit" => o.confirm_quit = b(),
                 "keep_search" => o.keep_search = b(),
+                "pointer_shapes" => o.pointer_shapes = PointerMode::parse(v),
                 "animate_widgets" => o.animate_widgets = b(),
                 "new_file_w" => o.new_file_w = size(80, 400),
                 "new_file_h" => o.new_file_h = size(24, 200),
@@ -471,6 +524,7 @@ impl App {
             "theme" => theme_name_value(),
             "theme_path" => theme_path_value(),
             "file_format" => format!("v{}", omaframe::model::FILE_VERSION),
+            "pointer_support" => crate::pointer::status_text(self.options.pointer_shapes),
             "save_folder" => self
                 .last_dir
                 .as_ref()
@@ -501,6 +555,9 @@ impl App {
             RowKind::Choice => match id {
                 "new_preview_dark" => {
                     self.options.new_preview_dark = !self.options.new_preview_dark;
+                }
+                "pointer_shapes" => {
+                    self.options.pointer_shapes = self.options.pointer_shapes.cycle(dir);
                 }
                 "widget_style" => {
                     let names = self.style_names();
@@ -553,6 +610,7 @@ impl App {
         if !cfg!(test) {
             self.options.save();
         }
+        crate::pointer::sync(&self.options);
     }
 
     pub fn settings_number(&self, id: &str) -> Option<i32> {
@@ -741,7 +799,7 @@ mod tests {
     #[test]
     fn settings_rows_toggle_and_cycle() {
         let mut app = App::new(Document::new("t", 80, 24), None);
-        assert_eq!(Options::section_rows(0).count(), 2);
+        assert_eq!(Options::section_rows(0).count(), 3);
         app.settings_activate("confirm_quit", 1);
         assert!(app.options.confirm_quit);
         app.settings_activate("confirm_quit", 1);

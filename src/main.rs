@@ -8,6 +8,7 @@
 mod app;
 mod event;
 mod options;
+mod pointer;
 mod startup;
 mod ui;
 
@@ -29,6 +30,8 @@ use ratatui::{backend::CrosstermBackend, layout::Rect, Terminal};
 use app::App;
 
 fn restore_terminal() {
+    // Hand the shell its own pointer back before leaving the alternate screen.
+    pointer::reset();
     let _ = terminal::disable_raw_mode();
     let mut out = io::stdout();
     // Release the Shift-modifier mouse request before leaving the screen.
@@ -97,6 +100,9 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
     request_shift_mouse(&mut stdout);
     // Bracketed paste delivers terminal pastes as one `Event::Paste`.
     execute!(stdout, EnableBracketedPaste)?;
+    // OSC 22 support is probed once, before the event loop starts reading
+    // stdin, so a terminal reply is consumed here instead of arriving as keys.
+    pointer::detect();
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 

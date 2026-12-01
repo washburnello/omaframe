@@ -924,6 +924,22 @@ pub fn flatten_patches_with(
             }
             patches[slot].1.set(x, y, cell);
         }
+        // The object's own canvas bakes too, clipped like the render walk and
+        // under any hand paint on its layer.
+        if let Some(rect) = widget.interior_rect() {
+            let clip = crate::render::node_clip(doc, widget);
+            let region = match clip {
+                Some(c) => crate::render::intersect_rects(c, rect),
+                None => rect,
+            };
+            for ((cx, cy), cell) in widget.cel(0).entries() {
+                let (x, y) = (rect.x.saturating_add(cx), rect.y.saturating_add(cy));
+                if !region.contains(x, y) || own.and_then(|l| l.get(x, y)).is_some() {
+                    continue;
+                }
+                patches[slot].1.set(x, y, cell);
+            }
+        }
     }
     patches
 }

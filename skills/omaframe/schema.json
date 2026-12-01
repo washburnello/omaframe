@@ -231,7 +231,7 @@
     },
     "node": {
       "type": "object",
-      "description": "One object. Shapes, folders and widgets share one id space. Box/oval/widget use x,y,w,h; lines use a,b; widgets add kind/props/roles/style_set/anim. `cels` holds interior canvases (one per frame) for objects that own content; node coordinates are absolute in this version and become parent-interior-local when interiors land.",
+      "description": "One object. Shapes, folders and widgets share one id space. Box/oval/widget use x,y,w,h; lines use a,b; widgets add kind/props/roles/style_set/anim. `cels` holds the interior canvas (one cel per frame) for objects that own one: box, oval, the window/dialog/tabs widgets, group and custom:*. Interior cells are local to the interior's top-left, so moving or resizing the object carries them; x/y/w/h stay absolute document coordinates.",
       "required": ["id", "type"],
       "additionalProperties": false,
       "properties": {
@@ -312,12 +312,12 @@
         },
         "cels": {
           "type": "array",
-          "description": "Interior canvases, one cel per frame, same grammar as a layer's cels. Omitted means the object has no interior.",
+          "description": "Interior canvas, one cel per frame, same grammar as a layer's cels, in coordinates local to the interior's top-left (rect plus the border inset: x+1,y+1 for box/oval and window/dialog/tabs, x,y for a group without a box border and for custom:*). Rendered clipped to the interior rect intersected with every ancestor interior, after the object's own art and before its children. Shrinking the object clips these cells without deleting them. Only box, oval, window, dialog, tabs, group and custom:* draw an interior; omitted means none.",
           "items": {"$ref": "#/$defs/cel"}
         },
         "nodes": {
           "type": "array",
-          "description": "Child objects, nested (not flattened). A child follows its parent and its coordinates are relative to the parent's interior once interiors land; until then they are absolute.",
+          "description": "Child objects, nested (not flattened). A child follows its parent in z-order and draws clipped inside the parent's interior; its x/y/w/h are absolute document coordinates.",
           "items": {"$ref": "#/$defs/node"}
         }
       },

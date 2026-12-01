@@ -294,13 +294,17 @@ impl App {
     /// Begin a widget stamp drag at a document cell. `keep_armed` (Shift)
     /// leaves the kind armed for another stamp.
     pub fn start_stamp(&mut self, x: i32, y: i32, keep_armed: bool) {
+        let (x, y) = self.resolve_guard(x, y);
+        if self.entered_id().is_some() && self.entered_rect().is_none_or(|r| !r.contains(x, y)) {
+            self.set_status(self.interior_hint());
+            return;
+        }
         let Some(kind) = self.pending_widget.clone() else {
             return;
         };
         if !keep_armed {
             self.pending_widget = None;
         }
-        let (x, y) = self.resolve_guard(x, y);
         self.cursor = (x, y);
         self.clamp_cursor();
         // Snapshot the selection for the stamp's undo entry.

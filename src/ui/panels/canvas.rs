@@ -12,7 +12,7 @@ use omaframe::model::{self, PaintColor};
 use omaframe::theme;
 
 use crate::app::{App, Handle, Pick};
-use crate::ui::frame::{draw_box, tool_var, truncate_to};
+use crate::ui::frame::{disp_w, draw_box, tool_var, truncate_to};
 use crate::ui::geometry::{contains, outer_of, LayoutAreas};
 
 /// Map a canvas click to a document cell (viewport-adjusted).
@@ -56,21 +56,7 @@ fn canvas_top(w: usize, ox: i32, oy: i32, cx: i32, cy: i32, t: &theme::Theme) ->
     num(oy, digits, &mut head, &mut head_len);
     head.push(Span::styled("┌".to_string(), edge));
     head_len += 1;
-    let mut tail: Vec<Span> = vec![
-        Span::styled("┐".to_string(), edge),
-        Span::styled("Cursor".to_string(), word),
-        Span::styled(":".to_string(), sep),
-    ];
-    let mut tail_len = 1 + 6 + 1;
-    num(cx, digits, &mut tail, &mut tail_len);
-    tail.push(Span::styled(",".to_string(), sep));
-    tail_len += 1;
-    num(cy, digits, &mut tail, &mut tail_len);
-    // Right end: `┌─╮` (square break, one dash, rounded corner).
-    for s in ["┌", "─", "╮"] {
-        tail.push(Span::styled(s.to_string(), edge));
-        tail_len += 1;
-    }
+    let (tail, tail_len) = cursor_tail(cx, cy, t);
     if head_len + tail_len > total {
         let plain = format!("╭─┐Origin:{ox},{oy}┌Cursor:{cx},{cy}┌─╮");
         return Line::from(Span::styled(truncate_to(&plain, total), edge));
@@ -79,6 +65,133 @@ fn canvas_top(w: usize, ox: i32, oy: i32, cx: i32, cy: i32, t: &theme::Theme) ->
     spans.push(Span::styled("─".repeat(total - head_len - tail_len), edge));
     spans.extend(tail);
     Line::from(spans)
+}
+
+/// Right-hand `┐Cursor:x,y┌─╮` and its width.
+fn cursor_tail(cx: i32, cy: i32, t: &theme::Theme) -> (Vec<Span<'static>>, usize) {
+    let edge = Style::default().fg(tool_var(t, "yellow"));
+    let word = Style::default().fg(tool_var(t, "dark_foreground"));
+    let sep = Style::default().fg(tool_var(t, "selection"));
+    let digits = Style::default().fg(tool_var(t, "dark_foreground"));
+    let mut tail: Vec<Span> = vec![
+        Span::styled("┐".to_string(), edge),
+        Span::styled("Cursor".to_string(), word),
+        Span::styled(":".to_string(), sep),
+    ];
+    let len = 1 + 6 + 1 + cx.to_string().len() + 1 + cy.to_string().len() + 3;
+    tail.push(Span::styled(cx.to_string(), digits));
+    tail.push(Span::styled(",".to_string(), sep));
+    tail.push(Span::styled(cy.to_string(), digits));
+    for s in ["┌", "─", "╮"] {
+        tail.push(Span::styled(s.to_string(), edge));
+    }
+    (tail, len)
+}
+
+/// Breadcrumb segments laid out in `budget` cells: each label's truncated
+/// text, its offset from the breadcrumb start and its width. A label that
+/// does not fit ends the row.
+fn crumb_layout(labels: &[String], budget: usize) -> Vec<(String, usize, usize)> {
+    let mut out: Vec<(String, usize, usize)> = Vec::new();
+    let mut used = 0usize;
+    for (i, label) in labels.iter().enumerate() {
+        if i > 0 {
+            if used + 3 > budget {
+                break;
+            }
+            used += 3;
+        }
+        let avail = budget.saturating_sub(used);
+        if avail == 0 {
+            break;
+        }
+        let text = truncate_to(label, avail);
+        let w = disp_w(&text);
+        out.push((text, used, w));
+        used += w;
+        if w < disp_w(label) || used >= budget {
+            break;
+        }
+    }
+    out
+}
+
+/// Top border while inside an object: `╭─┐Frames › Form › name┌──…──┐
+/// Cursor:x,y┌─╮`. Every segment keeps its cell range so a click can jump.
+fn canvas_top_crumb(
+    w: usize,
+    labels: &[String],
+    cx: i32,
+    cy: i32,
+    t: &theme::Theme,
+) -> Line<'static> {
+    let edge = Style::default().fg(tool_var(t, "yellow"));
+    let name = Style::default().fg(tool_var(t, "dark_foreground"));
+    let sep = Style::default().fg(tool_var(t, "selection"));
+    let total = w + 2;
+    let (tail, tail_len) = cursor_tail(cx, cy, t);
+    let budget = total.saturating_sub(tail_len + 4);
+    if budget == 0 {
+        let plain = format!("╭─┐{}┌Cursor:{cx},{cy}┌─╮", labels.join(" › "));
+        return Line::from(Span::styled(truncate_to(&plain, total), edge));
+    }
+    let segs = crumb_layout(labels, budget);
+    let last = segs.len().saturating_sub(1);
+    let mut spans: Vec<Span> = vec![Span::styled("╭─┐".to_string(), edge)];
+    let mut used = 3usize;
+    for (i, (text, start, width)) in segs.iter().enumerate() {
+        let target = 3 + start;
+        if i > 0 && used + 3 == target {
+            spans.push(Span::styled(" › ".to_string(), sep));
+            used += 3;
+        }
+        while used < target {
+            spans.push(Span::styled(" ".to_string(), sep));
+            used += 1;
+        }
+        let style = if i == last {
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD)
+        } else {
+            name
+        };
+        spans.push(Span::styled(text.clone(), style));
+        used += width;
+    }
+    spans.push(Span::styled("┌".to_string(), edge));
+    used += 1;
+    let fill = total.saturating_sub(used + tail_len);
+    spans.push(Span::styled("─".repeat(fill), edge));
+    spans.extend(tail);
+    Line::from(spans)
+}
+
+/// A click on the canvas top border while inside an object: the breadcrumb
+/// level to jump to (`0` is the layer). `None` outside the breadcrumbs.
+pub fn hit_canvas_breadcrumb(areas: &LayoutAreas, app: &App, col: u16, row: u16) -> Option<usize> {
+    let labels = app.breadcrumb();
+    if labels.len() < 2 || areas.canvas.height == 0 {
+        return None;
+    }
+    let outer = outer_of(areas.canvas);
+    if row != outer.y || col < outer.x {
+        return None;
+    }
+    let total = areas.canvas.width as usize + 2;
+    let budget = total.saturating_sub(tail_len_for(app) + 4);
+    let off = (col - outer.x) as usize;
+    for (i, (_, start, width)) in crumb_layout(&labels, budget).into_iter().enumerate() {
+        let begin = 3 + start;
+        if off >= begin && off < begin + width {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Width of the `Cursor` tail for `app`'s cursor cell, mirroring
+/// [`cursor_tail`].
+fn tail_len_for(app: &App) -> usize {
+    12 + app.cursor.0.to_string().len() + app.cursor.1.to_string().len()
 }
 
 /// Canvas bottom border: `╰─┘Size:{WxH}└──…──╯` (`"empty"` when there is no
@@ -163,17 +276,18 @@ fn cell_source(
     app: &App,
     overlays: &[model::Layer],
     ghosts: &[(u32, Vec<model::Layer>)],
+    scratch: &model::Layer,
     blank: &model::Layer,
     x: i32,
     y: i32,
 ) -> Option<Source> {
-    if let Some((layer, cell)) =
-        app.doc
-            .compose_layer_with_at(app.frame, overlays, &app.scratch, x, y)
+    if let Some((layer, cell)) = app
+        .doc
+        .compose_layer_with_at(app.frame, overlays, scratch, x, y)
     {
         return Some(Source {
             cell,
-            dim: app.options.onion_skin && layer != app.doc.active(),
+            dim: app.dim_cell(layer, x, y),
         });
     }
     for (frame, ghost) in ghosts {
@@ -229,6 +343,14 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
     let overlays = app.widget_overlays();
     let ghosts = app.onion_ghosts();
     let blank = model::Layer::new();
+    let clipped = app.clipped_scratch();
+    let scratch: &model::Layer = clipped.as_ref().unwrap_or(&app.scratch);
+    // The entered object's own origin guide (`accent`, dimmed) sits behind
+    // its canvas content, one row/column outside the interior.
+    let object_rule = app
+        .entered_rect()
+        .map(|r| (r.x - 1 - app.viewport.0, r.y - 1 - app.viewport.1));
+    let object_style = Style::default().fg(t.accent).add_modifier(Modifier::DIM);
     // Onion skinning re-inks every cell outside the active layer (and every
     // ghost frame) to this dim role, keeping the glyph.
     let dim_ink = PaintColor::theme("dark_foreground");
@@ -244,7 +366,7 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
                 wide_skip = false;
                 continue;
             }
-            if is_guard(&app.doc, app.frame, &overlays, &app.scratch, doc_x, doc_y) {
+            if is_guard(&app.doc, app.frame, &overlays, scratch, doc_x, doc_y) {
                 // The wide anchor normally occupies both terminal columns.
                 // When that anchor is clipped off the left edge there is no
                 // emitted span to cover this column, so render a blank to
@@ -266,11 +388,10 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
             // Erased markers compose as transparent, so flag them for
             // inversion or the drag rectangle would be invisible until
             // commit. (`get` filters markers out, hence the raw read.)
-            let erased_preview = app
-                .scratch
+            let erased_preview = scratch
                 .get_raw(doc_x, doc_y)
                 .is_some_and(|c| c.is_transparent());
-            let source = cell_source(app, &overlays, &ghosts, &blank, doc_x, doc_y);
+            let source = cell_source(app, &overlays, &ghosts, scratch, &blank, doc_x, doc_y);
             let mut st = match &source {
                 Some(src) if src.dim => {
                     theme::cell_style(&dim_ink, None, t, app.preview_dark)
@@ -295,10 +416,21 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
                 Some(src) => src.cell.ch.clone(),
                 None if !app.options.origin_guides => " ".to_string(),
                 None => {
-                    if dx as i64 == v_rule && v_rule >= 0 && v_rule < cw as i64 {
+                    let (gx, gy) = (dx as i64, dy as i64);
+                    let obj_v =
+                        object_rule.is_some_and(|(x, _)| gx == x as i64 && x >= 0 && x < cw);
+                    let obj_h =
+                        object_rule.is_some_and(|(_, y)| gy == y as i64 && y >= 0 && y < ch);
+                    if obj_v {
+                        st = object_style;
+                        "┊".to_string()
+                    } else if obj_h {
+                        st = object_style;
+                        "┄".to_string()
+                    } else if gx == v_rule && v_rule >= 0 && v_rule < cw as i64 {
                         st = ruler_style;
                         "┊".to_string()
-                    } else if dy as i64 == h_rule && h_rule >= 0 && h_rule < ch as i64 {
+                    } else if gy == h_rule && h_rule >= 0 && h_rule < ch as i64 {
                         st = ruler_style;
                         "┄".to_string()
                     } else {
@@ -399,9 +531,10 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
     }
     f.render_widget(Paragraph::new(lines), areas.canvas);
     let size = model::content_bounds(&app.doc, app.frame).map(|b| (b.w, b.h));
-    draw_box(
-        f,
-        outer,
+    let crumb = app.breadcrumb();
+    let top = if crumb.len() > 1 {
+        canvas_top_crumb(w, &crumb, app.cursor.0, app.cursor.1, t)
+    } else {
         canvas_top(
             w,
             app.viewport.0,
@@ -409,7 +542,12 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
             app.cursor.0,
             app.cursor.1,
             t,
-        ),
+        )
+    };
+    draw_box(
+        f,
+        outer,
+        top,
         Style::default().fg(tool_var(t, "yellow")),
         canvas_bottom(w, size, t),
     );

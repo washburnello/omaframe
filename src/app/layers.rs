@@ -283,6 +283,7 @@ impl App {
         // undoes the text itself, not an earlier entry under its preview.
         self.commit_text();
         if self.history.undo(&mut self.doc) {
+            self.sync_entered();
             self.sel = self.history.selection().clone();
             self.dirty = true;
             self.set_status("undo");
@@ -295,6 +296,7 @@ impl App {
         // Never replay an entry under a live text preview.
         self.commit_text();
         if self.history.redo(&mut self.doc) {
+            self.sync_entered();
             self.sel = self.history.selection().clone();
             self.dirty = true;
             self.set_status("redo");

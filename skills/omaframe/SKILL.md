@@ -169,6 +169,56 @@ glyphs into `cels` for an object — write the object.
   directly beside it (one cell outside the border); do not leave a gap.
 - A widget drawn over a shape sits on top in z-order; a cel cell painted over
   either one wins (paint is composed above node art).
+- An object with an **interior** (see §2.2) paints its own `cels` after its
+  art, then its children clipped inside it.
+
+### 2.2 Object interiors
+
+Some objects own a drawable canvas inside themselves. Writing cells there is
+how you put content in a box or container without touching the layer:
+
+| Object | Interior | Local `(0,0)` at |
+|---|---|---|
+| `box`, `oval` | yes | `(x+1, y+1)` |
+| widget `window`, `dialog`, `tabs` | yes | `(x+1, y+1)` |
+| widget `group` (`border: "box"`) | yes | `(x+1, y+1)` |
+| widget `group` (other borders) | yes | `(x, y)` — the whole rect |
+| widget `custom:*` | yes | `(x, y)` — the whole rect |
+| any other object | none | — |
+
+Cells live in the object's `cels`, one entry per frame, exactly like a layer's
+(`[cells]` or `"hold"`), and in **interior-local** coordinates: add the
+object's `{x, y}` plus the inset to get the document cell, and subtract them
+to place a cell. The two coordinate spaces are why moving or resizing the
+object never requires rewriting the interior:
+
+```jsonc
+{ "type": "box", "id": 11, "x": 2, "y": 1, "w": 20, "h": 6, "style": "rounded",
+  "cels": [ [
+    { "x": 0, "y": 0, "ch": "S", "fg": "foreground", "bg": null },
+    { "x": 1, "y": 0, "ch": "e", "fg": "foreground", "bg": null },
+    { "x": 2, "y": 0, "ch": "t", "fg": "foreground", "bg": null }
+  ] ] }
+```
+
+Those cells render at `(3,2)`, `(4,2)`, `(5,2)` — inside the box's border.
+Move the box to `x: 6` and the text moves with it, untouched. Shrink `w` and
+the cells past the new right edge stop rendering (they are kept, not deleted);
+grow it again and they reappear. Interior content is clipped by every ancestor
+interior too, so a child box's text cannot spill out of its container.
+
+Rules:
+
+- Never write an object's interior cells onto a layer cel: they are separate
+  canvases, and layer paint wins over the interior at render.
+- A container's children are separate objects in its `nodes` array (z-order
+  after the parent); their content lives in their own `cels`, not in the
+  parent's.
+- The app enters an interior by double-clicking the object with the Select
+  tool (Esc or the breadcrumb leaves). Every tool then paints that canvas;
+  undo is canvas-qualified and never crosses over.
+- `flatten` bakes each flattened object's interior into its layer at document
+  coordinates, so a flattened box keeps its content.
 
 The CLI equivalent is the `omaframe-export` binary:
 
@@ -188,7 +238,8 @@ data until the timeline lands in the app.
 
 Edit the JSON (or the file via the app). Widgets are objects inside their
 layer's `nodes` tree: move/resize their `{x, y, w, h}` or change `props`; do
-not add their art to `cels`/cells. The same holds for `box`, `oval` and
+not add their art to `cels`/cells. Content drawn *inside* an object belongs in
+that object's own `cels`, never on a layer (§2.2). The same holds for `box`, `oval` and
 `line` nodes: move them by editing `{x, y, w, h}` (or a line's `a`/`b`), never
 by repainting their outline chars. Node ids start at 1 and are unique across
 shapes, folders and widgets; children live in their parent's `nodes` array.

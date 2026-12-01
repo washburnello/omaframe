@@ -34,6 +34,10 @@ Nothing outside a focused field responds to keys. Clicking a field focuses it
 with the caret where clicked; clicking anywhere else unfocuses it (and
 cancels a live File-row edit).
 
+`Esc` has one global job when no field, session or drag owns the keyboard: it
+leaves the object interior the canvas is inside, one level per press. The
+breadcrumb in the canvas top border is the mouse route to the same levels.
+
 ## File dialog
 
 The dialog has ONE path field, and it always shows exactly the path that will
@@ -94,6 +98,28 @@ A numeric row is a field while it is open:
 Everything else on the panel is a click; keys belong to a side-panel field
 whenever one holds the keyboard, and `Esc` only closes the panel when none
 does.
+
+## Pointer shapes
+
+On terminals that speak `OSC 22` the mouse pointer gains a shape per region,
+so the affordance is visible before the click: `crosshair` on the canvas for
+the drawing tools, `text` over the Text tool and every field, `move` /
+`grabbing` over a Select-tool pick, the matching resize arrow over a selection
+handle or a panel seam, `pointer` over clickable chrome and scrollbars, and
+`not-allowed` when the Erase tool is over a widget. Everywhere else the
+pointer is `default`.
+
+Support is detected once at startup by querying `OSC 22` (a short read before
+the event loop starts, so the terminal's reply is never mistaken for typing).
+When no reply comes, known terminals are recognised from the environment
+(kitty, Ghostty, foot, WezTerm, xterm) while Alacritty is known-bad; inside a
+multiplexer (`tmux`, `zellij`, `screen`) or an unknown `TERM_PROGRAM` only a
+real reply counts. Settings ▸ General ▸ `pointer shapes` overrides detection
+with `auto` / `on` / `off`, and Settings ▸ About reports what was detected.
+
+The pointer is always reset to the terminal's own shape on exit (including the
+panic path). Terminals without `OSC 22` keep the older language: hovered panel
+seams and rows light up with the theme accent instead.
 
 ## See also
 

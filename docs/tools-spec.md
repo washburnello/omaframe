@@ -19,8 +19,9 @@ Every drawing tool follows the same protocol:
 - One gesture is at most one undo entry. An empty diff pushes nothing
   (a 1×1 box, an unmoved drag, an Esc cancel). Any commit clears redo.
 - The undo stack is capped at 50 entries (`MAX_UNDO`); older entries drop.
-- All drawing, erasing and snapping act on the **active layer only**;
-  selection moves are the exception and may touch several layers (§7.6).
+- All drawing, erasing and snapping act on the **active canvas only**: the
+  active layer, or — while inside an object — that object's interior (§14).
+  Selection moves are the exception and may touch several layers (§7.6).
   Compose preview always shows the full visible stack.
 - Coordinates are `(i32, i32)` document cells with y growing downward.
   Negative and off-grid coordinates are legal; the viewport clips at render.
@@ -452,6 +453,11 @@ One gesture pushes at most one entry, at release (or on commit keys).
 | Layer add / delete / rename / reorder | 1 |
 | Pan | 0 |
 | Esc cancel | 0 |
+| Enter / leave an object's interior | 0 (session state, never saved) |
+
+Every cell commit is canvas-qualified (`CanvasId`): a layer canvas or an
+object's interior. An interior edit is one entry per gesture exactly as a
+layer edit is, and undo can only ever restore it into that interior.
 
 ## 11. Widgets
 
@@ -806,3 +812,47 @@ and slots into bbox-relative indices. `style::put_widget` loads the target
 style's file, inserts (or replaces) the named widget, writes it back and the
 app rescans the library. Deleting a widget uses `style::remove_widget`
 (two-step in the browser). Name collisions prompt once for a second save.
+
+## 14. Object interiors
+
+A box, an oval or a container widget owns a canvas inside itself
+(`Body::interior_inset`, model-api §6.1): a box/oval and the `window`,
+`dialog` and `tabs` widgets inset one cell for their border, a `group` insets
+when its `border` prop is `box`, and a `custom:*` widget takes its whole rect.
+Interior cells are stored in `Node.cels`, per frame, in coords local to the
+interior's top-left. The nesting is the tool's canvas, not a second document.
+
+- **Enter.** With the Select tool, a second press on the same cell within
+  400 ms (`CANVAS_DBLCLICK_MS`) enters the innermost visible object with an
+  interior under the pointer (`App::press_enters`). Entering switches the
+  active layer to the object's layer, clears the selection and the live
+  gesture, and moves the cursor to the interior origin. `App::entered` is a
+  node-id path; entering a nested object pushed from inside builds the real
+  containment chain, so `Frames › Panel › Inner` is the breadcrumb.
+- **Paint target.** `App::active_canvas()` returns `Interior(id)` while
+  entered and `Layer(active)` otherwise. Every tool reads the current canvas
+  (`App::canvas_cells`, document coords) and commits through it
+  (`App::commit_canvas_patch`, which clips the gesture to the interior and
+  makes it local): pencil, erase, color, fill, text, box and line in characters
+  mode, paste, cut/delete and selection moves.
+- **Inert outside.** A press outside the entered interior (or on an interior
+  that shrank to nothing) starts no gesture and sets the status hint
+  `inside <name> · Esc or click the breadcrumb to exit`.
+- **Clip, never delete.** The rendered region is the interior rect
+  intersected with every ancestor interior. A shrink hides the cells beyond
+  the new edge; a grow shows them again. Nothing rewrites the cel, so a
+  W/N resize carries the content with the edge.
+- **Fill and erase stay inside.** The bucket walks the entered canvas only:
+  an interior fill cannot leak onto the layer, and a layer fill cannot flood
+  into an interior. Both are separate canvases.
+- **Select sees one canvas.** While entered, picks (`pick_canvas`) and
+  rubber bands resolve against that interior's cells only — no widgets, no
+  other layers, and no cells outside the interior rect.
+- **Preview.** The live scratch renders clipped to the entered interior, so a
+  drag that strays past the edge previews exactly what will commit.
+- **Exit.** Esc (with no gesture, text session or field focused) pops one
+  level; a breadcrumb click jumps to that level, and the layer segment leaves
+  fully. Both restore the layer canvas as the paint target.
+- **Flatten.** Edit ▸ Flatten widget bakes each flattened object's interior
+  cel into its layer at document coordinates, under hand paint, in z-order —
+  the same order the render walk paints it.

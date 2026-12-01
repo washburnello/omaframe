@@ -30,9 +30,10 @@ variables (`PaintColor::Theme`, resolved per render via `tool_var` /
   disabled rows, and `├─┤` dividers in the group-divider roles.
 - Canvas exception: the top/bottom borders carry readouts, not a title
   (`╭─┐Origin:{ox},{oy}┌──…──┐Cursor:{cx},{cy}┌─╮`,
-  `╰─┘Size:{WxH}└──…──╯`); right end of the top is the fixed `┌─╮` break. While
-  the Settings panel is open it takes the canvas box and carries the `Settings`
-  title instead (§13).
+  `╰─┘Size:{WxH}└──…──╯`); right end of the top is the fixed `┌─╮` break.
+  Inside an object's interior the top border carries the breadcrumb instead of
+  `Origin` (§6). While the Settings panel is open it takes the canvas box and
+  carries the `Settings` title instead (§13).
 - Status exception: the very bottom terminal row is one borderless,
   full-width status line, below every panel (§10). All other layout lives
   in the rows above it.
@@ -58,7 +59,7 @@ variables (`PaintColor::Theme`, resolved per render via `tool_var` /
 | `light_foreground` | Panel titles (`Tools`, `Colors`, `Layers`, `File:` label), scrollbar `▲ ▼` ends and `┃` thumb, dialog path row + caret ink, inspector field values / resolved colour names |
 | `foreground` | Body text and glyphs: inactive tool rows, layer names/eyes, add row, pot radios (`○ ● ◉`), dialog rows/buttons/message, unsaved title + button labels |
 | `background` | Text sitting ON an accent block (active-row glyphs/labels) |
-| `accent` (field `t.accent` for block fills; resolved var for dialog chrome) | Active/selected full-bleed blocks (active tool, active tab, active layer, selected dialog rows, inline File-row field buffer), dialog sidebar places + confirm frame + `create folder` affordance, the primary Save button of the unsaved modal, Save-family menu actions, `-empty-` row text, search magnifier + caret, scroll arrows in palette grid, stepper label, inspector type header / expanders / `+ add` / overridden colour names / edit buffer block |
+| `accent` (field `t.accent` for block fills; resolved var for dialog chrome) | Active/selected full-bleed blocks (active tool, active tab, active layer, selected dialog rows, inline File-row field buffer), dialog sidebar places + confirm frame + `create folder` affordance, the primary Save button of the unsaved modal, Save-family menu actions, `-empty-` row text, search magnifier + caret, scroll arrows in palette grid, stepper label, inspector type header / expanders / `+ add` / overridden colour names / edit buffer block, the last (active) canvas breadcrumb segment, the entered canvas's object origin guide (dimmed) |
 | `red` | Hotkey letter on an active block, layer delete `x`, inspector list-item delete `x`, dirty `*` on File/Save, the armed `Overwrite` confirm frame + label, status-line errors (text + `▏` marker) |
 | `selection` | Divider `─` runs, scrollbar `│` track, `:` separators in readouts, status-line info/hint marker |
 | `lighter_background` | Canvas doc −1 guides (`┊`/`┄`, vertical wins the crossing) |
@@ -116,6 +117,12 @@ Notes:
 - The document origin guides (`┊`/`┄` at the −1 row and column) follow
   Settings ▸ Canvas ▸ `show origin guides` (on by default, persisted as
   `origin_guides`); off draws empty cells, nothing else.
+- Inside an object its **object origin guide** uses the same glyphs at the
+  interior's own −1 row and column (`interior_rect.x - 1`,
+  `interior_rect.y - 1`), in `accent` with the DIM modifier — a different role
+  from the canvas guide so the two levels never read alike. Same gate, same
+  empty-cell rule, vertical wins the crossing; at layer level only the canvas
+  guide exists.
 - Panel columns are separated by 1-cell breathing gaps (`GAP_W`) that
   belong to no panel (clicks there do nothing).
 - Menu: `MENU_H = 3` rows (item border, File row, bottom border); item hit
@@ -175,7 +182,11 @@ Notes:
   the options once on release. Sizes persist as permille fractions
   (`panel_left_w`, `panel_right_w`, `panel_tools_h`, `panel_palette_h`,
   `panel_widgets_h`, `panel_layers_h`; `0` = default), so they scale with
-  the terminal and old options files load unchanged.
+  the terminal and old options files load unchanged. When pointer shapes are
+  effective (§14) a hovered seam does not take the accent recolour: the
+  resize cursor (`ns-resize` on horizontal seams, `ew-resize` on column
+  edges) carries the affordance instead; the accent hover stays the fallback
+  everywhere else.
 - Minimum terminal 60×17 (`MIN_W`/`MIN_H`): the last row is the status
   line, the body above it is the old 60×16. Below the minimum a one-line
   guard message replaces the whole layout, and the dialog renders nothing.
@@ -257,6 +268,17 @@ Notes:
   content. Label words + digits in `dark_foreground`, `:`/`,` in
   `selection`. The bottom readout always shows the size; Select hover
   hints moved to the status line (§10).
+- Canvas breadcrumb (inside an object): `Layer › name › name`, replacing the
+  `Origin` readout in the same border slot; the `Cursor` readout stays right.
+  Segments are the active layer then the entered objects outermost-first, so
+  the last one is the canvas being edited: the ` › ` separators in
+  `selection` (the readout separator role), the inactive names in
+  `dark_foreground`, the last name in `accent` + BOLD, over the same yellow
+  frame. It truncates per segment by display width (a segment that
+  does not fit ends the row) and never splits a wide char; every visible
+  segment is a click target (jump to that level, the layer segment leaves
+  fully). When even one segment does not fit, the border falls back to the
+  truncated plain string.
 - Search row: ` {query}█ {shown}/{total}` when focused, ` {query}
   {shown}/{total}` when filtering unfocused, ` search… {total}` when
   empty (whole empty row in `selection`, counts `dark_foreground`
@@ -408,6 +430,10 @@ Notes:
   `Line · drag`, `Handle · drag to resize`, `Selection 4×3 · drag`.
   Nothing shows when nothing is hovered. A draggable panel border takes
   precedence for any tool and shows `drag to resize · double-click resets`.
+- Inside an object's interior the idle hint is
+  `inside <name> · Esc or click the breadcrumb to exit` (also what a press
+  outside the interior reports). A hover pick still wins while one is live;
+  the interior hint fills the gap at rest.
 - Swatch hover (any tool): a Colors swatch shows its full theme variable
   name — `darker_background · left-click fg · right-click bg` — while no
   message is live and no modal/overlay is open. Resize hover wins over it.
@@ -735,7 +761,44 @@ and keep working; canvas presses and their gestures are off while it is open.
   version (from `Cargo`), config folder, Omarchy theme name, theme file and
   the `.oframe` format version.
 
-## 14. Open questions / risks (for the manager)
+## 14. Pointer shapes (`OSC 22`)
+
+The mouse pointer is part of the chrome on terminals that support `OSC 22`
+(`ESC ] 22 ; <name> ESC \`). Support is probed once at startup: the app writes
+`ESC ] 22 ; ?__current__ ESC \` and reads the reply for ~120 ms before the
+event loop starts, so a reply never reaches crossterm as keypresses. A
+terminal that answers supports shapes; otherwise env hints decide for known
+terminals (`xterm-kitty` / `KITTY_WINDOW_ID`, Ghostty, `foot*`, WezTerm,
+`XTERM_VERSION`), and Alacritty is known-bad. Inside a multiplexer (`TMUX`,
+`ZELLIJ`, `STY`) or an unknown `TERM_PROGRAM`, only a real query reply counts.
+
+- Fallback law: with shapes effective, a hovered panel seam keeps its glyph
+  and loses only the `accent` hover recolour; every other hover tint (handles,
+  selected entities, rows, swatches) is unchanged. Without shapes, every
+  existing recolour stays exactly as documented above.
+- Settings ▸ General ▸ `pointer shapes`: `auto` (detection, default), `on`,
+  `off`; persisted as `pointer_shapes` and applied live. Settings ▸ About
+  carries `pointer shapes` with the detection result, e.g.
+  `supported (query reply)` or `unsupported (alacritty)`.
+- Shapes, by region (one `pointer_for(app, areas, col, row)` map):
+
+| Region | Shape |
+|---|---|
+| Canvas, Pencil/Erase/Box/Line/Color/Fill/Dropper | `crosshair` |
+| Canvas, Text tool | `text` |
+| Canvas, Select tool over a pickable entity / inside the selection | `move` (`grabbing` while the drag is live) |
+| Canvas, Select tool over a resize handle | `nwse-resize` / `nesw-resize` / `ew-resize` / `ns-resize` by handle |
+| Canvas, Erase tool over a widget | `not-allowed` |
+| Panel seams (horizontal seams / column edges) | `ns-resize` / `ew-resize` |
+| Clickable chrome (menu, Edit rows, tools, palette cells/tabs/stepper, swatches, layers rows/buttons, widget cards, builder buttons, buttons, scrollbar arrows/thumbs, Settings rows/sections/close) | `pointer` |
+| Text fields (File row name/folder, dialog path and New Folder row, palette and Widgets searches, inspector text/int edits, Settings number rows, layer rename, style/builder name fields) | `text` |
+| Everything else (blank chrome, read-only rows, backdrop) | `default` |
+
+- Writes are change-only (one `current` cache); the app always sends an empty
+  `OSC 22` on normal exit and through the panic/terminal-restore path, so the
+  shell never inherits a custom pointer.
+
+## 15. Open questions / risks (for the manager)
 
 - Narrow terminals clip trailing menu items to zero width (by design, no
   spill) — clipped actions are undiscoverable; consider overflow affordance.

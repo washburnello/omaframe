@@ -363,11 +363,65 @@ pub fn pick(doc: &Document, sel: SelState, cell: (i32, i32), mods: PickMods) -> 
     Pick::Empty
 }
 
+/// [`pick`] inside one canvas view: the entered object's interior. Only that
+/// canvas's cells are entities — no widgets, no other layers.
+fn pick_canvas(
+    layer: usize,
+    view: &Layer,
+    sel: SelState,
+    cell: (i32, i32),
+    mods: PickMods,
+) -> Pick {
+    let (x, y) = cell;
+    if mods.alt && sel.bbox.is_some_and(|r| r.contains(x, y)) {
+        return Pick::InsideSelection;
+    }
+    if let Some(hs) = sel.handles {
+        if let Some(h) = hs.at(x, y) {
+            return Pick::Handle(h);
+        }
+    }
+    if let Some(hit) = entity::detect_line_tip(view, x, y) {
+        return Pick::LineTip {
+            layer,
+            tip: hit.tip,
+            anchor: hit.anchor,
+            cells: entity::tip_cells(view, x, y),
+            arrow: hit.arrow.is_some(),
+        };
+    }
+    if let Some(hit) = entity::find_box(view, x, y) {
+        return Pick::Box {
+            layer,
+            rect: hit.rect,
+        };
+    }
+    if let Some(cells) = entity::detect_word(view, x, y) {
+        if let Some(rect) = entity::word_rect(view, &cells) {
+            return Pick::Word { layer, rect };
+        }
+    }
+    if let Some(cells) = entity::trace_line_entity(view, x, y) {
+        return Pick::Line { layer, cells };
+    }
+    Pick::Empty
+}
+
 impl App {
+    /// The pick the pointer resolves against: the whole document at layer
+    /// level, one object's interior while inside it.
+    fn current_pick(&self, state: SelState, cell: (i32, i32), mods: PickMods) -> Pick {
+        match self.entered_id() {
+            Some(_) => pick_canvas(self.doc.active(), &self.canvas_cells(), state, cell, mods),
+            None => pick(&self.doc, state, cell, mods),
+        }
+    }
+
     /// Recompute the Select-tool hover pick, memoized on the document
     /// generation, cell, modifiers and selection state. Cheap to call every
     /// frame; frozen while a drag is in flight.
     pub fn refresh_hover(&mut self) {
+        self.sync_entered();
         if self.is_drawing() {
             return;
         }
@@ -397,7 +451,7 @@ impl App {
             let state = SelState { handles, bbox };
             (
                 self.cursor,
-                pick(&self.doc, state, self.cursor, PickMods { alt: self.hover_alt }),
+                self.current_pick(state, self.cursor, PickMods { alt: self.hover_alt }),
             )
         });
     }
@@ -656,16 +710,17 @@ impl App {
         (rect.w > 0 && rect.h > 0).then_some(HandleSet { rect, axes })
     }
 
-    /// Resolve one entity to its own cells, layer-qualified.
+    /// Resolve one entity to its own cells, layer-qualified. Inside an
+    /// object, the entity's layer reads as that object's interior view.
     fn ent_cells(&self, ent: &Ent) -> Vec<(usize, (i32, i32), Cell)> {
         let layer_cells = |layer: usize, rect: Option<&Rect>, cells: Option<&[(i32, i32)]>| {
-            let Some(nl) = self.doc.layers.get(layer) else {
+            if self.doc.layers.get(layer).is_none() {
                 return Vec::new();
-            };
+            }
+            let view = self.layer_cells_doc(layer);
             let wanted: Option<std::collections::HashSet<(i32, i32)>> =
                 cells.map(|cs| cs.iter().copied().collect());
-            nl.cel(0)
-                .entries()
+            view.entries()
                 .filter(|((x, y), c)| {
                     !c.is_transparent()
                         && match (rect, &wanted) {
@@ -781,29 +836,38 @@ impl App {
     /// overlaps the band are owned by that entity and are not selected.
     fn entities_in_rect(&self, band: &Rect) -> Sel {
         let mut ents: Vec<Ent> = Vec::new();
-        // Widgets are objects, not cells: a band takes one fully inside.
-        for w in self.doc.nodes.iter().filter(|n| n.is_widget() && n.visible) {
-            if !self.doc.layers.get(w.layer).is_some_and(|nl| nl.visible) {
-                continue;
-            }
-            let wr = w.rect();
-            if !(wr.x <= band.right()
-                && wr.right() >= band.x
-                && wr.y <= band.bottom()
-                && wr.bottom() >= band.y)
-            {
-                continue;
-            }
-            if Self::rect_inside(band, &wr) {
-                ents.push(Ent::Widget {
-                    id: w.id,
-                    rect: wr,
-                });
+        let inside = self.entered_id().is_some();
+        // Widgets are objects, not cells: a band takes one fully inside. An
+        // object's interior is its own canvas, so its nodes are not banded.
+        if !inside {
+            for w in self.doc.nodes.iter().filter(|n| n.is_widget() && n.visible) {
+                if !self.doc.layers.get(w.layer).is_some_and(|nl| nl.visible) {
+                    continue;
+                }
+                let wr = w.rect();
+                if !(wr.x <= band.right()
+                    && wr.right() >= band.x
+                    && wr.y <= band.bottom()
+                    && wr.bottom() >= band.y)
+                {
+                    continue;
+                }
+                if Self::rect_inside(band, &wr) {
+                    ents.push(Ent::Widget {
+                        id: w.id,
+                        rect: wr,
+                    });
+                }
             }
         }
-        for (layer, nl) in visible_layers(&self.doc) {
-            let mut cells: Vec<(i32, i32)> = nl
-                .cel(0)
+        let layers: Vec<usize> = if inside {
+            vec![self.doc.active()]
+        } else {
+            visible_layers(&self.doc).map(|(idx, _)| idx).collect()
+        };
+        for layer in layers {
+            let view = self.layer_cells_doc(layer);
+            let mut cells: Vec<(i32, i32)> = view
                 .entries()
                 .filter(|((x, y), c)| !c.is_transparent() && band.contains(*x, *y))
                 .map(|((x, y), _)| (x, y))
@@ -817,15 +881,15 @@ impl App {
                 if owned.contains(&pos) {
                     continue;
                 }
-                let Some(cell) = nl.cel(0).get(*x, *y) else {
+                let Some(cell) = view.get(*x, *y) else {
                     continue;
                 };
                 if entity::is_text_ch(&cell.ch) {
-                    if let Some(cells) = entity::detect_word(nl.cel(0), *x, *y) {
+                    if let Some(cells) = entity::detect_word(&view, *x, *y) {
                         for p in &cells {
                             owned.insert(*p);
                         }
-                        if let Some(r) = entity::word_rect(nl.cel(0), &cells) {
+                        if let Some(r) = entity::word_rect(&view, &cells) {
                             if Self::rect_inside(band, &r) {
                                 ents.push(Ent::Word { layer, rect: r });
                             }
@@ -834,10 +898,10 @@ impl App {
                     }
                 }
                 if entity::is_border_glyph(&cell.ch) || entity::is_arrow(&cell.ch) {
-                    if let Some(hit) = entity::find_box(nl.cel(0), *x, *y) {
+                    if let Some(hit) = entity::find_box(&view, *x, *y) {
                         if hit.rect.w >= 2 && hit.rect.h >= 2 {
                             if !boxes.contains(&hit.rect) {
-                                for p in entity::cells_in_box(nl.cel(0), &hit.rect) {
+                                for p in entity::cells_in_box(&view, &hit.rect) {
                                     owned.insert(p);
                                 }
                                 if Self::rect_inside(band, &hit.rect) {
@@ -851,7 +915,7 @@ impl App {
                             continue;
                         }
                     }
-                    if let Some(cells) = entity::trace_line_entity(nl.cel(0), *x, *y) {
+                    if let Some(cells) = entity::trace_line_entity(&view, *x, *y) {
                         for p in &cells {
                             owned.insert(*p);
                         }
@@ -952,7 +1016,7 @@ impl App {
     }
 
     pub(super) fn resolve_guard(&self, x: i32, y: i32) -> (i32, i32) {
-        if x > 0 && self.doc.is_continuation(x, y) {
+        if x > 0 && self.canvas_is_continuation(x, y) {
             (x - 1, y)
         } else {
             (x, y)
@@ -968,7 +1032,7 @@ impl App {
         tip: (i32, i32),
         cells: &[(i32, i32)],
     ) -> (PaintColor, Option<PaintColor>, bool, bool) {
-        let layer = self.doc.active_layer();
+        let layer = self.canvas_cells();
         if let Some(c) = layer.get(tip.0, tip.1) {
             return (c.fg, c.bg, c.bold, c.italic);
         }
@@ -1050,14 +1114,19 @@ impl App {
         self.sync_inspector();
     }
 
-    /// Snap a patch against one named layer.
+    /// Snap a patch against one canvas: a layer's own cel, or an entered
+    /// interior seen in document coordinates.
     fn snap_layer(&self, layer: usize, patch: &mut Layer) {
-        draw::snap_patch(&self.doc, layer, patch);
+        if self.entered_id().is_some() && layer == self.doc.active() {
+            self.snap_canvas(patch);
+        } else {
+            draw::snap_patch(&self.doc, layer, patch);
+        }
     }
 
-    /// Snap a patch against the active layer.
+    /// Snap a patch against the active canvas.
     fn snap_active(&self, patch: &mut Layer) {
-        self.snap_layer(self.doc.active(), patch);
+        self.snap_canvas(patch);
     }
 
     /// Begin a left-drag gesture at a document cell.
@@ -1072,6 +1141,17 @@ impl App {
         let (x, y) = self.resolve_guard(x, y);
         self.cursor = (x, y);
         self.clamp_cursor();
+        // A second Select press on an object enters its own canvas; a press
+        // outside the entered interior is inert.
+        if self.tool == Tool::Select && self.press_enters(x, y) {
+            return;
+        }
+        if self.entered_id().is_some()
+            && self.entered_rect().is_none_or(|rect| !rect.contains(x, y))
+        {
+            self.set_status(self.interior_hint());
+            return;
+        }
         // Snapshot the selection for the undo entry (restored on undo).
         self.gesture_sel = self.sel.clone();
         match self.tool {
@@ -1127,7 +1207,7 @@ impl App {
             handles: self.selection_handles(),
             bbox: self.sel.bbox(),
         };
-        let hit = pick(&self.doc, state, (x, y), PickMods { alt });
+        let hit = self.current_pick(state, (x, y), PickMods { alt });
 
         if let Pick::Handle(h) = hit {
             self.begin_handle_drag(h, x, y);
@@ -1300,8 +1380,13 @@ impl App {
     fn box_interior_bounds(&self, rect: &Rect) -> Option<Rect> {
         let mut min = (i32::MAX, i32::MAX);
         let mut max = (i32::MIN, i32::MIN);
-        for (_, nl) in visible_layers(&self.doc) {
-            for ((x, y), c) in nl.cel(0).entries() {
+        let layers: Vec<usize> = if self.entered_id().is_some() {
+            vec![self.doc.active()]
+        } else {
+            visible_layers(&self.doc).map(|(idx, _)| idx).collect()
+        };
+        for layer in layers {
+            for ((x, y), c) in self.layer_cells_doc(layer).entries() {
                 if c.is_transparent() || !rect.contains(x, y) {
                     continue;
                 }
@@ -1453,8 +1538,7 @@ impl App {
     /// whatever its colors). Existing modifiers ride along; new blocks have
     /// none.
     fn recolor_dab(&self, x: i32, y: i32) -> Option<Layer> {
-        let idx = self.doc.active();
-        let active = self.doc.layers.get(idx)?.cel(0).get(x, y);
+        let active = self.canvas_cells().get(x, y);
         let mut dab = Layer::new();
         if let Some(c) = active {
             dab.set(
@@ -1498,16 +1582,42 @@ impl App {
     /// immediately; an empty result commits nothing.
     pub fn flood_fill(&mut self, x: i32, y: i32) {
         let (x, y) = self.resolve_guard(x, y);
+        // Inside an object the fill walks that interior only: a layer fill
+        // never floods into an interior, and vice versa.
+        let inside = self.entered_id().is_some();
+        let view = inside.then(|| self.canvas_cells());
+        let overlays = if inside {
+            Vec::new()
+        } else {
+            self.styled_overlays()
+        };
+        let at = |cx: i32, cy: i32| match &view {
+            Some(v) => v.get(cx, cy),
+            None => self
+                .doc
+                .compose_with_at(self.frame, &overlays, &self.scratch, cx, cy),
+        };
         let (ox, oy) = self.viewport;
         let (vw, vh) = self.visible;
-        let x1 = ox.saturating_add(vw.max(1));
-        let y1 = oy.saturating_add(vh.max(1));
+        let mut x1 = ox.saturating_add(vw.max(1));
+        let mut y1 = oy.saturating_add(vh.max(1));
+        if inside {
+            let Some(rect) = self.entered_rect() else {
+                self.set_status(self.interior_hint());
+                return;
+            };
+            if !rect.contains(x, y) {
+                self.set_status(self.interior_hint());
+                return;
+            }
+            x1 = x1.min(rect.right().saturating_add(1));
+            y1 = y1.min(rect.bottom().saturating_add(1));
+        }
         if x < ox || x >= x1 || y < oy || y >= y1 {
             self.set_status("fill: outside the viewport");
             return;
         }
-        let overlays = self.styled_overlays();
-        let seed = self.doc.compose_with_at(self.frame, &overlays, &self.scratch, x, y);
+        let seed = at(x, y);
         let same_fg = seed.as_ref().map(|c| c.fg.clone());
         let same_ch = seed.as_ref().map(|c| c.ch.clone());
         let seed_border = seed
@@ -1531,7 +1641,7 @@ impl App {
             if patch.len() >= Self::MAX_FILL_CELLS {
                 break;
             }
-            let cur = self.doc.compose_with_at(self.frame, &overlays, &self.scratch, cx, cy);
+            let cur = at(cx, cy);
             let hit = match (&cur, &same_fg) {
                 (None, None) => true,
                 (Some(c), Some(fg)) => {
@@ -1567,8 +1677,7 @@ impl App {
             return;
         }
         let n = patch.len();
-        self.history.set_pending_selection(self.gesture_sel.clone());
-        if self.history.commit(&mut self.doc, &patch) {
+        if self.commit_canvas_patch(&patch, self.gesture_sel.clone()) {
             self.dirty = true;
             self.set_status(format!("fill: {n} cells"));
         }
@@ -1855,8 +1964,7 @@ impl App {
                     return;
                 }
                 let patch = self.tip_patch(tip, anchor, &cells, arrow, cur);
-                self.history.set_pending_selection(self.gesture_sel.clone());
-                if self.history.commit(&mut self.doc, &patch) {
+                if self.commit_canvas_patch(&patch, self.gesture_sel.clone()) {
                     self.dirty = true;
                 }
                 self.set_sel(Sel::None);
@@ -2140,10 +2248,11 @@ impl App {
     ) -> (Layer, Layer) {
         use std::collections::{HashMap, HashSet};
 
-        let Some(nl) = self.doc.layers.get(layer_idx) else {
+        if self.doc.layers.get(layer_idx).is_none() {
             return (Layer::new(), Layer::new());
-        };
-        let atts = entity::trace_box_attachments(nl.cel(0), old);
+        }
+        let view = self.layer_cells_doc(layer_idx);
+        let atts = entity::trace_box_attachments(&view, old);
         let mut erase = Layer::new();
         let mut draw = Layer::new();
         if atts.is_empty() {
@@ -2153,7 +2262,7 @@ impl App {
         let mut run_colors: HashMap<(i32, i32), Cell> = HashMap::new();
         for att in &atts {
             for p in &att.run {
-                if let Some(c) = nl.cel(0).get(p.0, p.1) {
+                if let Some(c) = view.get(p.0, p.1) {
                     run_colors.entry(*p).or_insert(c);
                 }
             }
@@ -2174,12 +2283,12 @@ impl App {
                 after,
                 att.out,
                 att.far,
-                nl.cel(0).get(att.far.0, att.far.1),
+                view.get(att.far.0, att.far.1),
                 &blocked,
                 &run_colors,
             ));
             if att.arrow_into_box && !blocked.contains(&after) {
-                let (fg, bg) = match att.run.first().and_then(|p| nl.cel(0).get(p.0, p.1)) {
+                let (fg, bg) = match att.run.first().and_then(|p| view.get(p.0, p.1)) {
                     Some(c) => (c.fg, c.bg),
                     None => (PaintColor::theme("foreground"), None),
                 };
@@ -2201,10 +2310,11 @@ impl App {
     /// perimeter junctions that did not move, and reflow attached connectors
     /// exactly as a move does.
     fn box_outline_patch(&self, layer_idx: usize, start: &Rect, r: &Rect) -> Layer {
-        let Some(nl) = self.doc.layers.get(layer_idx) else {
+        if self.doc.layers.get(layer_idx).is_none() {
             return Layer::new();
-        };
-        let committed = nl.cel(0);
+        }
+        let view = self.layer_cells_doc(layer_idx);
+        let committed = &view;
         let spec = OutlineSpec::detect(committed, start);
         let mut patch = Layer::new();
         let mut old_outline: Vec<((i32, i32), Cell)> = Vec::new();
@@ -2289,10 +2399,8 @@ impl App {
     fn commit_box_resize(&mut self, layer: usize, start: &Rect, r: &Rect) {
         let mut patch = self.box_outline_patch(layer, start, r);
         self.snap_layer(layer, &mut patch);
-        self.history.set_pending_selection(Sel::None);
         if self
-            .history
-            .commit_layer(&mut self.doc, layer, &patch, self.gesture_sel.clone())
+            .commit_layer_patches(&[(layer, patch)], self.gesture_sel.clone(), None)
         {
             self.dirty = true;
         }
@@ -2377,11 +2485,12 @@ impl App {
             let Ent::Box { layer, rect } = ent else {
                 continue;
             };
-            let Some(nl) = self.doc.layers.get(*layer) else {
+            if self.doc.layers.get(*layer).is_none() {
                 continue;
-            };
+            }
+            let view = self.layer_cells_doc(*layer);
             let blocked = blocked_on(*layer, &dest);
-            for att in entity::trace_box_attachments(nl.cel(0), rect) {
+            for att in entity::trace_box_attachments(&view, rect) {
                 if att
                     .run
                     .iter()
@@ -2423,7 +2532,7 @@ impl App {
                 let colors: HashMap<(i32, i32), Cell> = att
                     .run
                     .iter()
-                    .filter_map(|p| nl.cel(0).get(p.0, p.1).map(|c| (*p, c)))
+                    .filter_map(|p| view.get(p.0, p.1).map(|c| (*p, c)))
                     .collect();
                 let layer_conn = conn.entry(*layer).or_default();
                 for p in &att.run {
@@ -2433,12 +2542,12 @@ impl App {
                     new_anchor,
                     att.out,
                     target,
-                    nl.cel(0).get(att.far.0, att.far.1),
+                    view.get(att.far.0, att.far.1),
                     &blocked,
                     &colors,
                 ));
                 if att.arrow_into_box && !blocked.contains(&new_anchor) {
-                    let (fg, bg) = match att.run.first().and_then(|p| nl.cel(0).get(p.0, p.1)) {
+                    let (fg, bg) = match att.run.first().and_then(|p| view.get(p.0, p.1)) {
                         Some(c) => (c.fg, c.bg),
                         None => (PaintColor::theme("foreground"), None),
                     };
@@ -2460,9 +2569,10 @@ impl App {
             let Ent::Line { layer, cells } = ent else {
                 continue;
             };
-            let Some(nl) = self.doc.layers.get(*layer) else {
+            if self.doc.layers.get(*layer).is_none() {
                 continue;
-            };
+            }
+            let view = self.layer_cells_doc(*layer);
             let set: HashSet<(i32, i32)> = cells.iter().copied().collect();
             let blocked = blocked_on(*layer, &dest);
             for &e in cells {
@@ -2478,13 +2588,13 @@ impl App {
                     if set.contains(&n) {
                         continue;
                     }
-                    let Some(box_ch) = nl.cel(0).get(n.0, n.1) else {
+                    let Some(box_ch) = view.get(n.0, n.1) else {
                         continue;
                     };
                     if !entity::is_border_glyph(&box_ch.ch) {
                         continue;
                     }
-                    let Some(hit) = entity::find_box(nl.cel(0), n.0, n.1) else {
+                    let Some(hit) = entity::find_box(&view, n.0, n.1) else {
                         continue;
                     };
                     if hit.rect.w < 2
@@ -2504,7 +2614,7 @@ impl App {
                         e,
                         out,
                         far,
-                        nl.cel(0).get(e.0, e.1),
+                        view.get(e.0, e.1),
                         &blocked,
                         &empty_colors,
                     ));
@@ -2529,7 +2639,7 @@ impl App {
             if let Some(p) = paint.remove(&layer) {
                 patch.set_from(&p);
             }
-            draw::snap_patch(&self.doc, layer, &mut patch);
+            self.snap_layer(layer, &mut patch);
             if !patch.is_empty() {
                 out.push((layer, patch));
             }
@@ -2612,10 +2722,7 @@ impl App {
             }
         }
         let before = self.gesture_sel.clone();
-        if self
-            .history
-            .commit_multi(&mut self.doc, &patches, before, nodes_before)
-        {
+        if self.commit_layer_patches(&patches, before, nodes_before) {
             self.dirty = true;
         }
         let moved: Vec<Ent> = self
@@ -2660,11 +2767,8 @@ impl App {
                     self.snap_active(&mut patch);
                 }
                 let layer_idx = self.doc.active();
-                self.history.set_pending_selection(Sel::None);
-                if self.history.commit_full(
-                    &mut self.doc,
-                    layer_idx,
-                    &patch,
+                if self.commit_layer_patches(
+                    &[(layer_idx, patch)],
                     self.gesture_sel.clone(),
                     None,
                 ) {
@@ -2734,10 +2838,7 @@ impl App {
                 return;
             }
             self.doc.nodes.retain(|w| !remove.contains(&w.id));
-            if self
-                .history
-                .commit_multi(&mut self.doc, &patches, before, nodes_before)
-            {
+            if self.commit_layer_patches(&patches, before, nodes_before) {
                 self.dirty = true;
                 self.set_status("selection cut");
             }
@@ -2750,35 +2851,38 @@ impl App {
         // disconnects.
         let idx = self.doc.active();
         self.snap_active(&mut patch);
-        self.history.set_pending_selection(Sel::None);
-        if self
-            .history
-            .commit_full(&mut self.doc, idx, &patch, Sel::None, None)
-        {
+        if self.commit_layer_patches(&[(idx, patch)], Sel::None, None) {
             self.dirty = true;
             self.set_status("cleared 1 cell");
         }
     }
 
-    /// Select every entity on the visible layers, plus loose cells.
+    /// Select every entity on the current canvas, plus loose cells. Inside
+    /// an object that canvas is its interior, so nothing outside it is
+    /// reachable.
     pub fn select_all(&mut self) {
-        let mut bounds = omaframe::model::content_bounds(&self.doc, self.frame);
-        for r in self
-            .doc
-            .nodes
-            .iter()
-            .filter(|w| w.visible)
-            .filter_map(|w| w.body.rect())
-        {
-            bounds = Some(match bounds {
-                None => r,
-                Some(b) => Rect::from_points(
-                    b.x.min(r.x),
-                    b.y.min(r.y),
-                    b.right().max(r.right()),
-                    b.bottom().max(r.bottom()),
-                ),
-            });
+        let mut bounds = match self.entered_rect() {
+            Some(r) => Some(r),
+            None => omaframe::model::content_bounds(&self.doc, self.frame),
+        };
+        if self.entered_id().is_none() {
+            for r in self
+                .doc
+                .nodes
+                .iter()
+                .filter(|w| w.visible)
+                .filter_map(|w| w.body.rect())
+            {
+                bounds = Some(match bounds {
+                    None => r,
+                    Some(b) => Rect::from_points(
+                        b.x.min(r.x),
+                        b.y.min(r.y),
+                        b.right().max(r.right()),
+                        b.bottom().max(r.bottom()),
+                    ),
+                });
+            }
         }
         let Some(b) = bounds else {
             self.set_sel(Sel::None);

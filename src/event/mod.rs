@@ -58,6 +58,9 @@ pub(crate) fn dispatch(app: &mut App, term: Rect, ev: Event) -> Option<(u16, u16
                     mods: m.modifiers,
                 },
             );
+            // Hover state is settled for this cell: emit the matching mouse
+            // pointer shape (OSC 22), cached until it changes.
+            crate::pointer::update(app, &areas, m.column, m.row);
         }
         Event::Resize(w, h) => return Some((w, h)),
         _ => {}

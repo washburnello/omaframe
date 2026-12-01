@@ -408,6 +408,10 @@ fn handle_left_down(
     if handle_layers_click(app, areas, col, row) {
         return;
     }
+    if let Some(level) = ui::hit_canvas_breadcrumb(areas, app, col, row) {
+        app.jump_to_level(level);
+        return;
+    }
     if let Some(pos) = ui::hit_canvas(areas, app, col, row) {
         handle_canvas_click(app, pos, col, row, shift, alt);
     }

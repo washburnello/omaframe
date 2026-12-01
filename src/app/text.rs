@@ -195,8 +195,7 @@ impl App {
                 Cell::styled(c.ch, c.fg, self.bg.clone(), c.bold, c.italic),
             );
         }
-        self.history.set_pending_selection(self.gesture_sel.clone());
-        if self.history.commit(&mut self.doc, &patch) {
+        if self.commit_canvas_patch(&patch, self.gesture_sel.clone()) {
             self.dirty = true;
             self.set_status("text committed");
         }

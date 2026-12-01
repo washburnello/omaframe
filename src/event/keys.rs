@@ -181,6 +181,11 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
     }
     if app.tool == crate::app::Tool::Text && app.is_text_session() {
         handle_text_key(app, code, mods);
+        return;
+    }
+    // Esc leaves an object's interior, one level per press.
+    if code == KeyCode::Esc && !app.is_drawing() {
+        app.exit_canvas();
     }
 }
 
