@@ -210,8 +210,9 @@ pub struct History {
   inverse (`FramesOp::apply` applies and returns the reverse). No op pushes
   frames yet — the type exists for the timeline phase.
 - `generation()` is the cheap invalidation key for derived state that scans
-  the document (the select-tool hover pick); `touch()` bumps it for structural
-  toggles that change what is drawn without an undo entry (layer visibility).
+  the document (the canvas hover pick); `touch()` bumps it for structural
+  toggles that change what is drawn without an undo entry (layer visibility)
+  and for the live object drags that rewrite the node list per update.
 - `CanvasId` resolve: `Owner::Layer(i)` reads `layers[i].cel_mut(frame)`,
   `Owner::Interior(id)` reads `node(id).cel_mut(frame)`. `Document::canvas`
   is the read-only read of the same address. An entry whose canvas vanished
@@ -221,17 +222,15 @@ Rules: an entry is pushed only when the diff is non-empty — except an object
 change with identical cells, which still needs an entry. Any commit clears
 redo, even a no-op one. The stack is truncated to 50 (`drain(..len-50)`).
 Undo restores the captured selection, objects, stack, styles and timeline.
-`selection` is a `Sel` (a set of entities/loose cells, see
-`tools-spec.md` §7), so a set never widens into its bbox across an undo.
+`selection` is a `Sel` (see `tools-spec.md` §7), so a selection never widens
+into its bbox across an undo. Cells carry the `CanvasId` they were selected
+on; objects carry stable node ids.
 
 ```rust
-pub enum Sel { None, Set(Vec<Ent>) }
-pub enum Ent {
-    Box { layer: usize, rect: Rect },
-    Word { layer: usize, rect: Rect },
-    Line { layer: usize, cells: Vec<(i32, i32)> },
-    Widget { id: u32, rect: Rect },
-    Cells { layer: usize, cells: Vec<(i32, i32)> },
+pub enum Sel {
+    None,
+    Cells { canvas: CanvasId, cells: Vec<(i32, i32)> }, // Select tool
+    Objects(Vec<u32>),                                  // Move tool
 }
 ```
 
@@ -271,6 +270,13 @@ pub enum Body {
     Line { ends: [LineEnd; 2], arrow: bool, style: String, route: Route },
     Widget(WidgetBody),
 }
+
+pub enum LineEnd {
+    Free { x: i32, y: i32 },
+    Attached { node: u32, side: Side, offset: i32 },
+}
+pub enum Side { Top, Right, Bottom, Left }   // wire: t r b l
+pub enum Route { Auto, HorizontalFirst, VerticalFirst }
 
 impl Body {
     pub fn has_interior(&self) -> bool;
@@ -421,12 +427,16 @@ in z-order into the layer's overlay:
   `heavy`, `double`, `rounded` or `ascii`; an unknown name is `light`.
 - `Oval` → `draw::draw_ellipse(rect)`: the slope-picked light ring, no
   corners. The stored `style` is kept for a styled oval glyph set later.
-- `Line` → `draw::draw_line` between its two ends. `route: orthogonal` turns
-  along the longer axis first (so the bend is independent of end order); a
-  `straight` route between ends that differ on both axes falls back to that
-  elbow, because the light glyph set has no 45° characters. `arrow: true`
-  puts a head on the far end (`b`) pointing along the last leg (`▲ ▼ ◄ ►`,
-  `▼` for a zero-length line).
+- `Line` → both ends resolve against the document first (`LineEnd::resolve`):
+  a free end is its cell, an attached end is one cell outside its target's
+  side at the stored offset. The renderer walks orthogonal waypoints between
+  the resolved cells: `route: auto` leaves an attached side perpendicular to
+  it (a three-leg Z when both ends sit on parallel sides) and falls back to
+  the longer axis between two free ends; `horizontal`/`vertical` pin the first
+  leg. `arrow: true` puts a head on the far end (`b`) pointing
+  along the last leg (`▲ ▼ ◄ ►`, `▼` for a zero-length line); an attached far
+  end points the head back at its target. A line whose target vanished
+  renders nothing (deletion turns its ends free first).
 - `Widget` → the kit art at its rect, with every property track sampled at
   the frame: `hold` keeps the previous keyframe, `linear` ramps integer
   values and holds everything else.
@@ -531,7 +541,13 @@ Field rules:
   document and must be >= 1; nesting is parentage, so a parent always precedes
   its descendants. Box/oval/widget bodies need `x,y,w,h` (at least 1x1);
   lines need `a`,`b`; widgets need `kind`. `style` names a shape glyph set
-  (`light` default); `route` is `orthogonal` (default) or `straight`.
+  (`light` default); `route` is `auto` (default), `horizontal` or `vertical`
+  (the v4 spellings `orthogonal`/`straight` load as `auto`).
+- A line end is `{x, y}` (free) or `{attach: id, side: "t"|"r"|"b"|"l",
+  offset: n}` (attached to that object's side, `n` cells from the side's
+  start). On load an attachment must name an existing object with a rect
+  that is neither the line itself nor one of its descendants; a broken
+  attachment is a loud error.
 - Widget nodes: `props` are validated and defaulted against the kind's field
   schema on load (missing → default, wrong type → default, ints clamp); list
   fields are JSON arrays of strings/ints or of records (objects). `roles` maps

@@ -322,20 +322,23 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
         .bg(t.highlight)
         .fg(t.bg)
         .add_modifier(Modifier::BOLD);
-    // Selected entity cells render inverted; only a single box/widget has
-    // drag handles.
-    let sel_cells = app.selection_positions();
+    // Selected cells render inverted; a single object also shows handles.
+    let sel_cells: std::collections::HashSet<(i32, i32)> =
+        app.selection_positions().into_iter().collect();
     let marquee = app.marquee;
-    // Select-tool hover: the cells of the picked entity get an accent
-    // underline; a picked handle is a solid accent block.
+    // Hover tints the cells a press would grab (Select: a cell run; Move: an
+    // object's own glyphs). A picked handle is a solid accent block.
     let hover = app.hover.as_ref();
-    // Handles are chrome drawn one cell outside a single selected box or
-    // widget: they never sit on (or commit to) the artwork.
+    let hover_tint: std::collections::HashSet<(i32, i32)> = hover
+        .map(|h| h.tint.iter().copied().collect())
+        .unwrap_or_default();
+    // Handles are chrome drawn one cell outside a single selected object's
+    // rect, or on a line's two ends: never on (or committed to) artwork.
     let handles: Vec<(Handle, (i32, i32))> = app
         .selection_handles()
         .map(|hs| hs.positions())
         .unwrap_or_default();
-    let hovered_handle = match hover.map(|(_, p)| p) {
+    let hovered_handle = match hover.map(|h| &h.pick) {
         Some(Pick::Handle(h)) => Some(*h),
         _ => None,
     };
@@ -494,21 +497,23 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
                 st = st.fg(t.accent).add_modifier(Modifier::UNDERLINED);
             }
             // Hover tints the target's own glyphs (no outline, no inversion);
-            // inside a live selection it only brightens. A hovered handle is
-            // drawn as a solid accent block below.
-            if let Some((_, pick)) = hover {
-                if !matches!(pick, Pick::Handle(_)) && pick.covers(&app.doc, doc_x, doc_y) {
-                    if !(in_sel || erased_preview) {
-                        st = st.fg(t.accent);
-                    }
-                    st = st.add_modifier(Modifier::BOLD);
+            // inside a live selection it only brightens.
+            if hover_tint.contains(&(doc_x, doc_y)) {
+                if !(in_sel || erased_preview) {
+                    st = st.fg(t.accent);
                 }
+                st = st.add_modifier(Modifier::BOLD);
             }
             // Handle overlay: a corner diamond or edge square in the accent
             // role, drawn over whatever the cell held. Hovering one turns it
             // into a solid accent block.
             if let Some((h, _)) = handles.iter().find(|(_, p)| *p == (doc_x, doc_y)) {
-                glyph = if h.is_corner() { "◆" } else { "■" }.to_string();
+                glyph = if h.is_corner() || h.is_end() {
+                    "◆"
+                } else {
+                    "■"
+                }
+                .to_string();
                 st = if hovered_handle == Some(*h) {
                     Style::default().bg(t.accent).fg(t.bg)
                 } else {
@@ -602,14 +607,12 @@ mod tests {
         app.start_stroke(2, 2, false);
         app.update_stroke(8, 6, false);
         app.end_stroke();
-        app.set_tool(Tool::Select);
+        app.set_tool(Tool::Move);
         app.start_stroke(5, 4, false);
         app.end_stroke();
         let hs = app.selection_handles().expect("box selection");
-        assert_eq!(
-            (hs.rect.x, hs.rect.y, hs.rect.w, hs.rect.h),
-            (2, 2, 7, 5)
-        );
+        let rect = hs.rect.expect("rect handles");
+        assert_eq!((rect.x, rect.y, rect.w, rect.h), (2, 2, 7, 5));
         let buf = render_to_buf(&mut app, &t);
         let areas = compute_layout_mode(Rect::new(0, 0, 80, 24), 3, 3, false);
         let at = |x: i32, y: i32| (areas.canvas.x + x as u16, areas.canvas.y + y as u16);

@@ -5,6 +5,7 @@
 mod browser;
 mod builder;
 mod clipboard;
+mod convert;
 mod dialogs;
 mod files;
 mod gesture;
@@ -23,7 +24,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use omaframe::draw;
-use omaframe::model::{Document, Ent, History, Layer, PaintColor, Rect, Sel};
+use omaframe::model::{Document, History, Layer, PaintColor, Rect, Sel};
 use omaframe::widgets::{Anim, StyleLibrary};
 
 use crate::options::Options;
@@ -44,11 +45,11 @@ pub use files::{
     DirEntry, FileDialog, FileTitle, Place, TitleEdit, TitleEditKind, RECENT_MAX,
 };
 #[allow(unused_imports)]
-pub use gesture::{Handle, HandleSet, HoverKey, Pick, PickMods, ResizeAxes, SelState, SelectDrag};
+pub use gesture::{Handle, HandleSet, Hover, Pick, ResizeAxes, SelectDrag};
 #[allow(unused_imports)]
 pub use inspector::{field_display, item_display, Edit, EditTarget, InspRow, Inspector};
 #[allow(unused_imports)]
-pub use layers::DELETE_ARM_TIMEOUT_MS;
+pub use layers::{DELETE_ARM_TIMEOUT_MS, PanelRow, TreeHit, TreeRow};
 #[allow(unused_imports)]
 pub use menu::{EditItem, EditMenu, EDIT_ITEMS};
 #[allow(unused_imports)]
@@ -57,7 +58,7 @@ pub use palette::{
     GLYPH_TAB, PALETTE_TABS, PALETTE_TAB_IDS,
 };
 #[allow(unused_imports)]
-pub use tools::{box_style_label, box_style_next, LayerHit, PickerRow, Tool, Toggle};
+pub use tools::{box_style_label, box_style_next, PickerRow, Tool, Toggle};
 #[allow(unused_imports)]
 pub use styles::{StyleEditKind, StyleNameEdit};
 #[allow(unused_imports)]
@@ -99,6 +100,9 @@ pub struct ScrollDrag {
     pub from: usize,
     pub tr0: usize,
 }
+
+/// Cached object-selection art: history generation, selected ids, cells.
+type SelCellsCache = Option<(u64, Vec<u32>, Vec<(i32, i32)>)>;
 
 /// Cache key: history generation, frame, live widget previews, the style
 /// library generation (a reload can retint every widget) and the animation
@@ -170,6 +174,14 @@ pub struct App {
     /// Set on every successful copy; cleared by [`App::expire_copy_flash`].
     pub copy_flash_until: Option<Instant>,
     pub box_style: draw::BoxStyle,
+    /// Box tool draws shape objects (true, default) or raster characters.
+    pub box_shapes: bool,
+    /// The Box tool creates ovals instead of rectangles while set.
+    pub oval: bool,
+    /// Line tool draws shape objects (true, default) or raster characters.
+    pub line_shapes: bool,
+    /// Square lock of the live shape drag (right-button or Shift press).
+    shape_square: bool,
     pub arrow: bool,
     pub cursor: (i32, i32),
     pub viewport: (i32, i32),
@@ -227,6 +239,24 @@ pub struct App {
     /// Inline layer rename from a double-click: `(layer idx, buffer)`.
     /// While `Some`, printable keys feed the buffer.
     pub renaming_layer: Option<(usize, String)>,
+    /// Inline object rename from a double-click: `(node id, buffer)`.
+    /// The rename buffer still holds the old name: the first keystroke
+    /// replaces it instead of appending.
+    pub rename_fresh: bool,
+    pub renaming_node: Option<(u32, String)>,
+    /// Armed object-delete confirm (same two-step rule as layers).
+    pub pending_delete_node: Option<u32>,
+    pub pending_delete_node_at: Option<Instant>,
+    /// Session view state for the Layers tree: folded layers and objects.
+    pub collapsed_layers: std::collections::HashSet<usize>,
+    pub collapsed_nodes: std::collections::HashSet<u32>,
+    /// Selected tree row (drives the reorder arrows and the row highlight).
+    pub selected_row: Option<TreeRow>,
+    /// Tree row under the pointer (hover tint) and the row a drag started on.
+    pub layer_hover: Option<TreeRow>,
+    pub layer_drag: Option<TreeRow>,
+    /// Last tree click for double-click rename detection.
+    pub last_tree_click: Option<(TreeHit, Instant)>,
     /// Scroll offset of the layers list (the add row is content row 0).
     pub layers_scroll: usize,
     /// Scroll offset of the tools rail (a window over [`PickerRow::ROWS`]).
@@ -279,8 +309,6 @@ pub struct App {
     /// Theme variable under the pointer in the Colors panel, for the
     /// status-line hint.
     pub colors_hover: Option<String>,
-    /// Last layers-panel click for double-click rename detection.
-    pub last_layer_click: Option<(LayerHit, Instant)>,
     /// Process working directory captured at startup: a pathless Save/Load
     /// dialog starts here rather than in a stale `last_dir`.
     pub startup_dir: Option<PathBuf>,
@@ -315,26 +343,24 @@ pub struct App {
     /// Armed widget kind from the Widgets panel (next canvas drag stamps it;
     /// Shift keeps it armed for repeats).
     pub pending_widget: Option<String>,
-    /// Live widget previews: `(id, rect)` drawn instead of the object's
-    /// current rect until the gesture ends (resize or a move family).
-    pub widget_preview: Vec<(u32, Rect)>,
-    /// Cached widget art per layer (see [`OverlayCache`]).
+    /// Cached node art per layer (see [`OverlayCache`]).
     overlay_cache: OverlayCache,
-    /// The live selection (entities and loose cells). One source of truth;
-    /// history snapshots it for undo.
+    /// The live selection: raw cells (Select) or object ids (Move). One
+    /// source of truth; history snapshots it for undo.
     pub sel: Sel,
+    /// Bumped on every selection change, so memoized hover state follows it.
+    pub sel_epoch: u64,
+    /// Cached art cells of the live object selection (generation, ids).
+    sel_cells_cache: std::cell::RefCell<SelCellsCache>,
     /// In-progress select/stamp drag.
     select_drag: Option<SelectDrag>,
     /// Live rubber-band rectangle while dragging over empty space.
     pub marquee: Option<Rect>,
-    /// Select-tool hover: the cell under the cursor and its pure pick. Frozen
+    /// Canvas hover: the cell, the pick a press would make, its tint. Frozen
     /// while a canvas drag is in flight.
-    pub hover: Option<((i32, i32), Pick)>,
-    /// Memo key for `hover`: generation, cell, modifiers and the state the
-    /// pick reads (selection bbox + handle rect).
-    hover_key: Option<HoverKey>,
-    /// Alt was held during the last pointer move (`InsideSelection` preview).
-    pub hover_alt: bool,
+    pub hover: Option<Hover>,
+    /// Memo key for `hover`: generation, cell, tool and selection epoch.
+    hover_key: Option<(u64, (i32, i32), Tool, u64)>,
     /// The pointer is over the canvas.
     hover_on_canvas: bool,
     /// Selection captured at gesture start and committed into the undo entry,
@@ -399,6 +425,10 @@ impl App {
             clipboard: Clipboard::default(),
             copy_flash_until: None,
             box_style: draw::BoxStyle::Light,
+            box_shapes: true,
+            oval: false,
+            line_shapes: true,
+            shape_square: false,
             arrow: false,
             cursor: (0, 0),
             viewport: (0, 0),
@@ -434,6 +464,16 @@ impl App {
             pending_delete_layer: None,
             pending_delete_at: None,
             renaming_layer: None,
+            renaming_node: None,
+            rename_fresh: false,
+            pending_delete_node: None,
+            pending_delete_node_at: None,
+            collapsed_layers: std::collections::HashSet::new(),
+            collapsed_nodes: std::collections::HashSet::new(),
+            selected_row: None,
+            layer_hover: None,
+            layer_drag: None,
+            last_tree_click: None,
             layers_scroll: 0,
             tools_scroll: 0,
             widgets_scroll: 0,
@@ -458,7 +498,6 @@ impl App {
             widgets_visible: 8,
             widgets_hover: None,
             colors_hover: None,
-            last_layer_click: None,
             startup_dir,
             session_dir: None,
             unsaved: None,
@@ -471,14 +510,14 @@ impl App {
             text_start: None,
             pan_anchor: None,
             pending_widget: None,
-            widget_preview: Vec::new(),
             overlay_cache: OverlayCache::default(),
             sel: Sel::None,
+            sel_epoch: 0,
+            sel_cells_cache: std::cell::RefCell::new(None),
             select_drag: None,
             marquee: None,
             hover: None,
             hover_key: None,
-            hover_alt: false,
             hover_on_canvas: true,
             gesture_sel: Sel::None,
             options: if cfg!(test) { Options::default() } else { Options::load() },
@@ -550,7 +589,7 @@ impl App {
             self.history.generation(),
             self.frame,
             self.style_generation,
-            &self.widget_preview,
+            &[],
             phase,
             anim,
             &self.doc,
@@ -592,7 +631,7 @@ impl App {
                 &self.doc,
                 frame,
                 self.style_source(),
-                &self.widget_preview,
+                &[],
                 None,
             );
             out.push((frame, overlays));
@@ -878,8 +917,6 @@ pub(super) mod test_support {
 
     use omaframe::model::{Document, PaintColor};
 
-    use crate::app::{App, Tool};
-
     pub fn test_doc() -> Document {
         Document::new("t", 80, 24)
     }
@@ -895,14 +932,6 @@ pub(super) mod test_support {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
-    }
-
-    pub fn draw_test_box(app: &mut App) {
-        app.set_tool(Tool::Box);
-        app.start_stroke(1, 1, false);
-        app.update_stroke(5, 3, false);
-        app.end_stroke();
-        assert_eq!(app.doc.cell(1, 1).unwrap().ch, "┌");
     }
 }
 

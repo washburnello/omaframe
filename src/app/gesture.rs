@@ -1,16 +1,23 @@
-//! Canvas gestures: selection handles, stroke start/update/end/cancel, entity
-//! picks and drags, resize math, fills and dropper picks.
+//! Canvas gestures.
+//!
+//! The Select tool works on raw cells of the current canvas (a click grabs a
+//! run, a band grabs every cell inside, drags move exactly those cells); the
+//! Move tool works on objects by id (deepest pick, drag moves the family,
+//! handles resize, a line's ends drag between free and attached). The shape
+//! tools create object nodes; their characters mode is the raster drawing
+//! path. Fills and dropper picks read the composed document.
 
-use omaframe::entity;
-use omaframe::model::Cell;
+use omaframe::model::{Body, CanvasId, Cell, LineEnd, Node, Route, Side};
+use omaframe::render;
 
 use super::*;
 
 // ---------------------------------------------------------------------------
-// Selection handles and entity drags
+// Selection handles
 // ---------------------------------------------------------------------------
 
-/// Selection handle positions: corners + edge midpoints.
+/// A resize handle on a selected object. `EndA`/`EndB` are a line's two
+/// endpoint handles (they drag the ends, never a rect).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Handle {
     NW,
@@ -21,9 +28,11 @@ pub enum Handle {
     S,
     SW,
     W,
+    EndA,
+    EndB,
 }
 
-/// Resize axes a selected entity can move. Single-row widget kinds lock the
+/// Resize axes a selected object can move. Single-row widget kinds lock the
 /// vertical axis, so they offer W/E only.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ResizeAxes {
@@ -37,27 +46,51 @@ impl Default for ResizeAxes {
     }
 }
 
-/// The live selection's handles: a single drawn box or widget rect plus the
-/// axes its resize may move.
+/// The live selection's handles: a rect (box/oval/widget) or a line's two
+/// endpoint cells.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct HandleSet {
-    pub rect: Rect,
+    pub rect: Option<Rect>,
     pub axes: ResizeAxes,
+    /// Endpoint handles in order (`EndA`, `EndB`), resolved cells.
+    pub ends: [Option<(i32, i32)>; 2],
 }
 
 impl HandleSet {
-    /// Handle positions, corners first, then edge midpoints (axis-filtered).
-    pub fn positions(&self) -> Vec<(Handle, (i32, i32))> {
-        Handle::all(&self.rect, self.axes)
+    pub fn rect(rect: Rect, axes: ResizeAxes) -> Self {
+        Self {
+            rect: Some(rect),
+            axes,
+            ends: [None, None],
+        }
     }
 
-    /// Handle a press at `(x, y)` grabs. Handles sit one cell outside the
-    /// entity; slop is one cell (Chebyshev), nearest wins and an exact handle
-    /// cell beats a slip. Cells inside the entity are never handles: its own
-    /// interior and border keep their move grab, so a short label stays
-    /// draggable.
+    pub fn line(ends: [(i32, i32); 2]) -> Self {
+        Self {
+            rect: None,
+            axes: ResizeAxes::default(),
+            ends: [Some(ends[0]), Some(ends[1])],
+        }
+    }
+
+    /// Handle positions in draw order (corners first, then edge midpoints).
+    pub fn positions(&self) -> Vec<(Handle, (i32, i32))> {
+        let mut out = Vec::new();
+        for (i, cell) in self.ends.iter().enumerate() {
+            if let Some(cell) = cell {
+                out.push((if i == 0 { Handle::EndA } else { Handle::EndB }, *cell));
+            }
+        }
+        if let Some(rect) = self.rect {
+            out.extend(Handle::all(&rect, self.axes));
+        }
+        out
+    }
+
+    /// Handle a press at `(x, y)` grabs: exact cell first, then one cell of
+    /// slop (nearest wins). A rect's own cells are never handles.
     pub fn at(&self, x: i32, y: i32) -> Option<Handle> {
-        if self.rect.contains(x, y) {
+        if self.rect.is_some_and(|r| r.contains(x, y)) {
             return None;
         }
         let mut best: Option<(i64, Handle)> = None;
@@ -80,17 +113,17 @@ fn mid(start: i32, len: u32) -> i32 {
 
 impl Handle {
     pub fn is_corner(self) -> bool {
-        matches!(
-            self,
-            Handle::NW | Handle::NE | Handle::SE | Handle::SW
-        )
+        matches!(self, Handle::NW | Handle::NE | Handle::SE | Handle::SW)
+    }
+
+    pub fn is_end(self) -> bool {
+        matches!(self, Handle::EndA | Handle::EndB)
     }
 
     /// Cell of this handle: one cell outside `r`'s corner or side midpoint
-    /// (`None` for empty rects). Positions never coincide, so degenerate
-    /// rects simply offer fewer meaningful handles via [`Handle::all`].
+    /// (`None` for endpoint handles and empty rects).
     pub fn pos(self, r: &Rect) -> Option<(i32, i32)> {
-        if r.w == 0 || r.h == 0 {
+        if r.w == 0 || r.h == 0 || self.is_end() {
             return None;
         }
         let (x0, y0) = (r.x, r.y);
@@ -107,10 +140,11 @@ impl Handle {
             Handle::S => (mx, y1.saturating_add(1)),
             Handle::SW => (x0.saturating_sub(1), y1.saturating_add(1)),
             Handle::W => (x0.saturating_sub(1), my),
+            Handle::EndA | Handle::EndB => return None,
         })
     }
 
-    /// Handles a resize on `axes` offers: all eight for a two-axis entity,
+    /// Handles a resize on `axes` offers: all eight for a two-axis object,
     /// the two edge midpoints on a single-axis one.
     pub fn all(r: &Rect, axes: ResizeAxes) -> Vec<(Handle, (i32, i32))> {
         let order: &[Handle] = if axes.x && axes.y {
@@ -150,310 +184,265 @@ impl Handle {
             Handle::S => (x0, y0),
             Handle::SW => (x1, y0),
             Handle::W => (x1, y0),
+            Handle::EndA | Handle::EndB => (x0, y0),
         }
     }
 }
 
-/// In-progress select-tool drag. A rubber-band selection uses the
-/// anchor/drawing flow with `select_drag == None`.
+/// In-progress canvas drag. A rubber band reuses the anchor/drawing flow with
+/// `select_drag == Marquee`.
 #[derive(Clone, Debug)]
 pub enum SelectDrag {
-    /// Move the whole live selection: `grab` is the press cell, `moved` once
-    /// the cursor leaves it. Boxes carry their connectors, polylines reroute
-    /// attached ends, words and widgets move whole.
-    MoveSet { grab: (i32, i32), moved: bool },
-    /// Rubber band over empty space. `add` unions the result into the
-    /// selection captured at press (Shift-marquee).
+    /// Move the selected cells of the current canvas: `grab` is the press
+    /// cell.
+    Cells {
+        grab: (i32, i32),
+        moved: bool,
+    },
+    /// Rubber band over empty space. `add` unions into the press-time
+    /// selection (Shift-marquee).
     Marquee { add: bool },
-    /// Widget resize: fixed `start` rect, dragged handle, press cell `grab`
-    /// (whose outside offset is subtracted so the edge follows the pointer
-    /// delta). `current` is the constrained preview rect (Shift applied at
-    /// drag time), so the commit uses exactly what the user saw (mouse-up
-    /// carries no modifiers).
-    ResizeWidget {
+    /// Object move: the node list as it was at press, for one undo entry and
+    /// for the live re-apply on every drag update.
+    NodeMove {
+        grab: (i32, i32),
+        before: Vec<Node>,
+        moved: bool,
+    },
+    /// Object resize from a handle: fixed start rect plus the press snapshot.
+    NodeResize {
         id: u32,
-        corner: Handle,
+        handle: Handle,
         start: Rect,
         grab: (i32, i32),
-        current: Rect,
+        before: Vec<Node>,
     },
-    /// Line-tip reshape: `tip` follows the cursor, redrawn from `anchor`.
-    /// `cells` is the stale segment (tip through the anchor, inclusive) to
-    /// erase; `arrow` re-points an arrowhead at the cursor, matching the
-    /// redrawn line's vertical-first approach.
-    Tip {
-        tip: (i32, i32),
-        anchor: (i32, i32),
-        cells: Vec<(i32, i32)>,
-        arrow: bool,
-    },
-    /// Drawn-box resize: fixed `start` rect, dragged handle, press cell
-    /// `grab`, the box's own layer and its interior content bounds (the
-    /// shrink floor). `current` is the preview rect.
-    ResizeBox {
-        layer: usize,
-        corner: Handle,
-        start: Rect,
-        grab: (i32, i32),
-        content: Option<Rect>,
-        current: Rect,
+    /// Line endpoint drag (`end` is 0 for a, 1 for b).
+    LineEnd {
+        id: u32,
+        end: usize,
+        before: Vec<Node>,
     },
     Stamp {
         kind: String,
     },
 }
 
-// ---------------------------------------------------------------------------
-// Picking (pure)
-// ---------------------------------------------------------------------------
-
-/// Modifier state shared by the press dispatcher and the hover.
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub struct PickMods {
-    pub alt: bool,
-}
-
-/// Selection state a pick reads. `Copy + Eq` so it can sit in the memo key.
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub struct SelState {
-    /// Drag-handle set (a single box or widget only); `None` for sets.
-    pub handles: Option<HandleSet>,
-    /// Selection bbox: where `Alt` may grab the set.
-    pub bbox: Option<Rect>,
-}
-
-/// Memo key for the hover pick: document generation, cell, modifiers and the
-/// selection state the pick depends on.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct HoverKey {
-    generation: u64,
-    cell: (i32, i32),
-    alt: bool,
-    handles: Option<HandleSet>,
-    bbox: Option<Rect>,
-    /// Whether a hover applies at all (Select tool, no text/rename session).
-    active: bool,
-}
-
-/// What a press at a cell acts on. Produced by [`pick`] and consumed by both
-/// the press dispatcher and the hover preview, so they cannot disagree.
+/// What a press at a canvas cell acts on. The hover preview and the press
+/// dispatch read the same value, so they cannot disagree.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Pick {
-    /// A resize handle of the live selection.
+    /// A resize or line-end handle of the live object selection.
     Handle(Handle),
-    /// A widget object, newest/deepest first, with its own layer.
-    Widget { id: u32, layer: usize },
-    /// A line/arrow tip, already traced for the reshape drag.
-    LineTip {
-        layer: usize,
-        tip: (i32, i32),
-        anchor: (i32, i32),
-        cells: Vec<(i32, i32)>,
-        arrow: bool,
-    },
-    /// A drawn box (border or interior), smallest enclosing.
-    Box { layer: usize, rect: Rect },
-    /// A word of text.
-    Word { layer: usize, rect: Rect },
-    /// A whole polyline; a corner or junction pick includes every leg.
-    Line { layer: usize, cells: Vec<(i32, i32)> },
-    /// The press is inside the live selection (reachable with Alt only): the
-    /// selection itself moves, whatever is underneath.
+    /// An object under the pointer (deepest, topmost).
+    Object(u32),
+    /// The press would grab this run of cells (Select tool).
+    CellRun(Vec<(i32, i32)>),
+    /// The press is inside the live selection and moves it.
     InsideSelection,
     /// Nothing pickable.
     Empty,
 }
 
-impl Pick {
-    /// True when the hover outline covers `(x, y)`.
-    pub fn covers(&self, doc: &Document, x: i32, y: i32) -> bool {
-        match self {
-            Pick::Widget { id, .. } => doc.node(*id).is_some_and(|w| w.rect().contains(x, y)),
-            Pick::LineTip { cells, .. } => cells.contains(&(x, y)),
-            // Boxes outline their perimeter: a label inside stays legible.
-            Pick::Box { rect, .. } => {
-                rect.contains(x, y)
-                    && (x == rect.x || x == rect.right() || y == rect.y || y == rect.bottom())
-            }
-            Pick::Word { rect, .. } => rect.contains(x, y),
-            Pick::Line { cells, .. } => cells.contains(&(x, y)),
-            Pick::Handle(_) | Pick::InsideSelection | Pick::Empty => false,
-        }
-    }
+/// Select-tool hover: the cell, the pick a press would make, and the cells
+/// that pick tints.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Hover {
+    pub cell: (i32, i32),
+    pub pick: Pick,
+    pub tint: Vec<(i32, i32)>,
 }
 
-/// Visible named layers, topmost first: the order rendering composes.
-fn visible_layers(
-    doc: &Document,
-) -> impl Iterator<Item = (usize, &omaframe::model::NamedLayer)> + '_ {
-    doc.layers
-        .iter()
-        .enumerate()
-        .rev()
-        .filter(|(_, nl)| nl.visible)
-}
+/// Flood cap for a clicked cell run, so a click on a huge painted sheet stays
+/// bounded.
+const MAX_RUN_CELLS: usize = 1000;
 
-/// Innermost widget under `cell` on a visible layer: the deepest child in the
-/// parent chain, newest (topmost) on a tie.
-fn widget_pick(doc: &Document, x: i32, y: i32) -> Option<(u32, usize)> {
-    let mut best: Option<(usize, u32, usize)> = None;
-    for w in doc.nodes.iter().filter(|n| n.is_widget() && n.visible) {
-        if !w.rect().contains(x, y) {
-            continue;
-        }
-        if !doc.layers.get(w.layer).is_some_and(|nl| nl.visible) {
-            continue;
-        }
-        let depth = doc.node_depth(w.id);
-        if best.is_none_or(|(d, _, _)| depth >= d) {
-            best = Some((depth, w.id, w.layer));
-        }
+/// The style string a shape node stores for a rail outline style.
+pub fn style_name(style: draw::BoxStyle) -> &'static str {
+    match style {
+        draw::BoxStyle::Light => "light",
+        draw::BoxStyle::Heavy => "heavy",
+        draw::BoxStyle::Double => "double",
+        draw::BoxStyle::Rounded => "rounded",
+        draw::BoxStyle::Ascii => "ascii",
     }
-    best.map(|(_, id, layer)| (id, layer))
-}
-
-/// The pure pick: what a press at `cell` would act on, without touching any
-/// state. Priority is handle → widget → line tip → box (smallest) → word →
-/// line run → empty; `Alt` inside the live selection short-circuits to a
-/// selection move. Each class is searched topmost visible layer first.
-pub fn pick(doc: &Document, sel: SelState, cell: (i32, i32), mods: PickMods) -> Pick {
-    let (x, y) = cell;
-    if mods.alt && sel.bbox.is_some_and(|r| r.contains(x, y)) {
-        return Pick::InsideSelection;
-    }
-    if let Some(hs) = sel.handles {
-        if let Some(h) = hs.at(x, y) {
-            return Pick::Handle(h);
-        }
-    }
-    if let Some((id, layer)) = widget_pick(doc, x, y) {
-        return Pick::Widget { id, layer };
-    }
-    for (layer, nl) in visible_layers(doc) {
-        if let Some(hit) = entity::detect_line_tip(nl.cel(0), x, y) {
-            return Pick::LineTip {
-                layer,
-                tip: hit.tip,
-                anchor: hit.anchor,
-                cells: entity::tip_cells(nl.cel(0), x, y),
-                arrow: hit.arrow.is_some(),
-            };
-        }
-    }
-    for (layer, nl) in visible_layers(doc) {
-        if let Some(hit) = entity::find_box(nl.cel(0), x, y) {
-            return Pick::Box {
-                layer,
-                rect: hit.rect,
-            };
-        }
-    }
-    for (layer, nl) in visible_layers(doc) {
-        if let Some(cells) = entity::detect_word(nl.cel(0), x, y) {
-            if let Some(rect) = entity::word_rect(nl.cel(0), &cells) {
-                return Pick::Word { layer, rect };
-            }
-        }
-    }
-    for (layer, nl) in visible_layers(doc) {
-        if let Some(cells) = entity::trace_line_entity(nl.cel(0), x, y) {
-            return Pick::Line { layer, cells };
-        }
-    }
-    Pick::Empty
-}
-
-/// [`pick`] inside one canvas view: the entered object's interior. Only that
-/// canvas's cells are entities — no widgets, no other layers.
-fn pick_canvas(
-    layer: usize,
-    view: &Layer,
-    sel: SelState,
-    cell: (i32, i32),
-    mods: PickMods,
-) -> Pick {
-    let (x, y) = cell;
-    if mods.alt && sel.bbox.is_some_and(|r| r.contains(x, y)) {
-        return Pick::InsideSelection;
-    }
-    if let Some(hs) = sel.handles {
-        if let Some(h) = hs.at(x, y) {
-            return Pick::Handle(h);
-        }
-    }
-    if let Some(hit) = entity::detect_line_tip(view, x, y) {
-        return Pick::LineTip {
-            layer,
-            tip: hit.tip,
-            anchor: hit.anchor,
-            cells: entity::tip_cells(view, x, y),
-            arrow: hit.arrow.is_some(),
-        };
-    }
-    if let Some(hit) = entity::find_box(view, x, y) {
-        return Pick::Box {
-            layer,
-            rect: hit.rect,
-        };
-    }
-    if let Some(cells) = entity::detect_word(view, x, y) {
-        if let Some(rect) = entity::word_rect(view, &cells) {
-            return Pick::Word { layer, rect };
-        }
-    }
-    if let Some(cells) = entity::trace_line_entity(view, x, y) {
-        return Pick::Line { layer, cells };
-    }
-    Pick::Empty
 }
 
 impl App {
-    /// The pick the pointer resolves against: the whole document at layer
-    /// level, one object's interior while inside it.
-    fn current_pick(&self, state: SelState, cell: (i32, i32), mods: PickMods) -> Pick {
-        match self.entered_id() {
-            Some(_) => pick_canvas(self.doc.active(), &self.canvas_cells(), state, cell, mods),
-            None => pick(&self.doc, state, cell, mods),
-        }
-    }
-
-    /// Recompute the Select-tool hover pick, memoized on the document
-    /// generation, cell, modifiers and selection state. Cheap to call every
-    /// frame; frozen while a drag is in flight.
+    /// Recompute the tool hover pick and its tint, memoized on the document
+    /// generation, the cell, the tool and the selection epoch. Frozen while a
+    /// drag is in flight.
     pub fn refresh_hover(&mut self) {
         self.sync_entered();
-        if self.is_drawing() {
-            return;
-        }
-        if !self.hover_on_canvas {
+        if self.is_drawing() || !self.hover_on_canvas {
             self.hover = None;
             self.hover_key = None;
             return;
         }
-        let handles = self.selection_handles();
-        let bbox = self.sel.bbox();
-        let active = self.tool == Tool::Select
-            && !self.is_text_session()
-            && !self.is_renaming_layer();
-        let key = HoverKey {
-            generation: self.history.generation(),
-            cell: self.cursor,
-            alt: self.hover_alt,
-            handles,
-            bbox,
-            active,
-        };
+        let key = (
+            self.history.generation(),
+            self.cursor,
+            self.tool,
+            self.sel_epoch,
+        );
         if self.hover_key == Some(key) {
             return;
         }
         self.hover_key = Some(key);
-        self.hover = active.then(|| {
-            let state = SelState { handles, bbox };
-            (
-                self.cursor,
-                self.current_pick(state, self.cursor, PickMods { alt: self.hover_alt }),
-            )
-        });
+        self.hover = self.hover_pick();
+    }
+
+    fn hover_pick(&self) -> Option<Hover> {
+        let cell = self.cursor;
+        let (pick, tint) = match self.tool {
+            Tool::Select => {
+                if matches!(self.sel, Sel::Cells { .. }) && self.sel.contains_cell(cell) {
+                    (Pick::InsideSelection, self.sel.cells().to_vec())
+                } else {
+                    let run = self.cell_run(cell);
+                    if run.is_empty() {
+                        (Pick::Empty, Vec::new())
+                    } else {
+                        (Pick::CellRun(run.clone()), run)
+                    }
+                }
+            }
+            Tool::Move => {
+                let pick = self.move_hover_pick(cell);
+                let tint = match &pick {
+                    Pick::Object(id) => self.hover_object_cells(*id, &self.sel),
+                    Pick::InsideSelection | Pick::Handle(_) => self.selection_positions(),
+                    Pick::CellRun(_) | Pick::Empty => Vec::new(),
+                };
+                (pick, tint)
+            }
+            _ => return None,
+        };
+        Some(Hover { cell, pick, tint })
+    }
+
+    /// True when `cell` lies on (or in the rect of) any selected object.
+    fn cell_in_selection(&self, cell: (i32, i32)) -> bool {
+        self.sel.ids().iter().any(|id| {
+            self.doc
+                .node(*id)
+                .is_some_and(|n| self.object_hit(n, cell))
+        })
+    }
+
+    /// What the hover/press pick is for the Move tool: a handle first, then
+    /// the live selection, then the object under the pointer.
+    pub fn move_hover_pick(&self, cell: (i32, i32)) -> Pick {
+        if let Some(hs) = self.selection_handles() {
+            if let Some(h) = hs.at(cell.0, cell.1) {
+                return Pick::Handle(h);
+            }
+        }
+        match self.object_at(cell) {
+            Some(id) if self.sel.contains_object(id) => Pick::InsideSelection,
+            Some(id) => Pick::Object(id),
+            None if self.cell_in_selection(cell) => Pick::InsideSelection,
+            None => Pick::Empty,
+        }
+    }
+
+    /// The deepest visible object under `cell` on a visible layer, topmost in
+    /// z-order on a tie. Folders carry no art and are never picked; their
+    /// children answer for themselves. Inside an entered interior only that
+    /// object's descendants answer.
+    pub fn object_at(&self, cell: (i32, i32)) -> Option<u32> {
+        let inside = self.entered_id();
+        let mut best: Option<(usize, u32)> = None;
+        for node in self.doc.nodes.iter() {
+            if !render::node_visible(&self.doc, node) {
+                continue;
+            }
+            if !self
+                .doc
+                .layers
+                .get(node.layer)
+                .is_some_and(|nl| nl.visible)
+            {
+                continue;
+            }
+            if let Some(entered) = inside {
+                if !self.entered_contains(node.id, entered) {
+                    continue;
+                }
+            }
+            if !self.object_hit(node, cell) {
+                continue;
+            }
+            if let Some(clip) = render::node_clip(&self.doc, node) {
+                if !clip.contains(cell.0, cell.1) {
+                    continue;
+                }
+            }
+            // Deeper wins; on a tie the later (top) node wins.
+            let depth = self.doc.node_depth(node.id);
+            if best.is_none_or(|(d, _)| depth >= d) {
+                best = Some((depth, node.id));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    /// True when `id` sits inside `entered`'s subtree (children and below).
+    fn entered_contains(&self, id: u32, entered: u32) -> bool {
+        if id == entered {
+            return false;
+        }
+        self.doc.node_family(entered).contains(&id)
+    }
+
+    /// Where a node answers a pointer: its rect (box/oval/widget) or its drawn
+    /// line cells.
+    fn object_hit(&self, node: &Node, cell: (i32, i32)) -> bool {
+        match &node.body {
+            Body::Folder => false,
+            Body::Box { rect, .. } | Body::Oval { rect, .. } => rect.contains(cell.0, cell.1),
+            Body::Widget(w) => w.rect.contains(cell.0, cell.1),
+            Body::Line {
+                ends,
+                arrow,
+                route,
+                ..
+            } => render::line_layer(&self.doc, *ends, *arrow, *route)
+                .is_some_and(|l| l.get(cell.0, cell.1).is_some()),
+        }
+    }
+
+    /// Cells a hover over `id` tints: the object's own art plus its interior
+    /// content and children (its whole family). When `id` is already part of
+    /// a multi-object selection the whole selection tints.
+    fn hover_object_cells(&self, id: u32, sel: &Sel) -> Vec<(i32, i32)> {
+        let ids: Vec<u32> = if sel.contains_object(id) && sel.ids().len() > 1 {
+            sel.ids().to_vec()
+        } else {
+            vec![id]
+        };
+        self.object_cells(&ids)
+    }
+
+    /// The art cells of `ids` and their descendants.
+    pub fn object_cells(&self, ids: &[u32]) -> Vec<(i32, i32)> {
+        let mut out: Vec<(i32, i32)> = Vec::new();
+        for layer in render::render_nodes(
+            &self.doc,
+            self.frame,
+            self.style_source(),
+            ids,
+            &[],
+            None,
+        ) {
+            for pos in layer.keys() {
+                if !out.contains(&pos) {
+                    out.push(pos);
+                }
+            }
+        }
+        out.sort_unstable_by_key(|(x, y)| (*y, *x));
+        out
     }
 
     /// The pointer left the canvas: drop the outline and forget the memo key.
@@ -463,364 +452,187 @@ impl App {
         self.hover_key = None;
     }
 
-    /// The pointer landed on a canvas cell: move the cursor
-    /// there and refresh the hover preview.
+    /// The pointer landed on a canvas cell: move the cursor there and refresh
+    /// the hover preview.
     pub fn hover_to(&mut self, cell: (i32, i32), alt: bool) {
         self.cursor = cell;
         self.clamp_cursor();
         self.hover_on_canvas = true;
-        self.hover_alt = alt;
+        let _ = alt;
         self.refresh_hover();
     }
 
-    /// Short hint for the hovered entity, shown in the canvas bottom readout.
+    /// Short hint for the hovered pick, shown on the status line.
     pub fn hover_hint(&self) -> Option<String> {
-        if self.tool != Tool::Select {
+        if !matches!(self.tool, Tool::Select | Tool::Move) {
             return None;
         }
-        let (_, p) = self.hover.as_ref()?;
-        Some(match p {
-            Pick::Handle(_) => "Handle · drag to resize".to_string(),
-            Pick::Widget { id, .. } => {
-                let w = self.doc.node(*id)?;
-                let rect = w.rect();
-                let label = omaframe::widgets::freeform::name_of(w.kind()).unwrap_or(w.kind());
-                format!("Widget {label} {}×{} · drag", rect.w, rect.h)
+        let hover = self.hover.as_ref()?;
+        Some(match &hover.pick {
+            Pick::Handle(_) => "handle · drag to resize".to_string(),
+            Pick::Object(id) => {
+                let node = self.doc.node(*id)?;
+                match &node.body {
+                    Body::Line { .. } => "line · drag".to_string(),
+                    Body::Widget(w) => {
+                        let label =
+                            omaframe::widgets::freeform::name_of(&w.kind).unwrap_or(&w.kind);
+                        format!("Widget {label} {}×{} · drag", w.rect.w, w.rect.h)
+                    }
+                    Body::Box { rect, .. } => format!("box {}×{} · drag", rect.w, rect.h),
+                    Body::Oval { rect, .. } => format!("oval {}×{} · drag", rect.w, rect.h),
+                    Body::Folder => return None,
+                }
             }
-            Pick::LineTip { .. } => "Line tip · drag to reshape".to_string(),
-            Pick::Box { rect, .. } => format!("Box {}×{} · drag", rect.w, rect.h),
-            Pick::Word { .. } => "Word · drag".to_string(),
-            Pick::Line { .. } => "Line · drag".to_string(),
+            Pick::CellRun(cells) => format!("{} cells · drag", cells.len()),
             Pick::InsideSelection => {
-                let r = self.sel.bbox()?;
-                format!("Selection {}×{} · drag", r.w, r.h)
+                if matches!(self.sel, Sel::Cells { .. }) {
+                    format!("{} cells · drag", self.sel.cells().len())
+                } else {
+                    format!("{} objects · drag", self.sel.ids().len())
+                }
             }
             Pick::Empty => return None,
         })
     }
-}
 
-/// Glyph class of one box border side, inferred from the box being resized
-/// so a rebake never restyles it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum GlyphClass {
-    Light,
-    Heavy,
-    Double,
-    Ascii,
-    Rounded,
-}
-
-impl GlyphClass {
-    fn of(ch: &str) -> Option<Self> {
-        match ch {
-            "─" | "│" | "┌" | "┐" | "┘" | "└" | "┬" | "┴" | "┤" | "├" | "┼" => {
-                Some(Self::Light)
-            }
-            "━" | "┃" | "┏" | "┓" | "┛" | "┗" => Some(Self::Heavy),
-            "═" | "║" | "╔" | "╗" | "╝" | "╚" => Some(Self::Double),
-            "-" | "|" | "+" => Some(Self::Ascii),
-            "╭" | "╮" | "╯" | "╰" => Some(Self::Rounded),
-            _ => None,
-        }
-    }
-
-    fn corner_of(ch: &str) -> Option<Self> {
-        match ch {
-            "┌" | "┐" | "┘" | "└" => Some(Self::Light),
-            "┏" | "┓" | "┛" | "┗" => Some(Self::Heavy),
-            "╔" | "╗" | "╝" | "╚" => Some(Self::Double),
-            "+" => Some(Self::Ascii),
-            "╭" | "╮" | "╯" | "╰" => Some(Self::Rounded),
-            _ => None,
-        }
-    }
-
-    fn index(self) -> usize {
-        match self {
-            Self::Light => 0,
-            Self::Heavy => 1,
-            Self::Double => 2,
-            Self::Ascii => 3,
-            Self::Rounded => 4,
-        }
-    }
-
-    fn horizontal(self) -> &'static str {
-        match self {
-            Self::Light | Self::Rounded => "─",
-            Self::Heavy => "━",
-            Self::Double => "═",
-            Self::Ascii => "-",
-        }
-    }
-
-    fn vertical(self) -> &'static str {
-        match self {
-            Self::Light | Self::Rounded => "│",
-            Self::Heavy => "┃",
-            Self::Double => "║",
-            Self::Ascii => "|",
-        }
-    }
-
-    /// Corner glyph by index (TL, TR, BR, BL).
-    fn corner(self, idx: usize) -> &'static str {
-        let set = match self {
-            Self::Light => ["┌", "┐", "┘", "└"],
-            Self::Heavy => ["┏", "┓", "┛", "┗"],
-            Self::Double => ["╔", "╗", "╝", "╚"],
-            Self::Ascii => ["+", "+", "+", "+"],
-            Self::Rounded => ["╭", "╮", "╯", "╰"],
-        };
-        set[idx]
-    }
-}
-
-/// A corner keeps its own class when the old perimeter had a real corner
-/// glyph; otherwise the sides decide (mixed light/styled falls back to light).
-fn corner_class(ch: &str, horizontal: GlyphClass, vertical: GlyphClass) -> GlyphClass {
-    if let Some(class) = GlyphClass::corner_of(ch) {
-        return class;
-    }
-    if horizontal == vertical {
-        horizontal
-    } else if horizontal == GlyphClass::Ascii || vertical == GlyphClass::Ascii {
-        GlyphClass::Ascii
-    } else {
-        GlyphClass::Light
-    }
-}
-
-/// Per-side glyph classes of a box outline, inferred from its committed
-/// perimeter.
-#[derive(Clone, Copy)]
-struct OutlineSpec {
-    top: GlyphClass,
-    bottom: GlyphClass,
-    left: GlyphClass,
-    right: GlyphClass,
-    corners: [GlyphClass; 4],
-}
-
-impl OutlineSpec {
-    fn detect(layer: &Layer, r: &Rect) -> Self {
-        let side_class = |cells: Vec<(i32, i32)>| {
-            let mut counts = [0usize; 5];
-            for (x, y) in cells {
-                if let Some(c) = layer.get(x, y) {
-                    if entity::is_border_glyph(&c.ch) {
-                        if let Some(class) = GlyphClass::of(&c.ch) {
-                            counts[class.index()] += 1;
-                        }
-                    }
-                }
-            }
-            let mut class = GlyphClass::Light;
-            let mut best = 0;
-            for candidate in [
-                GlyphClass::Light,
-                GlyphClass::Heavy,
-                GlyphClass::Double,
-                GlyphClass::Ascii,
-                GlyphClass::Rounded,
-            ] {
-                let n = counts[candidate.index()];
-                if n > best {
-                    best = n;
-                    class = candidate;
-                }
-            }
-            class
-        };
-        let (x0, y0, x1, y1) = (r.x, r.y, r.right(), r.bottom());
-        let mut top = Vec::new();
-        let mut bottom = Vec::new();
-        let mut left = Vec::new();
-        let mut right = Vec::new();
-        for x in x0..=x1 {
-            top.push((x, y0));
-            bottom.push((x, y1));
-        }
-        for y in y0..=y1 {
-            left.push((x0, y));
-            right.push((x1, y));
-        }
-        let (top_c, bottom_c) = (side_class(top), side_class(bottom));
-        let (left_c, right_c) = (side_class(left), side_class(right));
-        let at = |x: i32, y: i32| layer.get(x, y).map(|c| c.ch).unwrap_or_default();
-        let corners = [
-            corner_class(&at(x0, y0), top_c, left_c),
-            corner_class(&at(x1, y0), top_c, right_c),
-            corner_class(&at(x1, y1), bottom_c, right_c),
-            corner_class(&at(x0, y1), bottom_c, left_c),
-        ];
-        Self {
-            top: top_c,
-            bottom: bottom_c,
-            left: left_c,
-            right: right_c,
-            corners,
-        }
-    }
-}
-
-impl App {
-    /// Drop the live selection and any pending entity gesture. Used by Esc,
-    /// layer changes and modal transitions — never by a tool switch.
+    /// Drop the live selection and any pending gesture. Used by Esc, layer
+    /// changes and modal transitions — never by a tool switch.
     pub(super) fn clear_selection_state(&mut self) {
         self.commit_inspector_edit();
         self.inspector.widget = None;
         self.inspector.focus = None;
         self.inspector.edit = None;
+        self.restore_drag_snapshot();
         self.sel = Sel::None;
+        self.sel_epoch = self.sel_epoch.wrapping_add(1);
         self.history.clear_selection();
         self.select_drag = None;
         self.gesture_sel = Sel::None;
         self.marquee = None;
+        self.hover = None;
+        self.hover_key = None;
     }
 
-    /// The single selected widget id, if the selection is exactly one.
-    fn selected_widget(&self) -> Option<u32> {
-        match self.sel.single()? {
-            Ent::Widget { id, .. } => Some(*id),
-            _ => None,
+    /// Restore a live node drag's press-time snapshot (cancel paths).
+    fn restore_drag_snapshot(&mut self) {
+        match self.select_drag.take() {
+            Some(SelectDrag::NodeMove { before, .. })
+            | Some(SelectDrag::NodeResize { before, .. })
+            | Some(SelectDrag::LineEnd { before, .. }) => {
+                self.doc.nodes = before;
+                self.history.touch();
+            }
+            _ => {}
         }
     }
 
-    /// Drag-handle set: a single drawn box or widget only. Widget kinds that
-    /// render one row offer the horizontal axis only.
+    /// Drag-handle set: a single selected box, oval, widget or line.
     pub fn selection_handles(&self) -> Option<HandleSet> {
-        let (rect, axes) = match self.sel.single()? {
-            Ent::Box { rect, .. } => (*rect, ResizeAxes::default()),
-            Ent::Widget { id, rect } => {
-                let w = self.doc.node(*id)?;
-                let (_, _, stretch_x, stretch_y) =
-                    self.kind_geometry_in(w.kind(), w.style_set());
-                (
-                    *rect,
-                    ResizeAxes {
-                        x: stretch_x,
-                        y: stretch_y,
-                    },
-                )
+        let id = self.sel.single_object()?;
+        let node = self.doc.node(id)?;
+        match &node.body {
+            Body::Box { rect, .. } | Body::Oval { rect, .. } => {
+                (!rect.is_empty()).then(|| HandleSet::rect(*rect, ResizeAxes::default()))
             }
-            _ => return None,
-        };
-        (rect.w > 0 && rect.h > 0).then_some(HandleSet { rect, axes })
+            Body::Widget(w) => {
+                let (_, _, stretch_x, stretch_y) =
+                    self.kind_geometry_in(&w.kind, &w.style_set);
+                (!w.rect.is_empty()).then(|| {
+                    HandleSet::rect(
+                        w.rect,
+                        ResizeAxes {
+                            x: stretch_x,
+                            y: stretch_y,
+                        },
+                    )
+                })
+            }
+            Body::Line { ends, .. } => {
+                let a = ends[0].resolve(&self.doc)?.pos;
+                let b = ends[1].resolve(&self.doc)?.pos;
+                Some(HandleSet::line([a, b]))
+            }
+            Body::Folder => None,
+        }
     }
 
-    /// Resolve one entity to its own cells, layer-qualified. Inside an
-    /// object, the entity's layer reads as that object's interior view.
-    fn ent_cells(&self, ent: &Ent) -> Vec<(usize, (i32, i32), Cell)> {
-        let layer_cells = |layer: usize, rect: Option<&Rect>, cells: Option<&[(i32, i32)]>| {
-            if self.doc.layers.get(layer).is_none() {
-                return Vec::new();
-            }
-            let view = self.layer_cells_doc(layer);
-            let wanted: Option<std::collections::HashSet<(i32, i32)>> =
-                cells.map(|cs| cs.iter().copied().collect());
-            view.entries()
-                .filter(|((x, y), c)| {
-                    !c.is_transparent()
-                        && match (rect, &wanted) {
-                            (Some(r), _) => r.contains(*x, *y),
-                            (None, Some(cs)) => cs.contains(&(*x, *y)),
-                            _ => true,
-                        }
-                })
-                .map(|((x, y), c)| (layer, (x, y), c))
-                .collect()
-        };
-        match ent {
-            Ent::Box { layer, rect } | Ent::Word { layer, rect } => {
-                layer_cells(*layer, Some(rect), None)
-            }
-            Ent::Line { layer, cells } => layer_cells(*layer, None, Some(cells)),
-            Ent::Cells { layer, cells } => layer_cells(*layer, None, Some(cells)),
-            Ent::Widget { id, .. } => {
-                let Some(w) = self.doc.node(*id) else {
-                    return Vec::new();
-                };
-                omaframe::widgets::widget_cells_with(w, self.style_source())
-                    .into_iter()
-                    .map(|(pos, c)| (w.layer, pos, c))
+    /// Exactly the selected cells: the canvas's own cells for a cell
+    /// selection, the composed art for an object selection.
+    pub fn selection_cells(&self) -> Vec<((i32, i32), Cell)> {
+        let mut out: Vec<((i32, i32), Cell)> = match &self.sel {
+            Sel::None => Vec::new(),
+            Sel::Cells { cells, .. } => {
+                let view = self.canvas_cells();
+                cells
+                    .iter()
+                    .filter_map(|p| view.get(p.0, p.1).map(|c| (*p, c)))
                     .collect()
             }
-        }
-    }
-
-    /// Exactly the selected entities' cells, layer-qualified. This is what
-    /// copy and the highlight read — never a bbox bag.
-    pub(super) fn selection_cells(&self) -> Vec<(usize, (i32, i32), Cell)> {
-        let mut cells: Vec<(usize, (i32, i32), Cell)> = Vec::new();
-        for ent in self.sel.ents() {
-            cells.extend(self.ent_cells(ent));
-        }
-        cells.sort_by_key(|(layer, (x, y), _)| (*y, *x, std::cmp::Reverse(*layer)));
-        cells
-    }
-
-    /// Selected paint cells for a move: widget objects translate as objects,
-    /// so their art is excluded here (it is not layer content).
-    fn selection_move_cells(&self) -> Vec<(usize, (i32, i32), Cell)> {
-        let mut cells: Vec<(usize, (i32, i32), Cell)> = Vec::new();
-        for ent in self.sel.ents() {
-            if matches!(ent, Ent::Widget { .. }) {
-                continue;
+            Sel::Objects(ids) => {
+                let mut by_pos: std::collections::HashMap<(i32, i32), Cell> =
+                    std::collections::HashMap::new();
+                for layer in render::render_nodes(
+                    &self.doc,
+                    self.frame,
+                    self.style_source(),
+                    ids,
+                    &[],
+                    None,
+                ) {
+                    for (pos, cell) in layer.entries() {
+                        by_pos.insert(pos, cell);
+                    }
+                }
+                by_pos.into_iter().collect()
             }
-            cells.extend(self.ent_cells(ent));
-        }
-        cells.sort_by_key(|(layer, (x, y), _)| (*y, *x, std::cmp::Reverse(*layer)));
-        cells
-    }
-
-    /// Highlight positions (layer is irrelevant: the composed glyph at that
-    /// position is inverted).
-    pub fn selection_positions(&self) -> std::collections::HashSet<(i32, i32)> {
-        self.selection_cells()
-            .into_iter()
-            .map(|(_, pos, _)| pos)
-            .collect()
-    }
-
-    /// Cells a Shift-click adds for a pick: any entity kind, plus a line's
-    /// whole polyline.
-    fn ent_for_pick(&self, hit: &Pick) -> Option<Ent> {
-        match hit {
-            Pick::Widget { id, .. } => {
-                let rect = self.doc.node(*id)?.rect();
-                Some(Ent::Widget { id: *id, rect })
-            }
-            Pick::Box { layer, rect } => Some(Ent::Box {
-                layer: *layer,
-                rect: *rect,
-            }),
-            Pick::Word { layer, rect } => Some(Ent::Word {
-                layer: *layer,
-                rect: *rect,
-            }),
-            Pick::Line { layer, cells } => Some(Ent::Line {
-                layer: *layer,
-                cells: cells.clone(),
-            }),
-            _ => None,
-        }
-    }
-
-    fn toggle_ent(&mut self, ent: Ent) {
-        let mut ents = self.sel.ents().to_vec();
-        if let Some(pos) = ents.iter().position(|e| *e == ent) {
-            ents.remove(pos);
-        } else {
-            ents.push(ent);
-        }
-        self.sel = if ents.is_empty() {
-            Sel::None
-        } else {
-            Sel::Set(ents)
         };
-        self.sync_inspector();
+        out.sort_by_key(|((x, y), _)| (*y, *x));
+        out
+    }
+
+    /// Highlight positions: the selected cells, or every art cell of the
+    /// selected objects (cached on the generation, so a static frame does not
+    /// re-render the family).
+    pub fn selection_positions(&self) -> Vec<(i32, i32)> {
+        match &self.sel {
+            Sel::None => Vec::new(),
+            Sel::Cells { cells, .. } => cells.clone(),
+            Sel::Objects(ids) => {
+                let generation = self.history.generation();
+                if let Some((gen, cached, cells)) = self.sel_cells_cache.borrow().as_ref() {
+                    if *gen == generation && cached == ids {
+                        return cells.clone();
+                    }
+                }
+                let cells = self.object_cells(ids);
+                *self.sel_cells_cache.borrow_mut() =
+                    Some((generation, ids.clone(), cells.clone()));
+                cells
+            }
+        }
+    }
+
+    /// Selection bbox including object art (clipboard, exports, builder).
+    pub fn selection_bbox(&self) -> Option<Rect> {
+        match &self.sel {
+            Sel::None => None,
+            Sel::Cells { .. } => self.sel.bbox(),
+            Sel::Objects(_) => {
+                let cells = self.selection_positions();
+                let (&first, rest) = cells.split_first()?;
+                let mut b = Rect::new(first.0, first.1, 1, 1);
+                for (x, y) in rest {
+                    b = Rect::from_points(
+                        b.x.min(*x),
+                        b.y.min(*y),
+                        b.right().max(*x),
+                        b.bottom().max(*y),
+                    );
+                }
+                Some(b)
+            }
+        }
     }
 
     /// True when `r` fully contains `inner`.
@@ -831,142 +643,112 @@ impl App {
             && inner.bottom() <= outer.bottom()
     }
 
-    /// Selection from a rubber band: every entity fully inside, plus the
-    /// loose cells that belong to no entity. Cells of an entity that only
-    /// overlaps the band are owned by that entity and are not selected.
-    fn entities_in_rect(&self, band: &Rect) -> Sel {
-        let mut ents: Vec<Ent> = Vec::new();
-        let inside = self.entered_id().is_some();
-        // Widgets are objects, not cells: a band takes one fully inside. An
-        // object's interior is its own canvas, so its nodes are not banded.
-        if !inside {
-            for w in self.doc.nodes.iter().filter(|n| n.is_widget() && n.visible) {
-                if !self.doc.layers.get(w.layer).is_some_and(|nl| nl.visible) {
+    /// Select-tool press: the cell run under `(x, y)` on the current canvas,
+    /// or nothing on an empty cell.
+    fn cell_run(&self, cell: (i32, i32)) -> Vec<(i32, i32)> {
+        let view = self.canvas_cells();
+        if view.get(cell.0, cell.1).is_none() {
+            return Vec::new();
+        }
+        let mut seen: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
+        let mut stack = vec![cell];
+        seen.insert(cell);
+        let mut out = Vec::new();
+        while let Some(cur) = stack.pop() {
+            out.push(cur);
+            if out.len() >= MAX_RUN_CELLS {
+                break;
+            }
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let n = (cur.0.saturating_add(dx), cur.1.saturating_add(dy));
+                if seen.contains(&n) || view.get(n.0, n.1).is_none() {
                     continue;
                 }
-                let wr = w.rect();
-                if !(wr.x <= band.right()
-                    && wr.right() >= band.x
-                    && wr.y <= band.bottom()
-                    && wr.bottom() >= band.y)
-                {
-                    continue;
-                }
-                if Self::rect_inside(band, &wr) {
-                    ents.push(Ent::Widget {
-                        id: w.id,
-                        rect: wr,
-                    });
-                }
+                seen.insert(n);
+                stack.push(n);
             }
         }
-        let layers: Vec<usize> = if inside {
-            vec![self.doc.active()]
-        } else {
-            visible_layers(&self.doc).map(|(idx, _)| idx).collect()
-        };
-        for layer in layers {
-            let view = self.layer_cells_doc(layer);
-            let mut cells: Vec<(i32, i32)> = view
-                .entries()
-                .filter(|((x, y), c)| !c.is_transparent() && band.contains(*x, *y))
-                .map(|((x, y), _)| (x, y))
-                .collect();
-            cells.sort_unstable_by_key(|(x, y)| (*y, *x));
-            let mut boxes: Vec<Rect> = Vec::new();
-            let mut owned: std::collections::HashSet<(i32, i32)> =
-                std::collections::HashSet::new();
-            for (x, y) in &cells {
-                let pos = (*x, *y);
-                if owned.contains(&pos) {
-                    continue;
-                }
-                let Some(cell) = view.get(*x, *y) else {
-                    continue;
-                };
-                if entity::is_text_ch(&cell.ch) {
-                    if let Some(cells) = entity::detect_word(&view, *x, *y) {
-                        for p in &cells {
-                            owned.insert(*p);
-                        }
-                        if let Some(r) = entity::word_rect(&view, &cells) {
-                            if Self::rect_inside(band, &r) {
-                                ents.push(Ent::Word { layer, rect: r });
-                            }
-                        }
-                        continue;
-                    }
-                }
-                if entity::is_border_glyph(&cell.ch) || entity::is_arrow(&cell.ch) {
-                    if let Some(hit) = entity::find_box(&view, *x, *y) {
-                        if hit.rect.w >= 2 && hit.rect.h >= 2 {
-                            if !boxes.contains(&hit.rect) {
-                                for p in entity::cells_in_box(&view, &hit.rect) {
-                                    owned.insert(p);
-                                }
-                                if Self::rect_inside(band, &hit.rect) {
-                                    ents.push(Ent::Box {
-                                        layer,
-                                        rect: hit.rect,
-                                    });
-                                }
-                                boxes.push(hit.rect);
-                            }
-                            continue;
-                        }
-                    }
-                    if let Some(cells) = entity::trace_line_entity(&view, *x, *y) {
-                        for p in &cells {
-                            owned.insert(*p);
-                        }
-                        if cells.iter().all(|p| band.contains(p.0, p.1)) {
-                            ents.push(Ent::Line { layer, cells });
-                        }
-                        continue;
-                    }
-                }
-            }
-            // Loose cells: inside the band but owned by no entity.
-            let loose: Vec<(i32, i32)> = cells
-                .into_iter()
-                .filter(|p| !owned.contains(p))
-                .collect();
-            if !loose.is_empty() {
-                ents.push(Ent::Cells { layer, cells: loose });
+        out.sort_unstable_by_key(|(x, y)| (*y, *x));
+        out
+    }
+
+    /// Cells of the current canvas inside a rubber band.
+    fn cells_in_rect(&self, band: &Rect) -> Vec<(i32, i32)> {
+        let view = self.canvas_cells();
+        let mut cells: Vec<(i32, i32)> = view
+            .entries()
+            .filter(|((x, y), _)| band.contains(*x, *y))
+            .map(|((x, y), _)| (x, y))
+            .collect();
+        cells.sort_unstable_by_key(|(x, y)| (*y, *x));
+        cells
+    }
+
+    /// Union a marquee result into an existing cell selection.
+    fn union_cells(base: &Sel, add: Vec<(i32, i32)>) -> Sel {
+        let mut cells = base.cells().to_vec();
+        for cell in add {
+            if !cells.contains(&cell) {
+                cells.push(cell);
             }
         }
-        if ents.is_empty() {
+        cells.sort_unstable_by_key(|(x, y)| (*y, *x));
+        if cells.is_empty() {
             Sel::None
         } else {
-            Sel::Set(ents)
+            Sel::Cells {
+                canvas: base.canvas().unwrap_or(CanvasId::layer(0, 0)),
+                cells,
+            }
         }
     }
 
-    /// Union a marquee result into an existing selection (Shift-marquee).
-    fn union_sel(base: &Sel, add: Sel) -> Sel {
-        if matches!(add, Sel::None) {
-            return base.clone();
-        }
-        let mut ents = base.ents().to_vec();
-        for ent in add.ents() {
-            if !ents.contains(ent) {
-                ents.push(ent.clone());
+    /// Objects fully inside a rubber band, deepest/topmost as picked.
+    fn objects_in_rect(&self, band: &Rect) -> Vec<u32> {
+        let inside = self.entered_id();
+        let mut out: Vec<u32> = Vec::new();
+        for node in self.doc.nodes.iter() {
+            if !render::node_visible(&self.doc, node)
+                || !self
+                    .doc
+                    .layers
+                    .get(node.layer)
+                    .is_some_and(|nl| nl.visible)
+            {
+                continue;
+            }
+            if let Some(entered) = inside {
+                if !self.entered_contains(node.id, entered) {
+                    continue;
+                }
+            }
+            let rect = match &node.body {
+                Body::Folder => continue,
+                Body::Box { rect, .. } | Body::Oval { rect, .. } => *rect,
+                Body::Widget(w) => w.rect,
+                Body::Line {
+                    ends,
+                    arrow,
+                    route,
+                    ..
+                } => match line_bounds(&self.doc, *ends, *arrow, *route) {
+                    Some(r) => r,
+                    None => continue,
+                },
+            };
+            if Self::rect_inside(band, &rect) {
+                out.push(node.id);
             }
         }
-        if ents.is_empty() {
-            Sel::None
-        } else {
-            Sel::Set(ents)
-        }
+        out
     }
 
-    /// Abort any in-progress canvas gesture. Modal dialogs swallow the
-    /// mouse-up, so the gesture must be cancelled when a dialog opens or it
-    /// would hijack the next press.
+    /// Abort any in-progress canvas gesture (modals swallow the mouse-up, so
+    /// leaving one live would hijack the next press).
     pub(super) fn cancel_active_gesture(&mut self) {
+        self.restore_drag_snapshot();
         self.scratch.clear();
         self.select_drag = None;
-        self.widget_preview.clear();
         self.marquee = None;
         self.gesture_sel = Sel::None;
         self.anchor = None;
@@ -978,29 +760,13 @@ impl App {
 
     /// Square constraint, anchor corner fixed: expand the shorter axis away
     /// from the anchor.
-    pub fn constrain_square_anchor(
-        anchor: (i32, i32),
-        cur: (i32, i32),
-    ) -> (i32, i32) {
+    pub fn constrain_square_anchor(anchor: (i32, i32), cur: (i32, i32)) -> (i32, i32) {
         let dx = cur.0 - anchor.0;
         let dy = cur.1 - anchor.1;
         let side = dx.abs().max(dy.abs());
         let nx = anchor.0 + side * dx.signum();
         let ny = anchor.1 + side * dy.signum();
         (nx, ny)
-    }
-
-    /// Square constraint around a fixed corner: expand the shorter axis.
-    /// Unlike the draw-tool [`App::constrain_square_anchor`], an on-axis
-    /// drag (delta 0) grows in the positive direction instead of collapsing
-    /// to a line, so resize never produces a zero-area rect.
-    fn square_from_corner(
-        start: &Rect,
-        corner: Handle,
-        cur: (i32, i32),
-    ) -> (i32, i32) {
-        let (fx, fy) = corner.opposite_corner(start);
-        Self::square_from_fixed((fx, fy), cur)
     }
 
     fn square_from_fixed(fixed: (i32, i32), cur: (i32, i32)) -> (i32, i32) {
@@ -1023,48 +789,8 @@ impl App {
         }
     }
 
-    /// Paint for a redrawn line run: the old run's own colors (tip cell,
-    /// else first live stale cell), falling back to the pots. Keeps tip
-    /// reshapes from recoloring existing art into whatever the pots
-    /// happen to hold.
-    fn reshape_paint(
-        &self,
-        tip: (i32, i32),
-        cells: &[(i32, i32)],
-    ) -> (PaintColor, Option<PaintColor>, bool, bool) {
-        let layer = self.canvas_cells();
-        if let Some(c) = layer.get(tip.0, tip.1) {
-            return (c.fg, c.bg, c.bold, c.italic);
-        }
-        for (x, y) in cells {
-            if let Some(c) = layer.get(*x, *y) {
-                return (c.fg, c.bg, c.bold, c.italic);
-            }
-        }
-        (self.ink(), self.bg.clone(), false, false)
-    }
-
-    /// Recolor every painted (non-transparent) cell of a scratch patch
-    /// in place. Markers pass through as erasures.
-    fn recolor_patch(
-        patch: &mut Layer,
-        fg: &PaintColor,
-        bg: &Option<PaintColor>,
-        bold: bool,
-        italic: bool,
-    ) {
-        for ((x, y), c) in patch.entries().collect::<Vec<_>>() {
-            if c.is_transparent() {
-                continue;
-            }
-            patch.set(x, y, Cell::styled(c.ch, fg.clone(), bg.clone(), bold, italic));
-        }
-    }
-
     /// Recolor a `draw_*` patch (placeholder `draw_fg()` cells) to the fg/bg
-    /// pots; transparent markers pass through as erasures. Takes the patch
-    /// by reference (hot path per gesture update; avoids moving the
-    /// caller's layer).
+    /// pots; transparent markers pass through as erasures.
     fn tint(&self, layer: &Layer) -> Layer {
         if layer.is_empty() {
             return Layer::new();
@@ -1109,18 +835,29 @@ impl App {
 
     /// Replace the live selection and mirror it into history.
     pub(crate) fn set_sel(&mut self, sel: Sel) {
+        self.sel_epoch = self.sel_epoch.wrapping_add(1);
         self.history.set_selection(sel.clone());
+        // The Layers tree follows an object selection (Move tool). A cell
+        // selection leaves the tree's own row alone.
+        match &sel {
+            Sel::Objects(ids) if ids.len() == 1 => {
+                self.selected_row = Some(TreeRow::Node(ids[0]));
+            }
+            Sel::Objects(_) | Sel::None => self.selected_row = None,
+            Sel::Cells { .. } => {}
+        }
         self.sel = sel;
         self.sync_inspector();
+        // The hover tint depends on what is selected.
+        self.hover_key = None;
+        self.refresh_hover();
     }
 
-    /// Snap a patch against one canvas: a layer's own cel, or an entered
-    /// interior seen in document coordinates.
-    fn snap_layer(&self, layer: usize, patch: &mut Layer) {
-        if self.entered_id().is_some() && layer == self.doc.active() {
-            self.snap_canvas(patch);
-        } else {
-            draw::snap_patch(&self.doc, layer, patch);
+    /// Status hint while erasing over object art: the eraser only touches the
+    /// layer's own cells, so objects survive by design.
+    fn erase_object_hint(&mut self, x: i32, y: i32) {
+        if self.object_at((x, y)).is_some() {
+            self.set_status("object · Edit ▸ Delete or Convert to characters");
         }
     }
 
@@ -1141,9 +878,8 @@ impl App {
         let (x, y) = self.resolve_guard(x, y);
         self.cursor = (x, y);
         self.clamp_cursor();
-        // A second Select press on an object enters its own canvas; a press
-        // outside the entered interior is inert.
-        if self.tool == Tool::Select && self.press_enters(x, y) {
+        // A second press on an object with an interior enters it.
+        if matches!(self.tool, Tool::Select | Tool::Move) && self.press_enters(x, y) {
             return;
         }
         if self.entered_id().is_some()
@@ -1155,11 +891,8 @@ impl App {
         // Snapshot the selection for the undo entry (restored on undo).
         self.gesture_sel = self.sel.clone();
         match self.tool {
-            Tool::Select => {
-                // Detection is stateless (re-run per press), so undo/redo
-                // cannot strand an entity.
-                self.begin_entity_press(x, y, shift, alt);
-            }
+            Tool::Select => self.begin_cell_press(x, y, shift),
+            Tool::Move => self.begin_object_press(x, y, shift),
             Tool::Text => {
                 // A new click commits the pending session rather than
                 // silently discarding typed cells.
@@ -1171,7 +904,6 @@ impl App {
                 self.drawing = false;
                 self.set_status("text: type · Enter commits · Esc cancels · Shift+Enter newline");
             }
-
             Tool::Pan => {
                 // Pan works in screen coords, so there is nothing to anchor
                 // on the document grid.
@@ -1192,48 +924,45 @@ impl App {
             }
             _ => {
                 // Paint the anchor immediately so a single click leaves a
-                // mark; shape previews that are legitimately empty (1×1 box)
-                // stay empty.
+                // mark; shape previews that are legitimately empty stay empty.
                 self.begin_canvas_drag(x, y);
                 self.update_stroke(x, y, shift);
+                let _ = alt;
             }
         }
     }
 
-    /// Select-tool press dispatch. The pure [`pick`] decides what is under
-    /// the pointer, so the hover preview and the press cannot disagree.
-    fn begin_entity_press(&mut self, x: i32, y: i32, shift: bool, alt: bool) {
-        let state = SelState {
-            handles: self.selection_handles(),
-            bbox: self.sel.bbox(),
-        };
-        let hit = self.current_pick(state, (x, y), PickMods { alt });
+    // -- Select tool ------------------------------------------------------
 
-        if let Pick::Handle(h) = hit {
-            self.begin_handle_drag(h, x, y);
-            return;
-        }
-
-        // Shift toggles one entity in or out; on empty space it starts an
-        // adding rubber band instead.
+    /// Cell press: grab the run under the pointer (Shift toggles it), drag a
+    /// live cell selection, or start a rubber band on empty space.
+    fn begin_cell_press(&mut self, x: i32, y: i32, shift: bool) {
+        let in_sel = matches!(self.sel, Sel::Cells { .. }) && self.sel.contains_cell((x, y));
         if shift {
-            let ent = self.ent_for_pick(&hit).or_else(|| match &hit {
-                Pick::LineTip { layer, tip, .. } => {
-                    let cells =
-                        entity::trace_line_entity(self.doc.layers[*layer].cel(0), tip.0, tip.1)?;
-                    Some(Ent::Line {
-                        layer: *layer,
-                        cells,
-                    })
+            let run = if in_sel {
+                vec![(x, y)]
+            } else {
+                self.cell_run((x, y))
+            };
+            if !run.is_empty() {
+                let mut cells = self.sel.cells().to_vec();
+                for cell in run {
+                    match cells.iter().position(|c| *c == cell) {
+                        Some(i) => {
+                            cells.remove(i);
+                        }
+                        None => cells.push(cell),
+                    }
                 }
-                _ => None,
-            });
-            if let Some(ent) = ent {
-                self.toggle_ent(ent);
-                self.history.set_selection(self.sel.clone());
-                self.marquee = None;
+                let canvas = self.active_canvas();
+                let sel = if cells.is_empty() {
+                    Sel::None
+                } else {
+                    Sel::Cells { canvas, cells }
+                };
+                self.set_sel(sel);
                 self.drawing = false;
-                self.set_status(format!("toggled · {} selected", self.sel.len()));
+                self.set_status(format!("toggled · {} cells", self.sel.len()));
                 return;
             }
             self.begin_canvas_drag(x, y);
@@ -1242,165 +971,139 @@ impl App {
             self.set_status("add selection · drag a band");
             return;
         }
+        if in_sel {
+            self.begin_canvas_drag(x, y);
+            self.select_drag = Some(SelectDrag::Cells {
+                grab: (x, y),
+                moved: false,
+            });
+            return;
+        }
+        let run = self.cell_run((x, y));
+        if run.is_empty() {
+            self.set_sel(Sel::None);
+            self.begin_canvas_drag(x, y);
+            self.marquee = Some(Rect::from_points(x, y, x, y));
+            self.select_drag = Some(SelectDrag::Marquee { add: false });
+            return;
+        }
+        self.set_sel(Sel::Cells {
+            canvas: self.active_canvas(),
+            cells: run,
+        });
+        self.gesture_sel = self.sel.clone();
+        self.begin_canvas_drag(x, y);
+        self.select_drag = Some(SelectDrag::Cells {
+            grab: (x, y),
+            moved: false,
+        });
+        self.set_status(format!("{} cells · drag to move", self.sel.len()));
+    }
 
-        match hit {
-            Pick::Handle(_) => {}
-            Pick::Widget { id, layer } => {
-                self.switch_pick_layer(layer);
-                let Some(w) = self.doc.node(id) else {
-                    return;
-                };
-                let rect = w.rect();
-                let kind = w.kind().to_string();
-                self.set_sel(Sel::Set(vec![Ent::Widget { id, rect }]));
-                self.gesture_sel = self.sel.clone();
-                self.begin_canvas_drag(x, y);
-                self.select_drag = Some(SelectDrag::MoveSet {
-                    grab: (x, y),
-                    moved: false,
+    // -- Move tool --------------------------------------------------------
+
+    /// Object press: a handle resizes, a line end drags, an object moves (with
+    /// Shift toggling it into the selection), empty space bands objects.
+    fn begin_object_press(&mut self, x: i32, y: i32, shift: bool) {
+        let pick = self.move_hover_pick((x, y));
+        if let Pick::Handle(h) = pick {
+            self.begin_handle_drag(h, x, y);
+            return;
+        }
+        if shift {
+            if let Pick::Object(id) = pick {
+                let mut ids = self.sel.ids().to_vec();
+                match ids.iter().position(|i| *i == id) {
+                    Some(i) => {
+                        ids.remove(i);
+                    }
+                    None => ids.push(id),
+                }
+                self.set_sel(if ids.is_empty() {
+                    Sel::None
+                } else {
+                    Sel::Objects(ids)
                 });
-                self.set_status(format!(
-                    "widget '{kind}' selected · drag to move · corners resize"
-                ));
+                self.drawing = false;
+                self.set_status(format!("toggled · {} objects", self.sel.ids().len()));
+                return;
             }
-            Pick::LineTip {
-                layer,
-                tip,
-                anchor,
-                cells,
-                arrow,
-            } => {
-                self.switch_pick_layer(layer);
-                self.begin_canvas_drag(x, y);
-                self.select_drag = Some(SelectDrag::Tip {
-                    tip,
-                    anchor,
-                    cells,
-                    arrow,
-                });
-                self.set_status("line tip · drag to reshape");
-            }
-            Pick::Box { layer, rect } => {
-                self.switch_pick_layer(layer);
-                self.set_sel(Sel::Set(vec![Ent::Box { layer, rect }]));
+            self.begin_canvas_drag(x, y);
+            self.marquee = Some(Rect::from_points(x, y, x, y));
+            self.select_drag = Some(SelectDrag::Marquee { add: true });
+            self.set_status("add selection · drag a band");
+            return;
+        }
+        match pick {
+            Pick::Object(id) => {
+                if let Some(layer) = self.doc.node(id).map(|n| n.layer) {
+                    self.switch_pick_layer(layer);
+                }
+                if !self.sel.contains_object(id) {
+                    self.set_sel(Sel::Objects(vec![id]));
+                }
                 self.gesture_sel = self.sel.clone();
-                self.begin_canvas_drag(x, y);
-                self.select_drag = Some(SelectDrag::MoveSet {
-                    grab: (x, y),
-                    moved: false,
-                });
-                self.set_status(format!(
-                    "box {}x{} · drag to move · handles resize",
-                    rect.w, rect.h
-                ));
-            }
-            Pick::Word { layer, rect } => {
-                self.switch_pick_layer(layer);
-                self.set_sel(Sel::Set(vec![Ent::Word { layer, rect }]));
-                self.gesture_sel = self.sel.clone();
-                self.begin_canvas_drag(x, y);
-                self.select_drag = Some(SelectDrag::MoveSet {
-                    grab: (x, y),
-                    moved: false,
-                });
-                self.set_status("word · drag to move");
-            }
-            Pick::Line { layer, cells } => {
-                self.switch_pick_layer(layer);
-                self.set_sel(Sel::Set(vec![Ent::Line { layer, cells }]));
-                self.gesture_sel = self.sel.clone();
-                self.begin_canvas_drag(x, y);
-                self.select_drag = Some(SelectDrag::MoveSet {
-                    grab: (x, y),
-                    moved: false,
-                });
-                self.set_status("line · drag to move");
+                self.begin_node_move(x, y);
+                if let Some(node) = self.doc.node(id) {
+                    self.set_status(format!("{} · drag to move", Self::node_label(node)));
+                }
             }
             Pick::InsideSelection => {
                 self.gesture_sel = self.sel.clone();
-                self.begin_canvas_drag(x, y);
-                self.select_drag = Some(SelectDrag::MoveSet {
-                    grab: (x, y),
-                    moved: false,
-                });
+                self.begin_node_move(x, y);
             }
-            Pick::Empty => {
+            Pick::Empty | Pick::CellRun(_) => {
                 self.set_sel(Sel::None);
                 self.begin_canvas_drag(x, y);
                 self.marquee = Some(Rect::from_points(x, y, x, y));
                 self.select_drag = Some(SelectDrag::Marquee { add: false });
             }
+            Pick::Handle(_) => {}
         }
     }
 
-    /// Begin a resize drag from a selection handle. Only a single box or
-    /// widget offers handles; both resize from any offered handle (edge
-    /// handles move one axis).
+    fn begin_node_move(&mut self, x: i32, y: i32) {
+        let before = self.doc.nodes.clone();
+        self.begin_canvas_drag(x, y);
+        self.select_drag = Some(SelectDrag::NodeMove {
+            grab: (x, y),
+            before,
+            moved: false,
+        });
+    }
+
+    /// Begin an object resize (or a line-end drag) from a handle.
     fn begin_handle_drag(&mut self, h: Handle, x: i32, y: i32) {
-        if let Some(id) = self.selected_widget() {
-            let Some(start) = self.doc.node(id).map(|w| w.rect()) else {
-                return;
-            };
-            if let Some(layer) = self.doc.node(id).map(|w| w.layer) {
-                self.switch_pick_layer(layer);
-            }
-            self.begin_canvas_drag(x, y);
-            self.widget_preview = vec![(id, start)];
-            self.select_drag = Some(SelectDrag::ResizeWidget {
-                id,
-                corner: h,
-                start,
-                grab: (x, y),
-                current: start,
-            });
-            self.set_status("resize · drag a handle");
-            return;
-        }
-        let Some(Ent::Box { layer, rect }) = self.sel.single().cloned() else {
+        let Some(id) = self.sel.single_object() else {
             return;
         };
-        // A box may sit on a non-active layer; the rebake targets its own.
-        self.switch_pick_layer(layer);
-        let content = self.box_interior_bounds(&rect);
+        let Some(node) = self.doc.node(id) else {
+            return;
+        };
+        if h.is_end() {
+            let end = if h == Handle::EndA { 0 } else { 1 };
+            let before = self.doc.nodes.clone();
+            self.begin_canvas_drag(x, y);
+            self.select_drag = Some(SelectDrag::LineEnd { id, end, before });
+            self.set_status("line end · drag to attach or detach");
+            return;
+        }
+        let Some(start) = node.body.rect() else {
+            return;
+        };
+        let before = self.doc.nodes.clone();
         self.begin_canvas_drag(x, y);
-        self.select_drag = Some(SelectDrag::ResizeBox {
-            layer,
-            corner: h,
-            start: rect,
+        self.select_drag = Some(SelectDrag::NodeResize {
+            id,
+            handle: h,
+            start,
             grab: (x, y),
-            content,
-            current: rect,
+            before,
         });
         self.set_status("resize · drag a handle");
     }
 
-    /// Bounding box of a box's interior content: non-transparent cells
-    /// strictly inside `rect` on every visible layer. A shrink stops here so
-    /// it cannot orphan text or clip what the box frames.
-    fn box_interior_bounds(&self, rect: &Rect) -> Option<Rect> {
-        let mut min = (i32::MAX, i32::MAX);
-        let mut max = (i32::MIN, i32::MIN);
-        let layers: Vec<usize> = if self.entered_id().is_some() {
-            vec![self.doc.active()]
-        } else {
-            visible_layers(&self.doc).map(|(idx, _)| idx).collect()
-        };
-        for layer in layers {
-            for ((x, y), c) in self.layer_cells_doc(layer).entries() {
-                if c.is_transparent() || !rect.contains(x, y) {
-                    continue;
-                }
-                if x == rect.x || x == rect.right() || y == rect.y || y == rect.bottom() {
-                    continue;
-                }
-                min = (min.0.min(x), min.1.min(y));
-                max = (max.0.max(x), max.1.max(y));
-            }
-        }
-        (min.0 <= max.0).then(|| Rect::from_points(min.0, min.1, max.0, max.1))
-    }
-
-    /// Painting targets the picked entity's layer, so a pick switches the
+    /// Painting targets the picked object's layer, so a pick switches the
     /// active layer.
     fn switch_pick_layer(&mut self, layer: usize) {
         self.doc.set_active(layer);
@@ -1411,8 +1114,6 @@ impl App {
     pub fn update_stroke(&mut self, x: i32, y: i32, shift: bool) {
         let (x, y) = self.resolve_guard(x, y);
         self.cursor = (x, y);
-        // No clamp here: drawing off-grid is legal and the viewport clips at
-        // render. The cursor stays clamped in `move_cursor`.
         let Some(a) = self.anchor else {
             return;
         };
@@ -1437,20 +1138,22 @@ impl App {
                 let mut dab = Layer::new();
                 dab.set(x, y, Cell::erased());
                 self.scratch.set_from(&dab);
-                self.erase_widget_hint(x, y);
+                self.erase_object_hint(x, y);
             }
             Tool::Color => {
                 // Recolor dab: paints the pots onto the cell under the
-                // cursor without touching its glyph. Lower-layer content is
-                // stamped up with the new colors so what you see is what
-                // paints.
+                // cursor without touching its glyph.
                 if let Some(dab) = self.recolor_dab(x, y) {
                     self.scratch.set_from(&dab);
                 }
             }
+            Tool::Box if self.box_shapes => {
+                self.shape_square = shift;
+                self.scratch = self.shape_box_preview(a, (x, y), shift);
+            }
             Tool::Box => {
-                // Shift (where the terminal passes it) or the sticky
-                // square lock constrains to squares, anchor fixed.
+                // Shift (where the terminal passes it) or the sticky square
+                // lock constrains to squares, anchor fixed.
                 let c = if shift {
                     Self::constrain_square_anchor(a, (x, y))
                 } else {
@@ -1460,6 +1163,10 @@ impl App {
                 let mut patch = self.tint(&draw::draw_box(r, self.box_style));
                 self.snap_active(&mut patch);
                 self.scratch = patch;
+            }
+            Tool::Line if self.line_shapes => {
+                self.shape_square = shift;
+                self.scratch = self.shape_line_preview(a, (x, y), shift);
             }
             Tool::Line => {
                 // Shift flips the bend axis (where the terminal passes it);
@@ -1472,8 +1179,7 @@ impl App {
                     patch.set(x, y, Cell::new(head, self.ink(), self.bg.clone()));
                 }
                 // Outline style shapes the line: rounded bends or hollow
-                // double runs. Junction tables only know light corners, so
-                // snapped junctions stay sharp.
+                // double runs.
                 match self.box_style {
                     draw::BoxStyle::Rounded => Self::round_corners(&mut patch),
                     draw::BoxStyle::Double => Self::hollow_runs(&mut patch),
@@ -1482,7 +1188,7 @@ impl App {
                 self.snap_active(&mut patch);
                 self.scratch = patch;
             }
-            Tool::Select => {
+            Tool::Select | Tool::Move => {
                 if self.select_drag.is_some() {
                     self.update_select_drag(x, y, shift);
                 }
@@ -1491,9 +1197,32 @@ impl App {
         }
     }
 
-    /// Rewrite light line glyphs to their double counterparts (Hollow
-    /// style). Only the gesture's own glyphs remap; later junctions stay
-    /// light.
+    /// Shape-tool preview: the exact art the new node will draw.
+    fn shape_box_preview(&self, anchor: (i32, i32), cur: (i32, i32), shift: bool) -> Layer {
+        let c = if shift {
+            Self::constrain_square_anchor(anchor, cur)
+        } else {
+            cur
+        };
+        let r = Rect::from_points(anchor.0, anchor.1, c.0, c.1);
+        if self.oval {
+            draw::draw_ellipse(r)
+        } else {
+            draw::draw_box(r, self.box_style)
+        }
+    }
+
+    fn shape_line_preview(&self, anchor: (i32, i32), cur: (i32, i32), shift: bool) -> Layer {
+        let route = if shift {
+            Route::HorizontalFirst
+        } else {
+            Route::Auto
+        };
+        let ends = [LineEnd::new(anchor.0, anchor.1), LineEnd::new(cur.0, cur.1)];
+        render::line_layer(&self.doc, ends, self.arrow, route).unwrap_or_default()
+    }
+
+    /// Rewrite light line glyphs to their double counterparts (Hollow style).
     fn hollow_runs(patch: &mut Layer) {
         for ((x, y), c) in patch.entries().collect::<Vec<_>>() {
             let hollow = match c.ch.as_str() {
@@ -1514,7 +1243,6 @@ impl App {
     }
 
     /// Rewrite sharp corners to their rounded counterparts (Round style).
-    /// Junctions added later by snapping stay sharp.
     fn round_corners(patch: &mut Layer) {
         for ((x, y), c) in patch.entries().collect::<Vec<_>>() {
             let rounded = match c.ch.as_str() {
@@ -1533,10 +1261,8 @@ impl App {
     }
 
     /// One recolor dab for the Color tool: the active-layer cell recolored,
-    /// composed lower-layer content stamped up with the pots, or — over
-    /// empty space — a full block in the pots (a space cell is transparent
-    /// whatever its colors). Existing modifiers ride along; new blocks have
-    /// none.
+    /// composed lower-layer content stamped up with the pots, or — over empty
+    /// space — a full block in the pots.
     fn recolor_dab(&self, x: i32, y: i32) -> Option<Layer> {
         let active = self.canvas_cells().get(x, y);
         let mut dab = Layer::new();
@@ -1573,8 +1299,7 @@ impl App {
         Some(dab)
     }
 
-    /// Flood-fill cap: a single fill never paints more than this many cells,
-    /// so a pick on a huge empty canvas cannot run away.
+    /// Flood-fill cap: a single fill never paints more than this many cells.
     const MAX_FILL_CELLS: usize = 20_000;
 
     /// Fill bucket: connected empty space (clamped to the visible viewport)
@@ -1582,8 +1307,7 @@ impl App {
     /// immediately; an empty result commits nothing.
     pub fn flood_fill(&mut self, x: i32, y: i32) {
         let (x, y) = self.resolve_guard(x, y);
-        // Inside an object the fill walks that interior only: a layer fill
-        // never floods into an interior, and vice versa.
+        // Inside an object the fill walks that interior only.
         let inside = self.entered_id().is_some();
         let view = inside.then(|| self.canvas_cells());
         let overlays = if inside {
@@ -1622,12 +1346,12 @@ impl App {
         let same_ch = seed.as_ref().map(|c| c.ch.clone());
         let seed_border = seed
             .as_ref()
-            .is_some_and(|c| entity::is_border_glyph(&c.ch));
+            .is_some_and(|c| omaframe::entity::is_border_glyph(&c.ch));
         // Text seeds fill whole words: any same-fg, non-border content
         // matches (word bounds are spaces, empties, and borders).
         let seed_is_text = seed
             .as_ref()
-            .is_some_and(|c| !entity::is_border_glyph(&c.ch));
+            .is_some_and(|c| !omaframe::entity::is_border_glyph(&c.ch));
         let mut patch = Layer::new();
         let mut stack = vec![(x, y)];
         let mut seen = std::collections::HashSet::new();
@@ -1647,17 +1371,14 @@ impl App {
                 (Some(c), Some(fg)) => {
                     c.fg == *fg
                         && (Some(&c.ch) == same_ch.as_ref()
-                            || (seed_border && entity::is_border_glyph(&c.ch))
-                            || (seed_is_text && !entity::is_border_glyph(&c.ch)))
+                            || (seed_border && omaframe::entity::is_border_glyph(&c.ch))
+                            || (seed_is_text && !omaframe::entity::is_border_glyph(&c.ch)))
                 }
                 _ => false,
             };
             if !hit {
                 continue;
             }
-            // Content keeps its glyph (recolored); empties take a full
-            // block (a space cell is transparent no matter its colors,
-            // so the bucket needs a cell-sized swatch to land paint).
             let (glyph, bold, italic) = match &cur {
                 Some(c) => (c.ch.clone(), c.bold, c.italic),
                 None => ("█".to_string(), false, false),
@@ -1683,9 +1404,7 @@ impl App {
         }
     }
 
-    /// Dropper pick: copy the committed cell's fg+bg into the pots verbatim
-    /// (transparent bg included). Never paints, commits, or switches tools;
-    /// false over empty space (pots untouched).
+    /// Dropper pick: copy the committed cell's fg+bg into the pots verbatim.
     pub fn pick_at(&mut self, x: i32, y: i32) -> bool {
         let (x, y) = self.resolve_guard(x, y);
         let overlays = self.styled_overlays();
@@ -1709,8 +1428,7 @@ impl App {
         }
     }
 
-    /// Pencil right-click pick: the cell's character into the pencil, pots
-    /// untouched.
+    /// Pencil right-click pick: the cell's character into the pencil.
     pub fn pick_char_at(&mut self, x: i32, y: i32) -> bool {
         let (x, y) = self.resolve_guard(x, y);
         let overlays = self.styled_overlays();
@@ -1727,8 +1445,7 @@ impl App {
         }
     }
 
-    /// Dropper left-click pick: the cell's fg into the fg pot (bg pot
-    /// and pencil char untouched).
+    /// Dropper left-click pick: the cell's fg into the fg pot.
     pub fn pick_fg_at(&mut self, x: i32, y: i32) -> bool {
         let (x, y) = self.resolve_guard(x, y);
         let overlays = self.styled_overlays();
@@ -1750,8 +1467,7 @@ impl App {
         }
     }
 
-    /// Dropper right-click pick: the cell's bg into the bg pot
-    /// (transparent stays transparent; fg pot and pencil untouched).
+    /// Dropper right-click pick: the cell's bg into the bg pot.
     pub fn pick_bg_at(&mut self, x: i32, y: i32) -> bool {
         let (x, y) = self.resolve_guard(x, y);
         let overlays = self.styled_overlays();
@@ -1777,35 +1493,7 @@ impl App {
         ch.to_string()
     }
 
-    /// Patch for a line-tip reshape to `cur`: the redrawn run in the old
-    /// run's own colors, the stale segment erased where uncovered, and the
-    /// arrowhead re-pointed. Preview and commit share it so they match.
-    fn tip_patch(
-        &self,
-        tip: (i32, i32),
-        anchor: (i32, i32),
-        cells: &[(i32, i32)],
-        arrow: bool,
-        cur: (i32, i32),
-    ) -> Layer {
-        let mut patch = self.tint(&draw::draw_line(anchor.0, anchor.1, cur.0, cur.1, false));
-        let (fg, bg, bold, italic) = self.reshape_paint(tip, cells);
-        Self::recolor_patch(&mut patch, &fg, &bg, bold, italic);
-        for (sx, sy) in cells {
-            if patch.get(*sx, *sy).is_none() {
-                patch.set(*sx, *sy, Cell::erased());
-            }
-        }
-        if arrow {
-            // The head follows the redrawn line's vertical-first approach.
-            let head = Self::arrowhead_for(anchor.0, anchor.1, cur.0, cur.1, false);
-            patch.set(cur.0, cur.1, Cell::styled(head, fg, bg, bold, italic));
-        }
-        self.snap_active(&mut patch);
-        patch
-    }
-
-    /// Extend the live entity drag (move / resize / tip / stamp).
+    /// Extend the live drag (cells, marquee, object move/resize, line end).
     fn update_select_drag(&mut self, x: i32, y: i32, shift: bool) {
         let (x, y) = self.resolve_guard(x, y);
         self.cursor = (x, y);
@@ -1814,29 +1502,56 @@ impl App {
             None => return,
         };
         match drag {
-            SelectDrag::MoveSet { grab, .. } => {
+            SelectDrag::Cells { grab, .. } => {
                 let dx = x - grab.0;
                 let dy = y - grab.1;
                 let moved = dx != 0 || dy != 0;
-                self.select_drag = Some(SelectDrag::MoveSet { grab, moved });
+                self.select_drag = Some(SelectDrag::Cells { grab, moved });
                 if !moved {
                     self.scratch.clear();
-                    self.widget_preview.clear();
                     return;
                 }
-                self.scratch = self.move_preview(dx, dy);
-                self.widget_preview = self.widget_move_preview(dx, dy);
+                self.scratch = self.cells_move_patch(dx, dy);
                 self.set_status(format!("move {dx:+},{dy:+} · release to drop"));
             }
             SelectDrag::Marquee { add } => {
                 let a = self.anchor.unwrap_or((x, y));
                 let band = Rect::from_points(a.0, a.1, x, y);
                 self.marquee = Some(band);
-                let band_sel = self.entities_in_rect(&band);
-                let sel = if add {
-                    Self::union_sel(&self.gesture_sel, band_sel)
-                } else {
-                    band_sel
+                let sel = match self.tool {
+                    Tool::Move => {
+                        let band_ids = self.objects_in_rect(&band);
+                        if add {
+                            let mut ids = self.gesture_sel.ids().to_vec();
+                            for id in band_ids {
+                                if !ids.contains(&id) {
+                                    ids.push(id);
+                                }
+                            }
+                            if ids.is_empty() {
+                                Sel::None
+                            } else {
+                                Sel::Objects(ids)
+                            }
+                        } else if band_ids.is_empty() {
+                            Sel::None
+                        } else {
+                            Sel::Objects(band_ids)
+                        }
+                    }
+                    _ => {
+                        let cells = self.cells_in_rect(&band);
+                        if add {
+                            Self::union_cells(&self.gesture_sel, cells)
+                        } else if cells.is_empty() {
+                            Sel::None
+                        } else {
+                            Sel::Cells {
+                                canvas: self.active_canvas(),
+                                cells,
+                            }
+                        }
+                    }
                 };
                 self.set_sel(sel);
                 self.set_status(format!(
@@ -1846,66 +1561,81 @@ impl App {
                     self.sel.len()
                 ));
             }
-            SelectDrag::ResizeWidget {
+            SelectDrag::NodeMove { grab, before, .. } => {
+                let dx = x - grab.0;
+                let dy = y - grab.1;
+                let moved = dx != 0 || dy != 0;
+                self.select_drag = Some(SelectDrag::NodeMove {
+                    grab,
+                    before: before.clone(),
+                    moved,
+                });
+                self.doc.nodes = before;
+                if moved {
+                    let ids = self.sel.ids().to_vec();
+                    let families = self.doc.node_families(&ids);
+                    Self::translate_family(&mut self.doc.nodes, &families, dx, dy);
+                }
+                self.history.touch();
+                if moved {
+                    self.set_status(format!("move {dx:+},{dy:+} · release to drop"));
+                }
+            }
+            SelectDrag::NodeResize {
                 id,
-                corner,
+                handle,
                 start,
                 grab,
-                ..
+                before,
             } => {
-                let (kind, style_set) = self
-                    .doc
-                    .node(id)
-                    .map(|w| (w.kind().to_string(), w.style_set().to_string()))
-                    .unwrap_or_default();
-                let target = Self::drag_cursor(&start, corner, grab, (x, y));
-                let r = self.widget_resize_rect(&start, &kind, &style_set, corner, target, shift);
-                self.select_drag = Some(SelectDrag::ResizeWidget {
-                    id,
-                    corner,
-                    start,
-                    grab,
-                    current: r,
-                });
-                self.widget_preview = vec![(id, r)];
+                let target = Self::drag_cursor(&start, handle, grab, (x, y));
+                let Some(kind) = self.node_kind(id) else {
+                    return;
+                };
+                let r = match &kind.1 {
+                    Body::Box { .. } | Body::Oval { .. } => {
+                        Self::resize_rect_fixed(&start, handle, target, shift, 2, 2, false)
+                    }
+                    Body::Widget(w) => {
+                        let style = w.style_set.clone();
+                        let kind_name = w.kind.clone();
+                        self.widget_resize_rect(
+                            &start,
+                            &kind_name,
+                            &style,
+                            handle,
+                            target,
+                            shift,
+                        )
+                    }
+                    _ => return,
+                };
+                let mut nodes = before.clone();
+                if let Some(node) = nodes.iter_mut().find(|n| n.id == id) {
+                    if let Some(rect) = node.rect_mut() {
+                        *rect = r;
+                    }
+                }
+                let families = self.doc.node_families(&[id]);
+                Self::translate_origins(&mut nodes, &families, id, r.x - start.x, r.y - start.y);
+                self.doc.nodes = nodes;
+                self.history.touch();
                 self.set_status(format!("resize {}x{}", r.w, r.h));
             }
-            SelectDrag::Tip {
-                tip,
-                anchor,
-                cells,
-                arrow,
-            } => {
-                self.scratch = self.tip_patch(tip, anchor, &cells, arrow, (x, y));
-                self.set_status("line tip · release to commit");
-            }
-            SelectDrag::ResizeBox {
-                layer,
-                corner,
-                start,
-                grab,
-                content,
-                ..
-            } => {
-                let target = Self::drag_cursor(&start, corner, grab, (x, y));
-                let (r, clamped) =
-                    Self::box_resize_rect(&start, corner, target, shift, content.as_ref());
-                self.select_drag = Some(SelectDrag::ResizeBox {
-                    layer,
-                    corner,
-                    start,
-                    grab,
-                    content,
-                    current: r,
-                });
-                let mut patch = self.box_outline_patch(layer, &start, &r);
-                self.snap_layer(layer, &mut patch);
-                self.scratch = patch;
-                if clamped {
-                    self.set_status("resize · stops at interior content");
-                } else {
-                    self.set_status(format!("resize {}x{}", r.w, r.h));
+            SelectDrag::LineEnd { id, end, before } => {
+                let new_end = self.end_at((x, y), id);
+                let mut nodes = before.clone();
+                if let Some(node) = nodes.iter_mut().find(|n| n.id == id) {
+                    if let Body::Line { ends, .. } = &mut node.body {
+                        ends[end] = new_end;
+                    }
                 }
+                self.doc.nodes = nodes;
+                self.history.touch();
+                self.set_status(match new_end {
+                    LineEnd::Attached { .. } => "line end · attached",
+                    LineEnd::Free { .. } => "line end · drag onto an edge to attach",
+                });
             }
             SelectDrag::Stamp { .. } => {
                 self.update_stamp(x, y);
@@ -1913,71 +1643,317 @@ impl App {
         }
     }
 
-    /// Release an entity drag: exactly one undo entry per gesture.
+    /// Translate the selected cells by `(dx, dy)` as one canvas patch.
+    fn cells_move_patch(&self, dx: i32, dy: i32) -> Layer {
+        let view = self.canvas_cells();
+        let mut patch = Layer::new();
+        for (x, y) in self.sel.cells() {
+            if let Some(c) = view.get(*x, *y) {
+                patch.set(*x, *y, Cell::erased());
+                patch.set(x.saturating_add(dx), y.saturating_add(dy), c);
+            }
+        }
+        self.snap_canvas(&mut patch);
+        patch
+    }
+
+    /// Move `members` (ids) by `(dx, dy)` in a node list: rects and free line
+    /// ends translate; attachments are relative, so they follow their target.
+    fn translate_family(nodes: &mut [Node], families: &[Vec<u32>], dx: i32, dy: i32) {
+        let members: std::collections::HashSet<u32> =
+            families.iter().flatten().copied().collect();
+        for node in nodes.iter_mut() {
+            if !members.contains(&node.id) {
+                continue;
+            }
+            if let Some(rect) = node.rect_mut() {
+                rect.x = rect.x.saturating_add(dx);
+                rect.y = rect.y.saturating_add(dy);
+            }
+            if let Body::Line { ends, .. } = &mut node.body {
+                for end in ends.iter_mut() {
+                    if let LineEnd::Free { x, y } = end {
+                        *x = x.saturating_add(dx);
+                        *y = y.saturating_add(dy);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Translate a resized object's descendants so contents move with the
+    /// W/N edges (interiors are local and follow their object already).
+    fn translate_origins(
+        nodes: &mut [Node],
+        families: &[Vec<u32>],
+        root: u32,
+        dx: i32,
+        dy: i32,
+    ) {
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        let members: std::collections::HashSet<u32> = families
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|id| *id != root)
+            .collect();
+        for node in nodes.iter_mut() {
+            if !members.contains(&node.id) {
+                continue;
+            }
+            if let Some(rect) = node.rect_mut() {
+                rect.x = rect.x.saturating_add(dx);
+                rect.y = rect.y.saturating_add(dy);
+            }
+            if let Body::Line { ends, .. } = &mut node.body {
+                for end in ends.iter_mut() {
+                    if let LineEnd::Free { x, y } = end {
+                        *x = x.saturating_add(dx);
+                        *y = y.saturating_add(dy);
+                    }
+                }
+            }
+        }
+    }
+
+    fn node_kind(&self, id: u32) -> Option<(u32, Body)> {
+        self.doc.node(id).map(|n| (n.id, n.body.clone()))
+    }
+
+    /// The end an object attaches to at `cell`: the nearest box/oval/widget
+    /// edge within one cell (on the edge or just outside it). `exclude` is the
+    /// line itself (and its subtree), which must never attach to itself.
+    pub fn attach_target(&self, cell: (i32, i32), exclude: u32) -> Option<(u32, Side, i32)> {
+        let mut best: Option<(i32, std::cmp::Reverse<usize>, u32, Side, i32)> = None;
+        for node in self.doc.nodes.iter() {
+            if node.id == exclude || !render::node_visible(&self.doc, node) {
+                continue;
+            }
+            if !self
+                .doc
+                .layers
+                .get(node.layer)
+                .is_some_and(|nl| nl.visible)
+            {
+                continue;
+            }
+            let Some(rect) = node.body.rect() else {
+                continue;
+            };
+            if node.body.has_interior()
+                && cell.0 > rect.x
+                && cell.0 < rect.right()
+                && cell.1 > rect.y
+                && cell.1 < rect.bottom()
+            {
+                // Strictly inside the interior is a separate canvas, not an
+                // edge to attach to.
+                continue;
+            }
+            let Some((side, offset, dist)) = Self::side_hit(&rect, cell) else {
+                continue;
+            };
+            let depth = self.doc.node_depth(node.id);
+            let cand = (dist, std::cmp::Reverse(depth), node.id, side, offset);
+            if best
+                .as_ref()
+                .is_none_or(|b| (b.0, b.1) > (cand.0, cand.1))
+            {
+                best = Some(cand);
+            }
+        }
+        best.map(|(_, _, id, side, offset)| (id, side, offset))
+    }
+
+    /// Nearest side of `rect` to `cell`, when the cell is on or one cell
+    /// outside that side's span. The side must point at the cell (a cell to
+    /// the right of the rect is Right, never Top), so a cell beside a corner
+    /// still binds the edge it actually sits outside of.
+    fn side_hit(rect: &Rect, cell: (i32, i32)) -> Option<(Side, i32, i32)> {
+        if rect.w == 0 || rect.h == 0 {
+            return None;
+        }
+        let (x, y) = cell;
+        let in_x = x >= rect.x.saturating_sub(1) && x <= rect.right().saturating_add(1);
+        let in_y = y >= rect.y.saturating_sub(1) && y <= rect.bottom().saturating_add(1);
+        let (side, offset, dist) = if y < rect.y {
+            if !in_x {
+                return None;
+            }
+            (Side::Top, x - rect.x, rect.y - y)
+        } else if y > rect.bottom() {
+            if !in_x {
+                return None;
+            }
+            (Side::Bottom, x - rect.x, y - rect.bottom())
+        } else if x < rect.x {
+            if !in_y {
+                return None;
+            }
+            (Side::Left, y - rect.y, rect.x - x)
+        } else if x > rect.right() {
+            if !in_y {
+                return None;
+            }
+            (Side::Right, y - rect.y, x - rect.right())
+        } else if y == rect.y {
+            (Side::Top, x - rect.x, 0)
+        } else if y == rect.bottom() {
+            (Side::Bottom, x - rect.x, 0)
+        } else if x == rect.x {
+            (Side::Left, y - rect.y, 0)
+        } else if x == rect.right() {
+            (Side::Right, y - rect.y, 0)
+        } else {
+            return None;
+        };
+        let clamped = match side {
+            Side::Top | Side::Bottom => offset.clamp(0, rect.w.saturating_sub(1) as i32),
+            Side::Left | Side::Right => offset.clamp(0, rect.h.saturating_sub(1) as i32),
+        };
+        Some((side, clamped, dist))
+    }
+
+    /// The end a line end lands on for a drag at `cell`: attach when the
+    /// cell is on/next to an object's edge, else free.
+    pub fn end_at(&self, cell: (i32, i32), line: u32) -> LineEnd {
+        match self.attach_target(cell, line) {
+            Some((node, side, offset)) => LineEnd::attached(node, side, offset),
+            None => LineEnd::new(cell.0, cell.1),
+        }
+    }
+
+    /// Release: exactly one undo entry per gesture.
     fn end_select_drag(&mut self) {
         let drag = match self.select_drag.take() {
             Some(d) => d,
             None => return,
         };
         self.scratch.clear();
-        self.widget_preview.clear();
         match drag {
-            SelectDrag::MoveSet { grab, moved } => {
+            SelectDrag::Cells { grab, moved, .. } => {
                 if !moved {
-                    // Click without drag: keep the selection.
                     self.set_status("select · kept");
                     return;
                 }
                 let dx = self.cursor.0 - grab.0;
                 let dy = self.cursor.1 - grab.1;
-                self.commit_move_set(dx, dy);
+                self.commit_cells_move(dx, dy);
             }
             SelectDrag::Marquee { add } => {
                 let a = self.anchor.unwrap_or(self.cursor);
                 let band = Rect::from_points(a.0, a.1, self.cursor.0, self.cursor.1);
-                let band_sel = self.entities_in_rect(&band);
-                let sel = if add {
-                    Self::union_sel(&self.gesture_sel, band_sel)
-                } else {
-                    band_sel
+                let sel = match self.tool {
+                    Tool::Move => {
+                        let band_ids = self.objects_in_rect(&band);
+                        if add {
+                            let mut ids = self.gesture_sel.ids().to_vec();
+                            for id in band_ids {
+                                if !ids.contains(&id) {
+                                    ids.push(id);
+                                }
+                            }
+                            if ids.is_empty() {
+                                Sel::None
+                            } else {
+                                Sel::Objects(ids)
+                            }
+                        } else if band_ids.is_empty() {
+                            Sel::None
+                        } else {
+                            Sel::Objects(band_ids)
+                        }
+                    }
+                    _ => {
+                        let cells = self.cells_in_rect(&band);
+                        if add {
+                            Self::union_cells(&self.gesture_sel, cells)
+                        } else if cells.is_empty() {
+                            Sel::None
+                        } else {
+                            Sel::Cells {
+                                canvas: self.active_canvas(),
+                                cells,
+                            }
+                        }
+                    }
                 };
                 self.set_sel(sel);
                 self.marquee = None;
                 self.set_status(format!("{} selected", self.sel.len()));
             }
-            SelectDrag::ResizeWidget { id, current, start, .. } => {
-                if current == start {
-                    self.set_status("resize · unchanged");
-                    return;
-                }
-                self.commit_widget_resize(id, current);
-            }
-            SelectDrag::Tip {
-                tip,
-                anchor,
-                cells,
-                arrow,
+            SelectDrag::NodeMove {
+                before, moved, ..
             } => {
-                let cur = self.cursor;
-                if cur == tip {
-                    self.set_status("line tip · unchanged");
+                if !moved {
+                    self.doc.nodes = before;
+                    self.history.touch();
+                    self.set_status("select · kept");
                     return;
                 }
-                let patch = self.tip_patch(tip, anchor, &cells, arrow, cur);
-                if self.commit_canvas_patch(&patch, self.gesture_sel.clone()) {
+                let ids = self.sel.ids().to_vec();
+                if ids.is_empty() {
+                    self.doc.nodes = before;
+                    return;
+                }
+                self.sel_epoch = self.sel_epoch.wrapping_add(1);
+                if self
+                    .history
+                    .commit_multi(&mut self.doc, &[], self.gesture_sel.clone(), Some(before))
+                {
                     self.dirty = true;
                 }
-                self.set_sel(Sel::None);
-                self.set_status("line reshaped");
+                self.set_status(format!("moved {} object(s)", ids.len()));
             }
-            SelectDrag::ResizeBox {
-                layer, start, current, ..
+            SelectDrag::NodeResize {
+                id,
+                start,
+                before,
+                ..
             } => {
-                if current == start {
+                let current = self.doc.node(id).and_then(|n| n.body.rect());
+                if current == Some(start) || current.is_none() {
+                    self.doc.nodes = before;
+                    self.history.touch();
                     self.set_status("resize · unchanged");
                     return;
                 }
-                self.commit_box_resize(layer, &start, &current);
+                self.sel_epoch = self.sel_epoch.wrapping_add(1);
+                if self
+                    .history
+                    .commit_multi(&mut self.doc, &[], self.gesture_sel.clone(), Some(before))
+                {
+                    self.dirty = true;
+                }
+                if let Some(rect) = current {
+                    self.set_status(format!("resized {}x{}", rect.w, rect.h));
+                }
+            }
+            SelectDrag::LineEnd { id, before, .. } => {
+                let unchanged = self
+                    .doc
+                    .node(id)
+                    .map(|n| n.body.clone())
+                    == before
+                        .iter()
+                        .find(|n| n.id == id)
+                        .map(|n| n.body.clone());
+                if unchanged {
+                    self.doc.nodes = before;
+                    self.history.touch();
+                    self.set_status("line end · unchanged");
+                    return;
+                }
+                self.sel_epoch = self.sel_epoch.wrapping_add(1);
+                if self
+                    .history
+                    .commit_multi(&mut self.doc, &[], self.gesture_sel.clone(), Some(before))
+                {
+                    self.dirty = true;
+                }
+                self.set_status("line reshape · committed");
             }
             SelectDrag::Stamp { kind } => {
                 let Some(a) = self.anchor else { return };
@@ -1987,12 +1963,41 @@ impl App {
         }
     }
 
+    /// Commit a cell-set move as one canvas entry; the moved cells stay
+    /// selected at their landing positions.
+    fn commit_cells_move(&mut self, dx: i32, dy: i32) {
+        let patch = self.cells_move_patch(dx, dy);
+        let canvas = self.active_canvas();
+        let local = self.to_canvas_patch(&patch);
+        if local.is_empty() {
+            self.set_status("move · nothing to move");
+            return;
+        }
+        if self.history.commit_canvas(
+            &mut self.doc,
+            canvas,
+            &local,
+            self.gesture_sel.clone(),
+        ) {
+            self.dirty = true;
+        }
+        let moved: Vec<(i32, i32)> = self
+            .sel
+            .cells()
+            .iter()
+            .map(|(x, y)| (x.saturating_add(dx), y.saturating_add(dy)))
+            .collect();
+        self.set_sel(Sel::Cells {
+            canvas,
+            cells: moved,
+        });
+        self.set_status(format!("moved {dx:+},{dy:+} · {} cells", self.sel.len()));
+    }
+
     /// Resize `start` by dragging `corner` to `cursor`, keeping the opposite
     /// corner/edge fixed. The moving edge is clamped to stay at least
     /// `min_w`/`min_h` cells from the fixed edge, so the fixed corner never
-    /// moves and the rect never flips (dragging past it just stops).
-    /// `square` expands the shorter axis; `lock_h` pins the vertical span
-    /// (single-row widgets). Edge handles only move one axis.
+    /// moves and the rect never flips.
     pub(super) fn resize_rect_fixed(
         start: &Rect,
         corner: Handle,
@@ -2005,15 +2010,12 @@ impl App {
         let (x0, y0) = (start.x, start.y);
         let x1 = start.right();
         let y1 = start.bottom();
-        // The corner/edge that stays put: spans must be anchored here, not at
-        // the top-left, or W/N/NW/NE/SW handlers move the wrong edge.
         let (fx, fy) = corner.opposite_corner(start);
         let moves_x = corner.is_corner() || matches!(corner, Handle::E | Handle::W);
-        // `lock_h` pins single-row widgets vertically but must not lock x.
         let moves_y = !lock_h && (corner.is_corner() || matches!(corner, Handle::N | Handle::S));
 
         let (mut nx, mut ny) = if square && corner.is_corner() {
-            Self::square_from_corner(start, corner, cursor)
+            Self::square_from_fixed((fx, fy), cursor)
         } else {
             cursor
         };
@@ -2051,29 +2053,23 @@ impl App {
             Handle::E => {
                 nx = nxi.max(x0 as i64 + (min_w - 1)).min(i32::MAX as i64) as i32;
             }
+            Handle::EndA | Handle::EndB => {}
         }
 
         let (mut rx, mut rw) = if moves_x {
             let lo = (fx as i64).min(nx as i64);
             let hi = (fx as i64).max(nx as i64);
-            (
-                lo as i32,
-                (hi - lo + 1).clamp(0, u32::MAX as i64) as u32,
-            )
+            (lo as i32, (hi - lo + 1).clamp(0, u32::MAX as i64) as u32)
         } else {
             (start.x, start.w)
         };
         let (mut ry, mut rh) = if moves_y {
             let lo = (fy as i64).min(ny as i64);
             let hi = (fy as i64).max(ny as i64);
-            (
-                lo as i32,
-                (hi - lo + 1).clamp(0, u32::MAX as i64) as u32,
-            )
+            (lo as i32, (hi - lo + 1).clamp(0, u32::MAX as i64) as u32)
         } else {
             (start.y, start.h)
         };
-        // Guard against a zero span at the coordinate extremes.
         if rw == 0 {
             rx = fx;
             rw = 1;
@@ -2087,8 +2083,7 @@ impl App {
 
     /// Pointer cell adjusted for a handle drag: the press cell sits outside
     /// the edge(s) the handle controls, so only the pointer delta may move
-    /// that edge. Without this a press on the drawn handle would grow the box
-    /// by the handle's outside offset (and by the slop distance).
+    /// that edge.
     fn drag_cursor(
         start: &Rect,
         corner: Handle,
@@ -2121,632 +2116,14 @@ impl App {
         )
     }
 
-    /// Resize rect for a drawn-box handle drag: corners resize both axes
-    /// (Shift constrains to square); edge handles resize one axis. Minimum
-    /// 2×2 so a rebaked outline keeps its corners. The moving edge stops at
-    /// `content` (the box's interior) so a shrink cannot orphan it.
-    fn box_resize_rect(
-        start: &Rect,
-        corner: Handle,
-        cursor: (i32, i32),
-        square: bool,
-        content: Option<&Rect>,
-    ) -> (Rect, bool) {
-        let mut r = Self::resize_rect_fixed(start, corner, cursor, square, 2, 2, false);
-        let Some(c) = content else {
-            return (r, false);
-        };
-        let mut clamped = false;
-        let moves_x = corner.is_corner() || matches!(corner, Handle::E | Handle::W);
-        let moves_y = corner.is_corner() || matches!(corner, Handle::N | Handle::S);
-        if moves_x {
-            if matches!(corner, Handle::NW | Handle::SW) {
-                let want = r.x.min(c.x.saturating_sub(1));
-                clamped |= want != r.x;
-                r.x = want;
-                r.w = (start.right() as i64 - want as i64 + 1)
-                    .clamp(1, u32::MAX as i64) as u32;
-            } else {
-                let want = r.right().max(c.right().saturating_add(1));
-                clamped |= want != r.right();
-                r.w = (want as i64 - start.x as i64 + 1)
-                    .clamp(1, u32::MAX as i64) as u32;
-            }
-        }
-        if moves_y {
-            if matches!(corner, Handle::NW | Handle::NE) {
-                let want = r.y.min(c.y.saturating_sub(1));
-                clamped |= want != r.y;
-                r.y = want;
-                r.h = (start.bottom() as i64 - want as i64 + 1)
-                    .clamp(1, u32::MAX as i64) as u32;
-            } else {
-                let want = r.bottom().max(c.bottom().saturating_add(1));
-                clamped |= want != r.bottom();
-                r.h = (want as i64 - start.y as i64 + 1)
-                    .clamp(1, u32::MAX as i64) as u32;
-            }
-        }
-        (r, clamped)
-    }
-
-    /// Cells of a rect's perimeter (corners repeat; callers only read).
-    fn perimeter_cells(r: &Rect) -> Vec<(i32, i32)> {
-        let mut out = Vec::new();
-        if r.w == 0 || r.h == 0 {
-            return out;
-        }
-        let (x0, y0, x1, y1) = (r.x, r.y, r.right(), r.bottom());
-        for x in x0..=x1 {
-            out.push((x, y0));
-            if y1 != y0 {
-                out.push((x, y1));
-            }
-        }
-        for y in y0..=y1 {
-            out.push((x0, y));
-            if x1 != x0 {
-                out.push((x1, y));
-            }
-        }
-        out
-    }
-
-    fn on_perimeter(r: &Rect, x: i32, y: i32) -> bool {
-        r.contains(x, y)
-            && (x == r.x || x == r.right() || y == r.y || y == r.bottom())
-    }
-
-    /// Footprint cells of a sane rect (empty for crafted oversized ones).
-    fn rect_cells(r: &Rect) -> Vec<(i32, i32)> {
-        const CAP: u32 = 512;
-        if r.w == 0 || r.h == 0 || r.w.max(r.h) > CAP {
-            return Vec::new();
-        }
-        let mut out = Vec::with_capacity(r.w as usize * r.h as usize);
-        for y in r.y..=r.bottom() {
-            for x in r.x..=r.right() {
-                out.push((x, y));
-            }
-        }
-        out
-    }
-
-    /// New outside-the-box anchor for an attachment of `old` after the box
-    /// became `new`: the same side, clamped into the side's span.
-    fn resize_anchor(new: &Rect, att: &entity::Attachment) -> (i32, i32) {
-        match att.out {
-            entity::UP => (
-                att.anchor.0.clamp(new.x, new.right()),
-                new.y.saturating_sub(1),
-            ),
-            entity::DOWN => (
-                att.anchor.0.clamp(new.x, new.right()),
-                new.bottom().saturating_add(1),
-            ),
-            entity::LEFT => (
-                new.x.saturating_sub(1),
-                att.anchor.1.clamp(new.y, new.bottom()),
-            ),
-            entity::RIGHT => (
-                new.right().saturating_add(1),
-                att.anchor.1.clamp(new.y, new.bottom()),
-            ),
-            _ => att.anchor,
-        }
-    }
-
-    /// Erase/draw halves of a resize's connector reflow. Each attachment
-    /// keeps its fixed far end and redraws from one cell outside the new
-    /// perimeter, as a move does; the new footprint stays blocked so a
-    /// connector never crosses the box.
-    fn box_connector_reflow(
-        &self,
-        layer_idx: usize,
-        old: &Rect,
-        new: &Rect,
-    ) -> (Layer, Layer) {
-        use std::collections::{HashMap, HashSet};
-
-        if self.doc.layers.get(layer_idx).is_none() {
-            return (Layer::new(), Layer::new());
-        }
-        let view = self.layer_cells_doc(layer_idx);
-        let atts = entity::trace_box_attachments(&view, old);
-        let mut erase = Layer::new();
-        let mut draw = Layer::new();
-        if atts.is_empty() {
-            return (erase, draw);
-        }
-        let blocked: HashSet<(i32, i32)> = Self::rect_cells(new).into_iter().collect();
-        let mut run_colors: HashMap<(i32, i32), Cell> = HashMap::new();
-        for att in &atts {
-            for p in &att.run {
-                if let Some(c) = view.get(p.0, p.1) {
-                    run_colors.entry(*p).or_insert(c);
-                }
-            }
-        }
-        for att in &atts {
-            let before = (
-                att.anchor.0.saturating_add(att.out.0),
-                att.anchor.1.saturating_add(att.out.1),
-            );
-            let after = Self::resize_anchor(new, att);
-            if after == before {
-                continue;
-            }
-            for p in &att.run {
-                erase.set(p.0, p.1, Cell::erased());
-            }
-            draw.set_from(&entity::connector_patch(
-                after,
-                att.out,
-                att.far,
-                view.get(att.far.0, att.far.1),
-                &blocked,
-                &run_colors,
-            ));
-            if att.arrow_into_box && !blocked.contains(&after) {
-                let (fg, bg) = match att.run.first().and_then(|p| view.get(p.0, p.1)) {
-                    Some(c) => (c.fg, c.bg),
-                    None => (PaintColor::theme("foreground"), None),
-                };
-                let head = match att.out {
-                    entity::LEFT => "◄",
-                    entity::RIGHT => "►",
-                    entity::UP => "▼",
-                    _ => "▲",
-                };
-                draw.set(after.0, after.1, Cell::new(head, fg, bg));
-            }
-        }
-        (erase, draw)
-    }
-
-    /// Outline patch for resizing the drawn box `start` to `r`: erase the old
-    /// perimeter and its connector runs (interior content is never touched),
-    /// paint the new outline in the old box's own glyph classes, keep
-    /// perimeter junctions that did not move, and reflow attached connectors
-    /// exactly as a move does.
-    fn box_outline_patch(&self, layer_idx: usize, start: &Rect, r: &Rect) -> Layer {
-        if self.doc.layers.get(layer_idx).is_none() {
-            return Layer::new();
-        }
-        let view = self.layer_cells_doc(layer_idx);
-        let committed = &view;
-        let spec = OutlineSpec::detect(committed, start);
-        let mut patch = Layer::new();
-        let mut old_outline: Vec<((i32, i32), Cell)> = Vec::new();
-        let mut old_junctions: Vec<((i32, i32), Cell)> = Vec::new();
-        for p in Self::perimeter_cells(start) {
-            if let Some(c) = committed.get(p.0, p.1) {
-                if entity::is_border_glyph(&c.ch) {
-                    patch.set(p.0, p.1, Cell::erased());
-                    old_outline.push((p, c.clone()));
-                    if matches!(c.ch.as_str(), "┬" | "┴" | "├" | "┤" | "┼") {
-                        old_junctions.push((p, c));
-                    }
-                }
-            }
-        }
-        let (conn_erase, conn_draw) = self.box_connector_reflow(layer_idx, start, r);
-        patch.set_from(&conn_erase);
-        // Fallback when the old outline has no usable color: old top-left,
-        // else the pots.
-        let fallback = committed
-            .get(start.x, start.y)
-            .map(|c| (c.fg.clone(), c.bg.clone(), c.bold, c.italic))
-            .unwrap_or((PaintColor::theme("foreground"), None, false, false));
-        // Nearest-neighbor sampling, capped: gigantic outlines fall back to
-        // the uniform color instead of an O(P·Q) scan per mousemove.
-        const MAX_SAMPLE_CELLS: usize = 4000;
-        let sample = |x: i32, y: i32| -> (PaintColor, Option<PaintColor>, bool, bool) {
-            if old_outline.len() > MAX_SAMPLE_CELLS {
-                return fallback.clone();
-            }
-            let mut best: Option<(u64, &Cell)> = None;
-            for (pos, cell) in &old_outline {
-                if pos.0 == x && pos.1 == y {
-                    return (cell.fg.clone(), cell.bg.clone(), cell.bold, cell.italic);
-                }
-                let d = pos.0.abs_diff(x) as u64 + pos.1.abs_diff(y) as u64;
-                if best.is_none_or(|(bd, _)| d < bd) {
-                    best = Some((d, cell));
-                }
-            }
-            best.map(|(_, c)| (c.fg.clone(), c.bg.clone(), c.bold, c.italic))
-                .unwrap_or_else(|| fallback.clone())
-        };
-        let (x0, y0, x1, y1) = (r.x, r.y, r.right(), r.bottom());
-        let mut glyphs: Vec<((i32, i32), &'static str)> = Vec::new();
-        for x in x0..=x1 {
-            glyphs.push(((x, y0), spec.top.horizontal()));
-            if y1 != y0 {
-                glyphs.push(((x, y1), spec.bottom.horizontal()));
-            }
-        }
-        if y1 != y0 {
-            for y in y0..=y1 {
-                glyphs.push(((x0, y), spec.left.vertical()));
-                if x1 != x0 {
-                    glyphs.push(((x1, y), spec.right.vertical()));
-                }
-            }
-        }
-        if x1 != x0 && y1 != y0 {
-            glyphs.push(((x0, y0), spec.corners[0].corner(0)));
-            glyphs.push(((x1, y0), spec.corners[1].corner(1)));
-            glyphs.push(((x1, y1), spec.corners[2].corner(2)));
-            glyphs.push(((x0, y1), spec.corners[3].corner(3)));
-        }
-        for (p, ch) in glyphs {
-            let (fg, bg, bold, italic) = sample(p.0, p.1);
-            patch.set(p.0, p.1, Cell::styled(ch, fg, bg, bold, italic));
-        }
-        // A junction that did not move off the perimeter keeps its branches.
-        for (p, c) in old_junctions {
-            if Self::on_perimeter(r, p.0, p.1) {
-                patch.set(p.0, p.1, c);
-            }
-        }
-        patch.set_from(&conn_draw);
-        patch
-    }
-
-    /// Commit a drawn-box resize: rebaked outline plus connector reflow in
-    /// one undo entry, with the selection following the new rect.
-    fn commit_box_resize(&mut self, layer: usize, start: &Rect, r: &Rect) {
-        let mut patch = self.box_outline_patch(layer, start, r);
-        self.snap_layer(layer, &mut patch);
-        if self
-            .commit_layer_patches(&[(layer, patch)], self.gesture_sel.clone(), None)
-        {
-            self.dirty = true;
-        }
-        self.set_sel(Sel::Set(vec![Ent::Box { layer, rect: *r }]));
-        self.set_status(format!("resized {}x{}", r.w, r.h));
-    }
-
-    /// One merged, snapped patch per touched layer for translating the live
-    /// selection by `(dx, dy)`. Selected boxes carry their connectors,
-    /// selected polylines reroute attached ends, and the translated cells are
-    /// painted last so they win over both connectors and the vacated origin.
-    fn move_patches(&self, dx: i32, dy: i32) -> Vec<(usize, Layer)> {
-        use std::collections::{HashMap, HashSet};
-
-        type RunKey = (usize, (i32, i32), (i32, i32));
-
-        let selected = self.selection_move_cells();
-        let selected_pos: HashSet<(usize, (i32, i32))> = selected
-            .iter()
-            .map(|(layer, pos, _)| (*layer, *pos))
-            .collect();
-        let mut erase: HashMap<usize, Layer> = HashMap::new();
-        let mut paint: HashMap<usize, Layer> = HashMap::new();
-        let mut conn: HashMap<usize, Layer> = HashMap::new();
-        let mut dest: HashSet<(usize, (i32, i32))> = HashSet::new();
-
-        for (layer, pos, cell) in &selected {
-            let (tx, ty) = (
-                pos.0.saturating_add(dx),
-                pos.1.saturating_add(dy),
-            );
-            erase
-                .entry(*layer)
-                .or_default()
-                .set(pos.0, pos.1, Cell::erased());
-            paint
-                .entry(*layer)
-                .or_default()
-                .set(tx, ty, cell.clone());
-            dest.insert((*layer, (tx, ty)));
-        }
-
-        let sel_boxes: HashMap<usize, Vec<Rect>> = {
-            let mut m: HashMap<usize, Vec<Rect>> = HashMap::new();
-            for ent in self.sel.ents() {
-                if let Ent::Box { layer, rect } = ent {
-                    m.entry(*layer).or_default().push(*rect);
-                }
-            }
-            m
-        };
-        let blocked_on = |layer: usize, dest: &HashSet<(usize, (i32, i32))>| {
-            let mut blocked: HashSet<(i32, i32)> = dest
-                .iter()
-                .filter(|(l, _)| *l == layer)
-                .map(|(_, p)| *p)
-                .collect();
-            if let Some(rects) = sel_boxes.get(&layer) {
-                for r in rects {
-                    if r.w.max(r.h) > 512 {
-                        continue;
-                    }
-                    for y in r.y..=r.bottom() {
-                        for x in r.x..=r.right() {
-                            blocked.insert((
-                                x.saturating_add(dx),
-                                y.saturating_add(dy),
-                            ));
-                        }
-                    }
-                }
-            }
-            blocked
-        };
-
-        // Two selected boxes trace the same connector from both ends; the
-        // first reflow owns it, so the second does not draw a second L.
-        let mut handled_runs: HashSet<RunKey> = HashSet::new();
-        // Boxes: reflow every traced connector unless the connector's own
-        // cells are part of the selection (a selected line moves whole).
-        for ent in self.sel.ents() {
-            let Ent::Box { layer, rect } = ent else {
-                continue;
-            };
-            if self.doc.layers.get(*layer).is_none() {
-                continue;
-            }
-            let view = self.layer_cells_doc(*layer);
-            let blocked = blocked_on(*layer, &dest);
-            for att in entity::trace_box_attachments(&view, rect) {
-                if att
-                    .run
-                    .iter()
-                    .any(|p| selected_pos.contains(&(*layer, *p)))
-                {
-                    continue;
-                }
-                let far_in_sel_box = sel_boxes
-                    .get(layer)
-                    .is_some_and(|rs| rs.iter().any(|r| r.contains(att.far.0, att.far.1)));
-                if far_in_sel_box {
-                    let run_bounds = att.run.iter().fold(
-                        (i32::MAX, i32::MAX, i32::MIN, i32::MIN),
-                        |(x0, y0, x1, y1), p| {
-                            (x0.min(p.0), y0.min(p.1), x1.max(p.0), y1.max(p.1))
-                        },
-                    );
-                    let key = (
-                        *layer,
-                        (run_bounds.0, run_bounds.1),
-                        (run_bounds.2, run_bounds.3),
-                    );
-                    if !handled_runs.insert(key) {
-                        continue;
-                    }
-                }
-                let target = if far_in_sel_box {
-                    (
-                        att.far.0.saturating_add(dx),
-                        att.far.1.saturating_add(dy),
-                    )
-                } else {
-                    att.far
-                };
-                let new_anchor = (
-                    att.anchor.0.saturating_add(att.out.0).saturating_add(dx),
-                    att.anchor.1.saturating_add(att.out.1).saturating_add(dy),
-                );
-                let colors: HashMap<(i32, i32), Cell> = att
-                    .run
-                    .iter()
-                    .filter_map(|p| view.get(p.0, p.1).map(|c| (*p, c)))
-                    .collect();
-                let layer_conn = conn.entry(*layer).or_default();
-                for p in &att.run {
-                    erase.entry(*layer).or_default().set(p.0, p.1, Cell::erased());
-                }
-                layer_conn.set_from(&entity::connector_patch(
-                    new_anchor,
-                    att.out,
-                    target,
-                    view.get(att.far.0, att.far.1),
-                    &blocked,
-                    &colors,
-                ));
-                if att.arrow_into_box && !blocked.contains(&new_anchor) {
-                    let (fg, bg) = match att.run.first().and_then(|p| view.get(p.0, p.1)) {
-                        Some(c) => (c.fg, c.bg),
-                        None => (PaintColor::theme("foreground"), None),
-                    };
-                    let head = match att.out {
-                        entity::LEFT => "◄",
-                        entity::RIGHT => "►",
-                        entity::UP => "▼",
-                        _ => "▲",
-                    };
-                    layer_conn.set(new_anchor.0, new_anchor.1, Cell::new(head, fg, bg));
-                }
-            }
-        }
-
-        // Selected polylines: an endpoint that touched an unselected box
-        // stays attached — a connector is redrawn to the moved end.
-        let empty_colors: HashMap<(i32, i32), Cell> = HashMap::new();
-        for ent in self.sel.ents() {
-            let Ent::Line { layer, cells } = ent else {
-                continue;
-            };
-            if self.doc.layers.get(*layer).is_none() {
-                continue;
-            }
-            let view = self.layer_cells_doc(*layer);
-            let set: HashSet<(i32, i32)> = cells.iter().copied().collect();
-            let blocked = blocked_on(*layer, &dest);
-            for &e in cells {
-                let degree = [(1, 0), (-1, 0), (0, 1), (0, -1)]
-                    .iter()
-                    .filter(|(ax, ay)| set.contains(&(e.0 + ax, e.1 + ay)))
-                    .count();
-                if degree != 1 {
-                    continue;
-                }
-                for (ax, ay) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                    let n = (e.0 + ax, e.1 + ay);
-                    if set.contains(&n) {
-                        continue;
-                    }
-                    let Some(box_ch) = view.get(n.0, n.1) else {
-                        continue;
-                    };
-                    if !entity::is_border_glyph(&box_ch.ch) {
-                        continue;
-                    }
-                    let Some(hit) = entity::find_box(&view, n.0, n.1) else {
-                        continue;
-                    };
-                    if hit.rect.w < 2
-                        || hit.rect.h < 2
-                        || sel_boxes
-                            .get(layer)
-                            .is_some_and(|rs| rs.contains(&hit.rect))
-                    {
-                        continue;
-                    }
-                    let out = (e.0 - n.0, e.1 - n.1);
-                    let far = (
-                        e.0.saturating_add(dx),
-                        e.1.saturating_add(dy),
-                    );
-                    conn.entry(*layer).or_default().set_from(&entity::connector_patch(
-                        e,
-                        out,
-                        far,
-                        view.get(e.0, e.1),
-                        &blocked,
-                        &empty_colors,
-                    ));
-                }
-            }
-        }
-
-        let mut layers: Vec<usize> = erase
-            .keys()
-            .chain(paint.keys())
-            .chain(conn.keys())
-            .copied()
-            .collect();
-        layers.sort_unstable();
-        layers.dedup();
-        let mut out = Vec::new();
-        for layer in layers {
-            let mut patch = erase.remove(&layer).unwrap_or_default();
-            if let Some(c) = conn.remove(&layer) {
-                patch.set_from(&c);
-            }
-            if let Some(p) = paint.remove(&layer) {
-                patch.set_from(&p);
-            }
-            self.snap_layer(layer, &mut patch);
-            if !patch.is_empty() {
-                out.push((layer, patch));
-            }
-        }
-        out
-    }
-
-    /// Ghost preview of a set move: the same snapped patches the commit
-    /// applies, merged bottom-up so the landing is exactly what drop paints.
-    fn move_preview(&self, dx: i32, dy: i32) -> Layer {
-        let mut preview = Layer::new();
-        for (_, patch) in self.move_patches(dx, dy) {
-            preview.set_from(&patch);
-        }
-        preview
-    }
-
-    /// Widget rects at their landing positions for a live set move (selected
-    /// widgets plus every descendant).
-    fn widget_move_preview(&self, dx: i32, dy: i32) -> Vec<(u32, Rect)> {
-        let mut ids: Vec<u32> = Vec::new();
-        for ent in self.sel.ents() {
-            if let Ent::Widget { id, .. } = ent {
-                for member in self.doc.node_family(*id) {
-                    if !ids.contains(&member) {
-                        ids.push(member);
-                    }
-                }
-            }
-        }
-        ids.into_iter()
-            .filter_map(|id| {
-                self.doc.node(id).map(|w| {
-                    let r = w.rect();
-                    (
-                        id,
-                        Rect::new(
-                            r.x.saturating_add(dx),
-                            r.y.saturating_add(dy),
-                            r.w,
-                            r.h,
-                        ),
-                    )
-                })
-            })
-            .collect()
-    }
-
-    /// Commit a selection move as one undo entry covering every touched
-    /// layer; the translated entities stay selected. A selected widget moves
-    /// with all of its descendants.
-    fn commit_move_set(&mut self, dx: i32, dy: i32) {
-        let patches = self.move_patches(dx, dy);
-        let selected_widgets: Vec<u32> = self
-            .sel
-            .ents()
-            .iter()
-            .filter_map(|e| match e {
-                Ent::Widget { id, .. } => Some(*id),
-                _ => None,
-            })
-            .collect();
-        let mut moving: Vec<u32> = Vec::new();
-        for id in &selected_widgets {
-            for member in self.doc.node_family(*id) {
-                if !moving.contains(&member) {
-                    moving.push(member);
-                }
-            }
-        }
-        let nodes_before = (!moving.is_empty()).then(|| self.doc.nodes.clone());
-        if patches.is_empty() && nodes_before.is_none() {
-            self.set_status("move · nothing to move");
-            return;
-        }
-        for id in &moving {
-            if let Some(r) = self.doc.node_mut(*id).and_then(|w| w.rect_mut()) {
-                r.x = r.x.saturating_add(dx);
-                r.y = r.y.saturating_add(dy);
-            }
-        }
-        let before = self.gesture_sel.clone();
-        if self.commit_layer_patches(&patches, before, nodes_before) {
-            self.dirty = true;
-        }
-        let moved: Vec<Ent> = self
-            .sel
-            .ents()
-            .iter()
-            .map(|e| e.translated(dx, dy))
-            .collect();
-        self.set_sel(Sel::Set(moved));
-        self.set_status(format!(
-            "moved {dx:+},{dy:+} · {} selected",
-            self.sel.len()
-        ));
-    }
-
     /// Release: commit one undo entry (or nothing for no-ops).
     pub fn end_stroke(&mut self) {
-        // A release also ends a right-button gesture; leaving the flag set
-        // would gate every later left-button commit.
+        // A release also ends a right-button gesture.
         self.right_drawing = false;
         if !self.drawing {
             return;
         }
-        // Entity drags commit through their own paths.
+        // Object/cell drags commit through their own paths.
         if self.select_drag.is_some() {
             self.end_select_drag();
             self.anchor = None;
@@ -2755,6 +2132,12 @@ impl App {
             return;
         }
         match self.tool {
+            Tool::Fill | Tool::Dropper | Tool::Text | Tool::Pan => {
+                self.anchor = None;
+                self.drawing = false;
+            }
+            Tool::Box if self.box_shapes => self.commit_shape_box(),
+            Tool::Line if self.line_shapes => self.commit_shape_line(),
             Tool::Pencil | Tool::Erase | Tool::Box | Tool::Line | Tool::Color => {
                 if self.scratch.is_empty() {
                     self.anchor = None;
@@ -2777,11 +2160,7 @@ impl App {
                 self.anchor = None;
                 self.drawing = false;
             }
-            Tool::Select => {
-                self.anchor = None;
-                self.drawing = false;
-            }
-            Tool::Fill | Tool::Dropper | Tool::Text | Tool::Pan => {
+            Tool::Select | Tool::Move => {
                 self.anchor = None;
                 self.drawing = false;
             }
@@ -2789,66 +2168,181 @@ impl App {
         self.refresh_hover();
     }
 
+    /// Finish a Box/oval shape drag: one node, one undo entry.
+    fn commit_shape_box(&mut self) {
+        let Some(a) = self.anchor else {
+            self.drawing = false;
+            return;
+        };
+        let b = self.cursor;
+        let c = if self.shape_square {
+            Self::constrain_square_anchor(a, b)
+        } else {
+            b
+        };
+        self.shape_square = false;
+        let r = Rect::from_points(a.0, a.1, c.0, c.1);
+        self.anchor = None;
+        self.drawing = false;
+        self.scratch.clear();
+        if r.is_empty() || (r.w == 1 && r.h == 1) {
+            self.set_status("shape · drag a larger rect");
+            return;
+        }
+        let body = if self.oval {
+            Body::Oval {
+                rect: r,
+                style: style_name(self.box_style).to_string(),
+            }
+        } else {
+            Body::Box {
+                rect: r,
+                style: style_name(self.box_style).to_string(),
+            }
+        };
+        let label = if self.oval { "oval" } else { "box" };
+        self.push_shape(body, label, format!("{label} {}x{} · created", r.w, r.h));
+    }
+
+    /// Finish a Line shape drag: one line node, ends attached where the
+    /// stroke touched an edge, one undo entry.
+    fn commit_shape_line(&mut self) {
+        let Some(a) = self.anchor else {
+            self.drawing = false;
+            return;
+        };
+        let b = self.cursor;
+        let shift = self.shape_square;
+        self.shape_square = false;
+        self.anchor = None;
+        self.drawing = false;
+        self.scratch.clear();
+        if a == b {
+            self.set_status("shape · drag to draw a line");
+            return;
+        }
+        let id = self.doc.next_node_id();
+        let ends = [self.end_at(a, id), self.end_at(b, id)];
+        let route = if shift {
+            Route::HorizontalFirst
+        } else {
+            Route::Auto
+        };
+        let body = Body::Line {
+            ends,
+            arrow: self.arrow,
+            style: style_name(self.box_style).to_string(),
+            route,
+        };
+        let attached = ends.iter().filter(|e| e.target().is_some()).count();
+        let msg = if attached > 0 {
+            format!("line · created · {attached} end(s) attached")
+        } else {
+            "line · created".to_string()
+        };
+        self.push_shape_with_id(body, id, "line", msg);
+    }
+
+    /// Add a new shape node on the active layer (or as a child of the entered
+    /// object) as one undo entry and report it.
+    fn push_shape(&mut self, body: Body, kind: &str, status: String) {
+        let id = self.doc.next_node_id();
+        self.push_shape_with_id(body, id, kind, status);
+    }
+
+    fn push_shape_with_id(&mut self, body: Body, id: u32, kind: &str, status: String) {
+        let layer = self.doc.active();
+        let mut node = Node::shape(id, layer, body);
+        node.parent = self.entered_id();
+        node.name = self.shape_name(kind);
+        let before = Some(self.doc.nodes.clone());
+        self.doc.nodes.push(node);
+        if self
+            .history
+            .commit_multi(&mut self.doc, &[], self.gesture_sel.clone(), before)
+        {
+            self.dirty = true;
+        }
+        self.set_status(status);
+    }
+
+    /// Unused ordinal of a kind: `box 1`, `line 2`, …
+    fn shape_name(&self, kind: &str) -> String {
+        let n = self
+            .doc
+            .nodes
+            .iter()
+            .filter(|node| {
+                matches!(
+                    (&node.body, kind),
+                    (Body::Box { .. }, "box")
+                        | (Body::Oval { .. }, "oval")
+                        | (Body::Line { .. }, "line")
+                )
+            })
+            .count();
+        format!("{kind} {}", n + 1)
+    }
+
     /// Right-click eyedropper: the same fg+bg pick as the Dropper tool.
     pub fn grab_at(&mut self, x: i32, y: i32) -> bool {
         self.pick_at(x, y)
     }
 
-    /// Delete clears exactly the live selection: widget objects are removed
-    /// (with descendants), other entities lose their cells. No selection →
-    /// one cell at the cursor.
+    /// Delete clears exactly the live selection. Objects are removed with
+    /// their descendants (their attached ends fall free); cells lose their
+    /// paint. No selection → one cell at the cursor.
     pub fn delete_at_cursor(&mut self) {
         if self.tool == Tool::Text && self.text_start.is_some() {
             self.text_delete();
             return;
         }
-        if !self.sel.is_empty() {
-            let before = self.sel.clone();
-            let mut patches: Vec<(usize, Layer)> = Vec::new();
-            for ent in self.sel.ents() {
-                if matches!(ent, Ent::Widget { .. }) {
-                    continue;
+        match &self.sel {
+            Sel::None => {}
+            Sel::Cells { canvas, cells } => {
+                let before = self.sel.clone();
+                let mut patch = Layer::new();
+                for (x, y) in cells {
+                    patch.set(*x, *y, Cell::erased());
                 }
-                for (layer, (x, y), _) in self.ent_cells(ent) {
-                    let idx = match patches.iter().position(|(l, _)| *l == layer) {
-                        Some(i) => i,
-                        None => {
-                            patches.push((layer, Layer::new()));
-                            patches.len() - 1
-                        }
-                    };
-                    patches[idx].1.set(x, y, Cell::erased());
+                self.snap_canvas(&mut patch);
+                let canvas = *canvas;
+                let local = self.to_canvas_patch(&patch);
+                if self
+                    .history
+                    .commit_canvas(&mut self.doc, canvas, &local, before)
+                {
+                    self.dirty = true;
+                    self.set_status("selection cut");
                 }
-            }
-            for (layer, patch) in &mut patches {
-                draw::snap_patch(&self.doc, *layer, patch);
-            }
-            let mut remove = std::collections::HashSet::new();
-            for ent in self.sel.ents() {
-                if let Ent::Widget { id, .. } = ent {
-                    for member in self.doc.node_family(*id) {
-                        remove.insert(member);
-                    }
-                }
-            }
-            let nodes_before = (!remove.is_empty()).then(|| self.doc.nodes.clone());
-            if patches.is_empty() && nodes_before.is_none() {
-                self.set_status("nothing to delete");
                 self.clear_selection_state();
                 return;
             }
-            self.doc.nodes.retain(|w| !remove.contains(&w.id));
-            if self.commit_layer_patches(&patches, before, nodes_before) {
-                self.dirty = true;
-                self.set_status("selection cut");
+            Sel::Objects(ids) => {
+                let ids = ids.clone();
+                let before = self.sel.clone();
+                let family = self.doc.node_families(&ids);
+                let mut remove: std::collections::HashSet<u32> = std::collections::HashSet::new();
+                for id in family.iter().flatten() {
+                    remove.insert(*id);
+                }
+                let snapshot = Some(self.doc.nodes.clone());
+                self.detach_from(&remove);
+                self.doc.nodes.retain(|n| !remove.contains(&n.id));
+                let n = remove.len();
+                if self
+                    .history
+                    .commit_multi(&mut self.doc, &[], before, snapshot)
+                {
+                    self.dirty = true;
+                    self.set_status(format!("deleted {n} object(s)"));
+                }
+                self.clear_selection_state();
+                return;
             }
-            self.clear_selection_state();
-            return;
         }
         let mut patch = Layer::new();
         patch.set(self.cursor.0, self.cursor.1, Cell::erased());
-        // Match the eraser/cut paths: unsnap the junction this removal
-        // disconnects.
         let idx = self.doc.active();
         self.snap_active(&mut patch);
         if self.commit_layer_patches(&[(idx, patch)], Sel::None, None) {
@@ -2857,43 +2351,101 @@ impl App {
         }
     }
 
-    /// Select every entity on the current canvas, plus loose cells. Inside
-    /// an object that canvas is its interior, so nothing outside it is
-    /// reachable.
-    pub fn select_all(&mut self) {
-        let mut bounds = match self.entered_rect() {
-            Some(r) => Some(r),
-            None => omaframe::model::content_bounds(&self.doc, self.frame),
-        };
-        if self.entered_id().is_none() {
-            for r in self
-                .doc
-                .nodes
-                .iter()
-                .filter(|w| w.visible)
-                .filter_map(|w| w.body.rect())
-            {
-                bounds = Some(match bounds {
-                    None => r,
-                    Some(b) => Rect::from_points(
-                        b.x.min(r.x),
-                        b.y.min(r.y),
-                        b.right().max(r.right()),
-                        b.bottom().max(r.bottom()),
-                    ),
-                });
+    /// Turn attached ends pointing at any removed id into free ends at the
+    /// cell they resolved to, so a connector survives its box's removal.
+    pub fn detach_from(&mut self, remove: &std::collections::HashSet<u32>) {
+        let mut fixes: Vec<(u32, usize, LineEnd)> = Vec::new();
+        for node in &self.doc.nodes {
+            if remove.contains(&node.id) {
+                continue;
+            }
+            let Body::Line { ends, .. } = &node.body else {
+                continue;
+            };
+            for (i, end) in ends.iter().enumerate() {
+                let Some(target) = end.target() else { continue };
+                if !remove.contains(&target) {
+                    continue;
+                }
+                if let Some(resolved) = end.resolve(&self.doc) {
+                    fixes.push((node.id, i, LineEnd::new(resolved.pos.0, resolved.pos.1)));
+                }
             }
         }
-        let Some(b) = bounds else {
+        for (id, idx, end) in fixes {
+            if let Some(node) = self.doc.node_mut(id) {
+                if let Body::Line { ends, .. } = &mut node.body {
+                    ends[idx] = end;
+                }
+            }
+        }
+    }
+
+    /// Select every cell of the current canvas (Select), or every object on
+    /// it (Move).
+    pub fn select_all(&mut self) {
+        if self.tool == Tool::Move {
+            let band = match self.entered_rect() {
+                Some(r) => r,
+                None => match omaframe::model::content_bounds(&self.doc, self.frame) {
+                    Some(b) => b,
+                    None => {
+                        self.set_sel(Sel::None);
+                        self.set_status("select all · empty");
+                        return;
+                    }
+                },
+            };
+            let ids = self.objects_in_rect(&band);
+            if ids.is_empty() {
+                self.set_sel(Sel::None);
+                self.set_status("select all · empty");
+                return;
+            }
+            let n = ids.len();
+            self.set_sel(Sel::Objects(ids));
+            self.set_status(format!("selected all · {n} objects"));
+            return;
+        }
+        let view = self.canvas_cells();
+        let mut cells: Vec<(i32, i32)> = view.keys().collect();
+        cells.sort_unstable_by_key(|(x, y)| (*y, *x));
+        if cells.is_empty() {
             self.set_sel(Sel::None);
             self.set_status("select all · empty");
             return;
-        };
-        let sel = self.entities_in_rect(&b);
-        let n = sel.len();
-        self.set_sel(sel);
-        self.set_status(format!("selected all · {n}"));
+        }
+        let n = cells.len();
+        self.set_sel(Sel::Cells {
+            canvas: self.active_canvas(),
+            cells,
+        });
+        self.set_status(format!("selected all · {n} cells"));
     }
+}
+
+/// Bounds of a line node's drawn cells.
+fn line_bounds(
+    doc: &Document,
+    ends: [LineEnd; 2],
+    arrow: bool,
+    route: Route,
+) -> Option<Rect> {
+    let layer = render::line_layer(doc, ends, arrow, route)?;
+    let mut b: Option<Rect> = None;
+    for (x, y) in layer.keys() {
+        let p = Rect::new(x, y, 1, 1);
+        b = Some(match b {
+            None => p,
+            Some(prev) => Rect::from_points(
+                prev.x.min(p.x),
+                prev.y.min(p.y),
+                prev.right().max(p.right()),
+                prev.bottom().max(p.bottom()),
+            ),
+        });
+    }
+    b
 }
 
 #[cfg(test)]
@@ -2901,10 +2453,19 @@ mod tests {
     use super::*;
     use crate::app::test_support::*;
 
+    /// Drag a box shape on the canvas via the Box tool's default shape mode.
+    fn draw_box_shape(app: &mut App, a: (i32, i32), b: (i32, i32)) {
+        app.set_tool(Tool::Box);
+        app.start_stroke(a.0, a.1, false);
+        app.update_stroke(b.0, b.1, false);
+        app.end_stroke();
+    }
+
     #[test]
     fn box_shift_constrains_to_square_gesture() {
         let mut app = App::new(test_doc(), None);
         app.set_tool(Tool::Box);
+        app.set_box_shapes(false);
         app.start_stroke(1, 1, true);
         app.update_stroke(6, 3, true);
         app.end_stroke();
@@ -2916,9 +2477,46 @@ mod tests {
     }
 
     #[test]
+    fn box_shape_drag_creates_one_node() {
+        let mut app = App::new(test_doc(), None);
+        draw_box_shape(&mut app, (2, 2), (6, 4));
+        assert_eq!(app.doc.nodes.len(), 1);
+        let node = &app.doc.nodes[0];
+        match &node.body {
+            Body::Box { rect, style } => {
+                assert_eq!((rect.x, rect.y, rect.w, rect.h), (2, 2, 5, 3));
+                assert_eq!(style, "light");
+            }
+            other => panic!("expected a box node, got {other:?}"),
+        }
+        assert_eq!(node.layer, app.doc.active());
+        assert_eq!(node.name, "box 1");
+        // Art is derived, never stored.
+        assert_eq!(app.doc.cell(2, 2), None);
+        let overlays = app.styled_overlays();
+        assert_eq!(
+            overlays[app.doc.active()].get(2, 2).map(|c| c.ch),
+            Some("┌".to_string())
+        );
+        assert_eq!(app.history.undo_len(), 1);
+    }
+
+    #[test]
+    fn oval_toggle_draws_an_oval_node() {
+        let mut app = App::new(test_doc(), None);
+        app.toggle_option(Toggle::Oval);
+        assert!(app.oval && app.box_shapes);
+        app.start_stroke(0, 0, false);
+        app.update_stroke(8, 4, false);
+        app.end_stroke();
+        assert!(matches!(app.doc.nodes[0].body, Body::Oval { .. }));
+    }
+
+    #[test]
     fn box_round_toggle_draws_rounded_corners() {
         let mut app = App::new(test_doc(), None);
         app.set_tool(Tool::Box);
+        app.set_box_shapes(false);
         app.start_stroke(0, 0, false);
         app.update_stroke(4, 3, false);
         app.end_stroke();
@@ -2934,6 +2532,7 @@ mod tests {
         assert_eq!(app.doc.cell(10, 3).unwrap().ch, "╰");
         assert_eq!(app.history.undo_len(), 2);
         app.set_tool(Tool::Line);
+        app.set_line_shapes(false);
         app.start_stroke(0, 10, false);
         app.update_stroke(4, 13, false);
         app.end_stroke();
@@ -2945,12 +2544,14 @@ mod tests {
     fn line_shift_flips_bend_axis() {
         let mut app = App::new(test_doc(), None);
         app.set_tool(Tool::Line);
+        app.set_line_shapes(false);
         app.start_stroke(0, 0, false);
         app.update_stroke(4, 2, false);
         app.end_stroke();
         assert_eq!(app.doc.cell(0, 2).unwrap().ch, "└", "vertical-first bend");
         let mut app = App::new(test_doc(), None);
         app.set_tool(Tool::Line);
+        app.set_line_shapes(false);
         app.start_stroke(0, 0, true);
         app.update_stroke(4, 2, true);
         app.end_stroke();
@@ -3080,7 +2681,7 @@ mod tests {
     }
 
     #[test]
-    fn select_moves_plain_blocks_in_one_entry() {
+    fn select_moves_plain_cells_in_one_entry() {
         let mut app = App::new(test_doc(), None);
         app.set_tool(Tool::Pencil);
         app.ch = "x".to_string();
@@ -3092,25 +2693,20 @@ mod tests {
         app.start_stroke(1, 1, false);
         app.update_stroke(4, 4, false);
         app.end_stroke();
-        let sel = app.history.selection().bbox().expect("rubber selection");
-        assert_eq!((sel.x, sel.y, sel.w, sel.h), (2, 2, 2, 2));
+        assert_eq!(app.sel.bbox(), Some(Rect::new(2, 2, 2, 2)));
         let undo_before = app.history.undo_len();
-        // (3,2) is interior, not a handle of the 1,1+4x4 rect. Alt-drag moves
-        // the live selection; a plain press would re-pick what is there.
-        app.start_stroke_mods(3, 2, false, true);
+        // A press inside the live cell selection drags it.
+        app.start_stroke(2, 2, false);
         app.update_stroke(4, 3, false);
         app.end_stroke();
         assert_eq!(app.history.undo_len(), undo_before + 1, "single entry");
-        assert!(app.doc.cell(3, 3).is_some());
-        assert!(app.doc.cell(4, 4).is_some());
+        assert!(app.doc.cell(4, 3).is_some());
+        assert!(app.doc.cell(5, 4).is_some());
         assert_eq!(app.doc.cell(2, 2), None);
-        assert_eq!(
-            app.history.selection().bbox(),
-            Some(Rect::new(3, 3, 2, 2))
-        );
+        assert_eq!(app.sel.bbox(), Some(Rect::new(4, 3, 2, 2)));
         app.undo();
         assert!(app.doc.cell(2, 2).is_some(), "undo restores origin");
-        assert_eq!(app.doc.cell(4, 4), None, "undo removes the move");
+        assert_eq!(app.doc.cell(4, 3), None, "undo removes the move");
         assert!(app.doc.cell(3, 3).is_some(), "(3,3) was occupied pre-move");
     }
 
@@ -3125,102 +2721,115 @@ mod tests {
         app.start_stroke(0, 0, false);
         app.update_stroke(5, 5, false);
         app.end_stroke();
-        assert!(!app.history.selection().is_empty());
+        assert!(!app.sel.is_empty());
         let undo_before = app.history.undo_len();
-        // A plain press on empty space clears; Alt inside the bbox keeps it.
-        app.start_stroke(4, 4, false);
-        app.end_stroke();
-        assert!(app.history.selection().is_empty(), "re-pick clears the empty");
-        app.start_stroke(0, 0, false);
-        app.update_stroke(5, 5, false);
-        app.end_stroke();
-        app.start_stroke_mods(2, 2, false, true);
+        // A click on a selected cell without a drag keeps it.
+        app.start_stroke(2, 2, false);
         app.end_stroke();
         assert_eq!(app.history.undo_len(), undo_before);
-        assert!(!app.history.selection().is_empty(), "Alt click keeps it");
+        assert!(!app.sel.is_empty(), "click keeps it");
+        // A press on empty space bands nothing and clears.
         app.start_stroke(50, 50, false);
         app.end_stroke();
-        assert!(app.history.selection().is_empty(), "outside click clears");
+        assert!(app.sel.is_empty(), "empty click clears");
     }
 
     #[test]
-    fn grab_box_interior_moves_with_attached_line_reflow() {
+    fn move_drags_a_box_and_keeps_attached_line_ends() {
         let mut app = App::new(test_doc(), None);
-        draw_test_box(&mut app);
+        draw_box_shape(&mut app, (1, 1), (5, 3));
+        draw_box_shape(&mut app, (9, 1), (13, 3));
         app.set_tool(Tool::Line);
         app.start_stroke(5, 2, false);
         app.update_stroke(9, 2, false);
         app.end_stroke();
-        assert_eq!(app.doc.cell(9, 2).unwrap().ch, "─");
-        app.set_tool(Tool::Select);
-        app.start_stroke(3, 2, false);
-        assert_eq!(
-            app.history.selection().bbox(),
-            Some(Rect::new(1, 1, 5, 3)),
-            "interior selects the box"
-        );
-        app.update_stroke(5, 2, false);
+        let line_id = app
+            .doc
+            .nodes
+            .iter()
+            .find(|n| matches!(n.body, Body::Line { .. }))
+            .map(|n| n.id)
+            .expect("line node");
+        let box_ids: Vec<u32> = app
+            .doc
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.body, Body::Box { .. }))
+            .map(|n| n.id)
+            .collect();
+        let ends = match &app.doc.node(line_id).unwrap().body {
+            Body::Line { ends, .. } => *ends,
+            _ => unreachable!(),
+        };
+        assert_eq!(ends[0].target(), Some(box_ids[0]), "start attaches");
+        assert_eq!(ends[1].target(), Some(box_ids[1]), "end attaches");
+        app.set_tool(Tool::Move);
         let undo_before = app.history.undo_len();
+        // Grab the first box by its interior and drag it down two rows.
+        app.start_stroke(3, 2, false);
+        app.update_stroke(3, 4, false);
         app.end_stroke();
         assert_eq!(app.history.undo_len(), undo_before + 1, "single entry");
-        assert_eq!(app.doc.cell(3, 1).unwrap().ch, "┌", "box moved");
-        assert_eq!(app.doc.cell(1, 1), None, "old corner erased");
-        assert_eq!(app.doc.cell(9, 2).unwrap().ch, "─", "far end kept");
-        assert_eq!(app.history.selection().bbox(), Some(Rect::new(3, 1, 5, 3)));
+        let rect = app.doc.node(box_ids[0]).unwrap().rect();
+        assert_eq!((rect.y, rect.h), (3, 3), "box moved");
+        let ends = match &app.doc.node(line_id).unwrap().body {
+            Body::Line { ends, .. } => *ends,
+            _ => unreachable!(),
+        };
+        assert_eq!(ends[0].target(), Some(box_ids[0]), "still attached");
+        let resolved = ends[0].resolve(&app.doc).expect("resolved");
+        assert_eq!(
+            resolved.pos,
+            (rect.right() + 1, rect.y + 1),
+            "the line leaves the moved box's right side"
+        );
         app.undo();
-        assert_eq!(app.doc.cell(1, 1).unwrap().ch, "┌", "undo restores");
-        assert_eq!(app.doc.cell(3, 1).unwrap().ch, "─", "top edge restored");
-        assert_eq!(app.doc.cell(9, 2).unwrap().ch, "─", "line restored");
+        assert_eq!(app.doc.node(box_ids[0]).unwrap().rect().y, 1, "undo moves it back");
     }
 
     #[test]
-    fn shift_resize_preview_matches_commit_widget_and_box() {
-        // The mouse-up carries no modifier state, so the commit must use the
-        // shift-constrained rect the preview showed.
+    fn move_resize_follows_the_handle_and_commits_once() {
         let mut app = App::new(test_doc(), None);
-        app.set_tool(Tool::Select);
+        draw_box_shape(&mut app, (2, 2), (8, 6));
+        app.set_tool(Tool::Move);
+        app.start_stroke(5, 4, false);
+        app.end_stroke();
+        let rect = app.doc.nodes[0].rect();
+        assert_eq!((rect.x, rect.y, rect.w, rect.h), (2, 2, 7, 5));
+        let undo_before = app.history.undo_len();
+        // SE handle sits one cell outside the bottom-right corner.
+        app.start_stroke(9, 7, false);
+        app.update_stroke(12, 9, true);
+        app.end_stroke();
+        assert_eq!(app.history.undo_len(), undo_before + 1);
+        let r = app.doc.nodes[0].rect();
+        assert_eq!(r.w, r.h, "shift made the resize square");
+        assert_eq!((r.x, r.y), (2, 2), "the opposite corner stays put");
+    }
+
+    #[test]
+    fn widget_resize_preview_matches_commit() {
+        let mut app = App::new(test_doc(), None);
         app.arm_widget("window");
         app.start_stamp(2, 2, false);
         app.update_stroke(8, 5, false);
         app.end_stroke();
+        let id = app.doc.nodes[0].id;
         let start = app.doc.nodes[0].rect();
-        let (se_x, se_y) = (start.right() + 1, start.bottom() + 1);
-        app.start_stroke(se_x, se_y, false);
-        app.update_stroke(se_x + 6, se_y + 2, true);
-        let current = match &app.select_drag {
-            Some(SelectDrag::ResizeWidget { current, .. }) => *current,
-            other => panic!("expected widget resize, got {other:?}"),
-        };
+        app.set_tool(Tool::Move);
+        app.start_stroke(5, 3, false);
         app.end_stroke();
-        assert_eq!(app.doc.nodes[0].rect(), current, "widget preview == commit");
-        assert_eq!(current.w, current.h, "shift made it square");
-
-        let mut app = App::new(test_doc(), None);
-        draw_test_box(&mut app);
-        app.set_tool(Tool::Select);
-        app.start_stroke(3, 2, false);
+        app.start_stroke(start.right() + 1, start.bottom() + 1, false);
+        app.update_stroke(start.right() + 7, start.bottom() + 3, false);
+        let preview = app.doc.node(id).unwrap().rect();
         app.end_stroke();
-        app.start_stroke(6, 4, false);
-        app.update_stroke(9, 4, true);
-        let current = match &app.select_drag {
-            Some(SelectDrag::ResizeBox { current, .. }) => *current,
-            other => panic!("expected box resize, got {other:?}"),
-        };
-        app.end_stroke();
-        assert_eq!(
-            app.history.selection().bbox(),
-            Some(current),
-            "box preview == commit"
-        );
+        assert_eq!(app.doc.node(id).unwrap().rect(), preview, "preview == commit");
     }
 
     #[test]
     fn handle_geometry_outside_with_slop() {
         let r = Rect::new(2, 3, 5, 4);
-        let hs = HandleSet {
-            rect: r,
-            axes: ResizeAxes::default(),
-        };
+        let hs = HandleSet::rect(r, ResizeAxes::default());
         // Handles sit one cell outside each corner and side midpoint.
         assert_eq!(Handle::NW.pos(&r), Some((1, 2)));
         assert_eq!(Handle::N.pos(&r), Some((4, 2)));
@@ -3234,11 +2843,11 @@ mod tests {
         assert_eq!(hs.at(1, 1), Some(Handle::NW), "one cell of slop");
         assert_eq!(hs.at(6, 2), Some(Handle::NE), "nearest handle wins");
         assert_eq!(hs.at(7, 7), Some(Handle::SE));
-        assert_eq!(hs.at(4, 4), None, "the entity interior is never a handle");
-        assert_eq!(hs.at(3, 3), None, "the entity border is never a handle");
+        assert_eq!(hs.at(4, 4), None, "the object interior is never a handle");
+        assert_eq!(hs.at(3, 3), None, "the object border is never a handle");
         assert_eq!(hs.at(0, 0), None, "past the slop is no handle");
         assert_eq!(Handle::all(&r, ResizeAxes::default()).len(), 8);
-        // Single-axis entities offer only the two edge midpoints.
+        // Single-axis objects offer only the two edge midpoints.
         let row = Rect::new(0, 0, 1, 5);
         let handles = Handle::all(
             &row,
@@ -3256,6 +2865,11 @@ mod tests {
         assert!(!Handle::N.is_corner());
         assert_eq!(Handle::NW.opposite_corner(&r), (6, 6));
         assert_eq!(Handle::SE.opposite_corner(&r), (2, 3));
+        // A line offers its two ends instead of a rect.
+        let line = HandleSet::line([(1, 1), (5, 1)]);
+        assert_eq!(line.at(1, 1), Some(Handle::EndA));
+        assert_eq!(line.at(6, 1), Some(Handle::EndB), "one cell of slop");
+        assert!(line.rect.is_none());
     }
 
     #[test]
@@ -3281,7 +2895,7 @@ mod tests {
     #[test]
     fn noop_handle_click_preserves_redo() {
         let mut app = App::new(test_doc(), None);
-        draw_test_box(&mut app);
+        draw_box_shape(&mut app, (2, 2), (8, 6));
         app.set_tool(Tool::Pencil);
         app.ch = "y".to_string();
         app.start_stroke(20, 20, false);
@@ -3289,10 +2903,10 @@ mod tests {
         app.undo();
         let redo_before = app.history.redo_len();
         assert!(redo_before > 0);
-        app.set_tool(Tool::Select);
-        app.start_stroke(3, 2, false);
+        app.set_tool(Tool::Move);
+        app.start_stroke(5, 4, false);
         app.end_stroke();
-        app.start_stroke(6, 4, false);
+        app.start_stroke(9, 7, false);
         app.end_stroke();
         assert_eq!(app.history.redo_len(), redo_before, "redo preserved");
     }
@@ -3318,6 +2932,4 @@ mod tests {
         assert_eq!(app.history.selection(), &before);
     }
 }
-
-
 

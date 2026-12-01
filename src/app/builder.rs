@@ -104,7 +104,7 @@ impl App {
     /// Save selection as widget (Edit menu): needs a selection, then opens the
     /// builder prefilled with the composed cells.
     pub fn selection_widget_request(&mut self) {
-        let Some(rect) = self.sel.bbox() else {
+        let Some(rect) = self.selection_bbox() else {
             self.set_error("save selection as widget · select something first");
             return;
         };
@@ -510,7 +510,7 @@ impl App {
             self.set_status("text slots · open the widget builder");
             return;
         };
-        let Some(rect) = self.sel.bbox() else {
+        let Some(rect) = self.selection_bbox() else {
             self.set_error("add text slot · select a cell range first");
             return;
         };

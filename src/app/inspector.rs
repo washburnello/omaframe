@@ -436,10 +436,8 @@ fn default_item(widget: &WidgetBody, field: &Field) -> PropValue {
 impl App {
     /// Id of the single selected widget, when the selection is exactly one.
     pub fn inspected_widget_id(&self) -> Option<u32> {
-        match self.sel.single()? {
-            Ent::Widget { id, .. } if self.doc.node(*id).is_some() => Some(*id),
-            _ => None,
-        }
+        let id = self.sel.single_object()?;
+        self.doc.node(id).filter(|n| n.is_widget()).map(|n| n.id)
     }
 
     pub fn inspected_node(&self) -> Option<&Node> {

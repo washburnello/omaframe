@@ -23,8 +23,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::draw::{self, BoxStyle};
 use crate::model::{
-    Body, Cell, Document, Interp, Keyframe, Layer, LineEnd, Node, PropValue, Rect, Route, Track,
-    WidgetBody,
+    Body, Cell, Document, Interp, Keyframe, Layer, LineEnd, Node, PropValue, Rect, ResolvedEnd,
+    Route, Track, WidgetBody,
 };
 use crate::widgets::{Anim, StyleSource, widget_cells_styled_anim};
 
@@ -50,7 +50,7 @@ pub fn render_frame(
     // paints over loses its shape owner, so junction rewriting can never
     // touch widget art.
     let mut owners: Vec<HashMap<(i32, i32), String>> = vec![HashMap::new(); doc.layers.len()];
-    for node in doc.nodes.iter().filter(|n| n.visible) {
+    for node in doc.nodes.iter().filter(|n| node_visible(doc, n)) {
         let Some(target) = layers.get_mut(node.layer) else {
             continue;
         };
@@ -75,7 +75,9 @@ pub fn render_frame(
                 route,
                 ..
             } => {
-                stamp(target, owned, &line_layer(*ends, *arrow, *route), clip);
+                if let Some(line) = line_layer(doc, *ends, *arrow, *route) {
+                    stamp(target, owned, &line, clip);
+                }
             }
             Body::Widget(body) => {
                 let rect = preview
@@ -152,6 +154,31 @@ pub fn overlays(doc: &Document, frame: u32) -> Vec<Layer> {
     )
 }
 
+/// Art of exactly `ids` (and their descendants) on `frame`, one layer per
+/// document layer. Every other object is dropped first, so the result is
+/// what those objects paint and nothing else — the hover tint, the object
+/// highlight and the flatten path all read it.
+pub fn render_nodes(
+    doc: &Document,
+    frame: u32,
+    source: StyleSource<'_>,
+    ids: &[u32],
+    preview: &[(u32, Rect)],
+    anim: Option<Anim>,
+) -> Vec<Layer> {
+    let mut family: Vec<u32> = Vec::new();
+    for id in ids {
+        for member in doc.node_family(*id) {
+            if !family.contains(&member) {
+                family.push(member);
+            }
+        }
+    }
+    let mut scoped = doc.clone();
+    scoped.nodes.retain(|n| family.contains(&n.id));
+    render_frame(&scoped, frame, source, preview, anim)
+}
+
 /// Paint a pure patch into a layer and record which cells its topmost shape
 /// now owns. Cells outside `clip` are skipped.
 fn stamp(
@@ -167,6 +194,30 @@ fn stamp(
         owned.insert((x, y), cell.ch.clone());
         target.set(x, y, cell);
     }
+}
+
+/// A node draws only when it and every ancestor are visible: hiding a folder
+/// or an object hides its whole family (the eye is a subtree switch).
+pub fn node_visible(doc: &Document, node: &Node) -> bool {
+    if !node.visible {
+        return false;
+    }
+    let mut cur = node.parent;
+    let mut guard = 0usize;
+    while let Some(pid) = cur {
+        guard += 1;
+        if guard > doc.nodes.len() {
+            break;
+        }
+        let Some(parent) = doc.node(pid) else {
+            break;
+        };
+        if !parent.visible {
+            return false;
+        }
+        cur = parent.parent;
+    }
+    true
 }
 
 /// Where a node may draw: the intersection of every ancestor's interior rect.
@@ -224,47 +275,112 @@ fn box_style(name: &str) -> BoxStyle {
     }
 }
 
-/// One line node's cells: the elbow between its ends plus an optional
-/// arrowhead on the second end.
+/// One line node's cells: the orthogonal route between its resolved ends plus
+/// an optional arrowhead on the second end. `None` when an attached end's
+/// target vanished (the line has nowhere to go).
 ///
-/// An orthogonal route turns along the longer axis first, which makes the
-/// bend independent of the end order. A `straight` route between ends that
-/// differ on both axes falls back to that elbow: the light glyph set has no
-/// 45° characters.
-fn line_layer(ends: [LineEnd; 2], arrow: bool, route: Route) -> Layer {
-    let (a, b) = (ends[0], ends[1]);
-    let horizontal_first = match route {
-        Route::Orthogonal | Route::Straight => {
-            (b.x as i64 - a.x as i64).abs() >= (b.y as i64 - a.y as i64).abs()
+/// An elbow leaves an attached side perpendicular to it; two attached ends on
+/// parallel sides route as a three-leg Z so both ends still meet their side
+/// head-on. Between two free ends the longer axis turns first; `Route` can pin
+/// that first axis.
+pub fn line_layer(doc: &Document, ends: [LineEnd; 2], arrow: bool, route: Route) -> Option<Layer> {
+    let a = ends[0].resolve(doc)?;
+    let b = ends[1].resolve(doc)?;
+    let points = line_waypoints(a, b, route);
+    let mut cells: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
+    for pair in points.windows(2) {
+        let (x0, y0) = pair[0];
+        let (x1, y1) = pair[1];
+        if x0 == x1 {
+            for y in y0.min(y1)..=y0.max(y1) {
+                cells.insert((x0, y));
+            }
+        } else {
+            for x in x0.min(x1)..=x0.max(x1) {
+                cells.insert((x, y0));
+            }
         }
-    };
-    let mut out = draw::draw_line(a.x, a.y, b.x, b.y, horizontal_first);
-    if arrow {
-        let ch = arrow_head(a, b, horizontal_first);
-        out.set(b.x, b.y, Cell::new(ch, draw::draw_fg(), draw::DRAW_BG));
     }
-    out
+    let mut out = Layer::new();
+    let mut sorted: Vec<(i32, i32)> = cells.iter().copied().collect();
+    sorted.sort_unstable();
+    for (x, y) in sorted {
+        let arm = |dx: i32, dy: i32| cells.contains(&(x.saturating_add(dx), y.saturating_add(dy)));
+        let (up, down, left, right) = (arm(0, -1), arm(0, 1), arm(-1, 0), arm(1, 0));
+        let ch = draw::connection_glyph(up, down, left, right).unwrap_or(if up || down {
+            "│"
+        } else {
+            "─"
+        });
+        out.set(x, y, Cell::new(ch, draw::draw_fg(), draw::DRAW_BG));
+    }
+    if arrow {
+        let ch = match b.dir {
+            Some(d) if d.0 > 0 => "◄",
+            Some(d) if d.0 < 0 => "►",
+            Some(d) if d.1 > 0 => "▲",
+            Some(_) => "▼",
+            // A free end points along the last leg's approach.
+            None => {
+                let prev = points
+                    .get(points.len().saturating_sub(2))
+                    .copied()
+                    .unwrap_or(a.pos);
+                if prev == b.pos {
+                    "▼"
+                } else if prev.0 == b.pos.0 {
+                    if b.pos.1 < prev.1 { "▲" } else { "▼" }
+                } else if b.pos.0 < prev.0 {
+                    "◄"
+                } else {
+                    "►"
+                }
+            }
+        };
+        out.set(b.pos.0, b.pos.1, Cell::new(ch, draw::draw_fg(), draw::DRAW_BG));
+    }
+    Some(out)
 }
 
-/// Arrowhead for the approach into `b` (tools-spec §4.3): a bend turns the
-/// head along the last leg, a zero-length line points down like a dot.
-fn arrow_head(a: LineEnd, b: LineEnd, horizontal_first: bool) -> &'static str {
-    if a.x == b.x && a.y == b.y {
-        return "▼";
-    }
-    let vertical = if a.x == b.x {
-        true
-    } else if a.y == b.y {
-        false
-    } else {
-        horizontal_first
-    };
-    if vertical {
-        if b.y < a.y { "▲" } else { "▼" }
-    } else if b.x < a.x {
-        "◄"
-    } else {
-        "►"
+/// Orthogonal waypoints between two resolved ends. Consecutive points always
+/// share one axis, so the path is axis-aligned runs.
+fn line_waypoints(a: ResolvedEnd, b: ResolvedEnd, route: Route) -> Vec<(i32, i32)> {
+    let horizontal = (b.pos.0 as i64 - a.pos.0 as i64).abs()
+        >= (b.pos.1 as i64 - a.pos.1 as i64).abs();
+    let a_h = a.dir.is_some_and(|d| d.0 != 0);
+    let b_h = b.dir.is_some_and(|d| d.0 != 0);
+    match (a.dir.is_some(), b.dir.is_some()) {
+        // Both attached on horizontal sides: a Z, so each end meets its side
+        // head-on.
+        (true, true) if a_h && b_h => {
+            if a.pos.1 == b.pos.1 {
+                vec![a.pos, b.pos]
+            } else {
+                let mx = (a.pos.0 as i64 + b.pos.0 as i64) / 2;
+                let mx = mx.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+                vec![a.pos, (mx, a.pos.1), (mx, b.pos.1), b.pos]
+            }
+        }
+        // Both attached on vertical sides.
+        (true, true) if !a_h && !b_h => {
+            if a.pos.0 == b.pos.0 {
+                vec![a.pos, b.pos]
+            } else {
+                let my = (a.pos.1 as i64 + b.pos.1 as i64) / 2;
+                let my = my.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+                vec![a.pos, (a.pos.0, my), (b.pos.0, my), b.pos]
+            }
+        }
+        _ => {
+            let horizontal_first = route.horizontal_first(a, b, horizontal);
+            if a.pos.1 == b.pos.1 || a.pos.0 == b.pos.0 {
+                vec![a.pos, b.pos]
+            } else if horizontal_first {
+                vec![a.pos, (b.pos.0, a.pos.1), b.pos]
+            } else {
+                vec![a.pos, (a.pos.0, b.pos.1), b.pos]
+            }
+        }
     }
 }
 
@@ -314,12 +430,15 @@ fn junctions(overlay: &mut Layer, owned: &HashMap<(i32, i32), String>) {
             };
             let mut arms = [false; 4];
             for (i, d) in DIRS.iter().enumerate() {
-                let Some(adj) =
-                    shape_cell(overlay, owned, x.saturating_add(d.0), y.saturating_add(d.1))
-                else {
-                    continue;
-                };
-                arms[i] = draw::connects(&adj.ch, (-d.0, -d.1));
+                let (nx, ny) = (x.saturating_add(d.0), y.saturating_add(d.1));
+                if let Some(adj) = shape_cell(overlay, owned, nx, ny) {
+                    arms[i] = draw::connects(&adj.ch, (-d.0, -d.1));
+                } else if owned.contains_key(&(nx, ny)) {
+                    // A styled neighbour (rounded corner, heavy run, arrow)
+                    // still abuts this cell: keep the arm instead of
+                    // normalizing it away.
+                    arms[i] = true;
+                }
             }
             if let Some(glyph) = draw::connection_glyph(arms[0], arms[1], arms[2], arms[3]) {
                 if glyph != cur.ch {

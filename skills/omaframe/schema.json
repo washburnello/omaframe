@@ -158,6 +158,35 @@
         "y": {"type": "integer"}
       }
     },
+    "attach": {
+      "type": "object",
+      "description": "An attached line end: bound to one side of an existing object instead of a fixed cell. Stored as the side plus the offset, so moving or resizing the target re-routes the line at render time. The drawn cell is one cell outside that border. Validated on load: the target must exist, have a rect, and be neither the line itself nor one of its descendants.",
+      "required": ["attach", "side"],
+      "additionalProperties": false,
+      "properties": {
+        "attach": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Id of the target object (box, oval or widget)."
+        },
+        "side": {
+          "enum": ["t", "r", "b", "l"],
+          "description": "Side of the target's rect: t top, r right, b bottom, l left."
+        },
+        "offset": {
+          "type": "integer",
+          "default": 0,
+          "description": "Cells along the side from the rect's origin (x for t/b, y for l/r), clamped into that side's span. Omitted = 0."
+        }
+      }
+    },
+    "end": {
+      "description": "One line end: a free cell {x, y} or an attachment {attach, side, offset}.",
+      "oneOf": [
+        {"$ref": "#/$defs/point"},
+        {"$ref": "#/$defs/attach"}
+      ]
+    },
     "keyframe": {
       "type": "object",
       "required": ["frame", "value"],
@@ -263,12 +292,12 @@
         "w": {"type": "integer", "minimum": 1},
         "h": {"type": "integer", "minimum": 1},
         "a": {
-          "$ref": "#/$defs/point",
-          "description": "Line start end. Ends are plain cells; an end that touches (or lands on) a light box/oval/line perimeter binds to it in the derived junction pass."
+          "$ref": "#/$defs/end",
+          "description": "Line start end: free {x, y} or attached {attach, side, offset}. The derived junction pass binds a free end that touches a light perimeter, and draws an attached end as a branch of its target's side."
         },
         "b": {
-          "$ref": "#/$defs/point",
-          "description": "Line finish end. The optional arrowhead draws here."
+          "$ref": "#/$defs/end",
+          "description": "Line finish end: free {x, y} or attached {attach, side, offset}. The optional arrowhead draws here and points back at an attached target."
         },
         "arrow": {
           "type": "boolean",
@@ -276,9 +305,9 @@
           "description": "Line only: draw an arrowhead at `b`."
         },
         "route": {
-          "enum": ["orthogonal", "straight"],
-          "default": "orthogonal",
-          "description": "Line only: orthogonal is the axis-aligned elbow, turning along the longer axis first (default). straight falls back to that elbow when the ends differ on both axes, because the light glyph set has no 45-degree characters."
+          "enum": ["auto", "horizontal", "vertical", "orthogonal", "straight"],
+          "default": "auto",
+          "description": "Line only: the L-bend. auto (default) turns along an attached side's perpendicular, or the longer axis between two free ends; horizontal/vertical pin the first leg. The v4 spellings orthogonal/straight load as auto. There are no 45-degree line glyphs."
         },
         "style": {
           "type": "string",

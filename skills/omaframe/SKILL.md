@@ -150,13 +150,15 @@ glyphs into `cels` for an object — write the object.
 - `oval` draws the slope-picked light ring (`─`/`│`, no corners) over
   `{x, y, w, h}`; `style` is accepted but the ring is light in this phase.
 - `line` draws between `a` and `b`:
-  `{"type":"line","id":7,"a":{"x":22,"y":4},"b":{"x":34,"y":4},
-    "arrow":true,"route":"orthogonal","style":"light"}`
-  - `route` (default `orthogonal`) is the L-bend: it turns along the longer
-    axis first. `straight` between ends that differ on both axes also falls
-    back to that bend — there are no 45° line glyphs.
+  `{"type":"line","id":7,"a":{"x":22,"y":4},"b":{"attach":3,"side":"r","offset":1},
+    "arrow":true,"route":"auto","style":"light"}`
+  - `route` (default `auto`) is the L-bend: it leaves an attached side
+    perpendicular to it, else turns along the longer axis. `horizontal` /
+    `vertical` pin the first leg; the older `orthogonal` / `straight`
+    spellings load as `auto`. There are no 45° line glyphs.
   - `arrow: true` puts a head on the `b` end: `▲ ▼` on a vertical approach,
-    `◄ ►` on a horizontal one, `▼` for a zero-length line.
+    `◄ ►` on a horizontal one, `▼` for a zero-length line. An attached `b`
+    points the head back at its target.
   - Axis-aligned ends give a straight run; anything else gives one bend.
 - `widget` draws the kit art at its rect, with `anim` tracks sampled at the
   frame (`hold` keeps the key before it, `linear` ramps integers).
@@ -164,9 +166,18 @@ glyphs into `cels` for an object — write the object.
   they touch or land on (`├ ┤ ┬ ┴ ┼`), crossing lines draw `┼`, and light
   borders that abut merge. They are never written to the file — never store
   `├`-style joins on an object.
-- Attachments are geometric: a line end is a plain coordinate. To attach a
-  line to a box side, end it **on** the perimeter cell or on the cell
-  directly beside it (one cell outside the border); do not leave a gap.
+- Attachments: an end is either a free cell `{x, y}` or an attachment
+  `{attach: <node id>, side: "t"|"r"|"b"|"l", offset: n}`. An attached end
+  stores the side and an offset along it (from the rect's origin; clamped
+  into the side's span) and draws one cell **outside** that border, so moving
+  or resizing the target re-routes the line instead of dragging its end. Use
+  an attachment rather than a coordinate when the line should follow an
+  object; use a free cell when it should not. The target must exist, have a
+  rect, and be neither the line itself nor one of its descendants — the
+  loader rejects anything else.
+- The junction pass binds an attached end's border cell with `├ ┤ ┬ ┴`, so a
+  connector reads as a branch of its box. `convert to shape` (the app's Edit
+  menu) is how a hand-drawn connector becomes an attachment.
 - A widget drawn over a shape sits on top in z-order; a cel cell painted over
   either one wins (paint is composed above node art).
 - An object with an **interior** (see §2.2) paints its own `cels` after its

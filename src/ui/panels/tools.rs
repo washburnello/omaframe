@@ -85,6 +85,7 @@ fn tool_icon(tool: Tool) -> &'static str {
         Tool::Dropper => "\u{F1FB}",
         Tool::Text => "Tt",
         Tool::Select => "\u{EFA5}",
+        Tool::Move => "\u{F047}",
         Tool::Pan => "\u{F256}",
     }
 }
@@ -216,20 +217,33 @@ mod tests {
     fn picker_rows_hit_tools_toggles_and_skip_dividers() {
         use crate::app::Toggle;
         let a = compute_layout_mode(Rect::new(0, 0, 80, 30), 3, 3, false);
-        let at = |i: u16| hit_tool(&a, 0, a.tools.x + 1, a.tools.y + i);
-        // pencil, erase, sep, box, line, sharp, round, hollow, sep, color,
-        // fill, dropper, sep, text, bold, italic, sep, select, pan.
+        // The rail is taller than the panel: scroll so row `i` is visible,
+        // exactly as the wheel would.
+        let h = a.tools.height as usize;
+        let total = PickerRow::ROWS.len();
+        let at = |i: usize| {
+            let scroll = i.saturating_sub(h - 1).min(total - h);
+            let row = i - scroll;
+            hit_tool(&a, scroll, a.tools.x + 1, a.tools.y + row as u16)
+        };
+        // pencil, erase, sep, box, box shape/chars/oval, line,
+        // line shape/chars, sharp, round, hollow, sep, color, fill, dropper,
+        // sep, text, bold, italic, sep, select, move, pan.
         assert_eq!(at(0), Some(PickerRow::Tool(Tool::Pencil)));
         assert_eq!(at(1), Some(PickerRow::Tool(Tool::Erase)));
         assert_eq!(at(2), None, "divider is not clickable");
         assert_eq!(at(3), Some(PickerRow::Tool(Tool::Box)));
-        assert_eq!(at(5), Some(PickerRow::Toggle(Toggle::Sharp)));
-        assert_eq!(at(8), None);
-        assert_eq!(at(11), Some(PickerRow::Tool(Tool::Dropper)));
-        assert_eq!(at(14), Some(PickerRow::Toggle(Toggle::Bold)));
-        assert_eq!(at(15), Some(PickerRow::Toggle(Toggle::Italic)));
-        assert_eq!(at(18), Some(PickerRow::Tool(Tool::Pan)));
-        assert_eq!(at(19), None, "past the last row");
+        assert_eq!(at(4), Some(PickerRow::Toggle(Toggle::BoxShape)));
+        assert_eq!(at(6), Some(PickerRow::Toggle(Toggle::Oval)));
+        assert_eq!(at(7), Some(PickerRow::Tool(Tool::Line)));
+        assert_eq!(at(10), Some(PickerRow::Toggle(Toggle::Sharp)));
+        assert_eq!(at(13), None);
+        assert_eq!(at(16), Some(PickerRow::Tool(Tool::Dropper)));
+        assert_eq!(at(19), Some(PickerRow::Toggle(Toggle::Bold)));
+        assert_eq!(at(20), Some(PickerRow::Toggle(Toggle::Italic)));
+        assert_eq!(at(23), Some(PickerRow::Tool(Tool::Move)));
+        assert_eq!(at(24), Some(PickerRow::Tool(Tool::Pan)));
+        assert_eq!(at(25), None, "past the last row");
         assert_eq!(hit_tool(&a, 0, 60, 20), None, "outside the rail");
     }
 }

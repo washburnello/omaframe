@@ -10,44 +10,207 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use super::{frames, Cel, Layer, PropValue, Rect};
+use super::{Document, frames, Cel, Layer, PropValue, Rect};
 
-/// One end of a line, in grid cells.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, PartialOrd, Ord)]
-pub struct LineEnd {
-    pub x: i32,
-    pub y: i32,
+/// One side of an object's rect, as a line end can attach to it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
+pub enum Side {
+    Top,
+    Right,
+    Bottom,
+    Left,
 }
 
-impl LineEnd {
-    pub fn new(x: i32, y: i32) -> Self {
-        Self { x, y }
-    }
-}
-
-/// How a line travels between its ends.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Route {
-    /// Axis-aligned elbow (the pencil line today).
-    #[default]
-    Orthogonal,
-    /// Single diagonal run.
-    Straight,
-}
-
-impl Route {
+impl Side {
+    /// Wire spelling (`"t" | "r" | "b" | "l"`).
     pub fn as_str(&self) -> &'static str {
         match self {
-            Self::Orthogonal => "orthogonal",
-            Self::Straight => "straight",
+            Self::Top => "t",
+            Self::Right => "r",
+            Self::Bottom => "b",
+            Self::Left => "l",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "orthogonal" => Some(Self::Orthogonal),
-            "straight" => Some(Self::Straight),
+            "t" | "top" => Some(Self::Top),
+            "r" | "right" => Some(Self::Right),
+            "b" | "bottom" => Some(Self::Bottom),
+            "l" | "left" => Some(Self::Left),
             _ => None,
+        }
+    }
+
+    /// One-cell step away from the object.
+    pub fn outward(self) -> (i32, i32) {
+        match self {
+            Self::Top => (0, -1),
+            Self::Right => (1, 0),
+            Self::Bottom => (0, 1),
+            Self::Left => (-1, 0),
+        }
+    }
+
+    /// True when the side runs vertically, so a line leaves it horizontally.
+    pub fn horizontal(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+}
+
+/// One end of a line: a free grid cell or an attachment to an object's side.
+/// An attached end carries the side and an offset along it, so moving or
+/// resizing the target re-routes the line instead of moving its stored end.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
+pub enum LineEnd {
+    Free { x: i32, y: i32 },
+    Attached { node: u32, side: Side, offset: i32 },
+}
+
+/// A resolved end: the cell the line draws to, and — when attached — the
+/// outward direction of the side it leaves.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ResolvedEnd {
+    pub pos: (i32, i32),
+    pub dir: Option<(i32, i32)>,
+}
+
+impl LineEnd {
+    /// A free end at a grid cell.
+    pub fn new(x: i32, y: i32) -> Self {
+        Self::Free { x, y }
+    }
+
+    pub fn free_pos(&self) -> Option<(i32, i32)> {
+        match self {
+            Self::Free { x, y } => Some((*x, *y)),
+            Self::Attached { .. } => None,
+        }
+    }
+
+    /// Attach to `node`'s `side` at `offset` cells from the side's start.
+    pub fn attached(node: u32, side: Side, offset: i32) -> Self {
+        Self::Attached {
+            node,
+            side,
+            offset,
+        }
+    }
+
+    /// The cell and outward direction this end resolves to against `doc`.
+    /// `None` when an attachment's target no longer exists (or has no rect).
+    pub fn resolve(&self, doc: &Document) -> Option<ResolvedEnd> {
+        match self {
+            Self::Free { x, y } => Some(ResolvedEnd {
+                pos: (*x, *y),
+                dir: None,
+            }),
+            Self::Attached { node, side, offset } => {
+                let rect = doc.node(*node)?.body.rect()?;
+                let cell = side_cell(&rect, *side, *offset);
+                let out = side.outward();
+                Some(ResolvedEnd {
+                    pos: (
+                        cell.0.saturating_add(out.0),
+                        cell.1.saturating_add(out.1),
+                    ),
+                    dir: Some(out),
+                })
+            }
+        }
+    }
+
+    /// Attachment target id, if any.
+    pub fn target(&self) -> Option<u32> {
+        match self {
+            Self::Attached { node, .. } => Some(*node),
+            Self::Free { .. } => None,
+        }
+    }
+}
+
+/// The border cell of `rect` on `side` at `offset` cells from the side's
+/// start, clamped into the side's span.
+pub fn side_cell(rect: &Rect, side: Side, offset: i32) -> (i32, i32) {
+    let off = offset.max(0);
+    let span_x = rect.w.saturating_sub(1) as i32;
+    let span_y = rect.h.saturating_sub(1) as i32;
+    match side {
+        Side::Top => (rect.x.saturating_add(off.min(span_x)), rect.y),
+        Side::Bottom => (rect.x.saturating_add(off.min(span_x)), rect.bottom()),
+        Side::Left => (rect.x, rect.y.saturating_add(off.min(span_y))),
+        Side::Right => (rect.right(), rect.y.saturating_add(off.min(span_y))),
+    }
+}
+
+/// Where an end sits relative to the object it attaches to: the side, the
+/// offset along it and the border cell.
+pub fn attach_point(rect: &Rect, cell: (i32, i32)) -> Option<(Side, i32)> {
+    if rect.w == 0 || rect.h == 0 || !rect.contains(cell.0, cell.1) {
+        return None;
+    }
+    let (x, y) = cell;
+    if y == rect.y {
+        return Some((Side::Top, x.saturating_sub(rect.x)));
+    }
+    if y == rect.bottom() {
+        return Some((Side::Bottom, x.saturating_sub(rect.x)));
+    }
+    if x == rect.x {
+        return Some((Side::Left, y.saturating_sub(rect.y)));
+    }
+    if x == rect.right() {
+        return Some((Side::Right, y.saturating_sub(rect.y)));
+    }
+    None
+}
+
+/// How a line travels between its ends.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Route {
+    /// Turn along the attached side's perpendicular, else the longer axis.
+    #[default]
+    Auto,
+    /// Horizontal leg first.
+    HorizontalFirst,
+    /// Vertical leg first.
+    VerticalFirst,
+}
+
+impl Route {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::HorizontalFirst => "horizontal",
+            Self::VerticalFirst => "vertical",
+        }
+    }
+
+    /// Parse a wire route; the v4 `orthogonal`/`straight` spellings both load
+    /// as `auto`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" | "orthogonal" | "straight" => Some(Self::Auto),
+            "horizontal" | "horizontal_first" | "h" => Some(Self::HorizontalFirst),
+            "vertical" | "vertical_first" | "v" => Some(Self::VerticalFirst),
+            _ => None,
+        }
+    }
+
+    /// True when the elbow leaves horizontally. An attached end decides it
+    /// first (the line leaves perpendicular to its side); two free ends fall
+    /// back to the longer axis.
+    pub fn horizontal_first(self, a: ResolvedEnd, b: ResolvedEnd, horizontal: bool) -> bool {
+        match self {
+            Self::HorizontalFirst => true,
+            Self::VerticalFirst => false,
+            Self::Auto => match a.dir {
+                Some(d) => d.0 != 0,
+                None => match b.dir {
+                    Some(d) => d.0 == 0,
+                    None => horizontal,
+                },
+            },
         }
     }
 }
@@ -269,6 +432,11 @@ impl Node {
     /// A bare folder node.
     pub fn folder(id: u32, layer: usize) -> Self {
         Self::empty(id, layer, Body::Folder)
+    }
+
+    /// A shape node (box, oval or line) with no interior content.
+    pub fn shape(id: u32, layer: usize, body: Body) -> Self {
+        Self::empty(id, layer, body)
     }
 
     fn empty(id: u32, layer: usize, body: Body) -> Self {

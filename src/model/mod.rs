@@ -40,7 +40,10 @@ pub use history::{CanvasId, FramesOp, History, HistoryEntry, Owner};
 pub use io::{
     load_file, load_file_with_warnings, load_json, load_json_with_warnings, save_file, save_json,
 };
-pub use node::{Body, Interp, Keyframe, LegacyWidget, LineEnd, Node, Route, Track, Tracks, WidgetBody};
+pub use node::{
+    Body, Interp, Keyframe, LegacyWidget, LineEnd, Node, ResolvedEnd, Route, Side, Track, Tracks,
+    WidgetBody, attach_point, side_cell,
+};
 
 /// Undo depth cap. Older entries are dropped on push.
 pub const MAX_UNDO: usize = 50;
@@ -493,155 +496,91 @@ impl Rect {
 // Selection
 // ---------------------------------------------------------------------------
 
-/// One selected entity. Entities are geometry references, not cell bags:
-/// resolving them against the document yields exactly the cells they own.
-/// A `Box`/`Word` covers every cell of its rect (border + interior text);
-/// a `Line` is the whole detected polyline; a `Widget` rides on its stable
-/// id and rect; `Cells` is loose raw art that belongs to no entity.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum Ent {
-    Box { layer: usize, rect: Rect },
-    Word { layer: usize, rect: Rect },
-    Line { layer: usize, cells: Vec<(i32, i32)> },
-    Widget { id: u32, rect: Rect },
-    Cells { layer: usize, cells: Vec<(i32, i32)> },
-}
-
-/// One layer-qualified loose cell.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct CellRef {
-    pub layer: usize,
-    pub pos: (i32, i32),
-}
-
-/// The live selection: the single source of truth for every selected
-/// entity. Empty (`None`) or a uniform set of entities and loose cells.
+/// The live selection. The Select tool selects raw cells on the current
+/// canvas; the Move tool selects objects by stable id. Never both: a gesture
+/// is one kind of thing.
+///
+/// `cells` are in document coordinates (the canvas they belong to is kept so
+/// undo and a vanished interior can drop them); `Objects` lists node ids and
+/// never repeats one.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub enum Sel {
     #[default]
     None,
-    Set(Vec<Ent>),
+    /// Raw cells on one canvas (a layer, or an object's interior).
+    Cells {
+        canvas: CanvasId,
+        cells: Vec<(i32, i32)>,
+    },
+    /// Object ids.
+    Objects(Vec<u32>),
 }
 
 impl Sel {
     pub fn is_empty(&self) -> bool {
-        matches!(self, Sel::None) || self.len() == 0
-    }
-
-    /// Number of selected entities (a loose-cell run counts as one).
-    pub fn len(&self) -> usize {
-        self.ents().len()
-    }
-
-    /// Number of cells the selection resolves to.
-    pub fn cell_count(&self) -> usize {
-        self.ents().iter().map(Ent::cell_count).sum()
-    }
-
-    pub fn ents(&self) -> &[Ent] {
         match self {
-            Sel::None => &[],
-            Sel::Set(ents) => ents,
+            Sel::None => true,
+            Sel::Cells { cells, .. } => cells.is_empty(),
+            Sel::Objects(ids) => ids.is_empty(),
         }
     }
 
-    pub fn single(&self) -> Option<&Ent> {
+    /// Number of selected things: cells for a cell selection, objects for an
+    /// object selection.
+    pub fn len(&self) -> usize {
         match self {
-            Sel::Set(ents) if ents.len() == 1 => ents.first(),
+            Sel::None => 0,
+            Sel::Cells { cells, .. } => cells.len(),
+            Sel::Objects(ids) => ids.len(),
+        }
+    }
+
+    /// The selected cells, when this is a cell selection.
+    pub fn cells(&self) -> &[(i32, i32)] {
+        match self {
+            Sel::Cells { cells, .. } => cells,
+            _ => &[],
+        }
+    }
+
+    /// The selected object ids, when this is an object selection.
+    pub fn ids(&self) -> &[u32] {
+        match self {
+            Sel::Objects(ids) => ids,
+            _ => &[],
+        }
+    }
+
+    /// The canvas a cell selection lives on.
+    pub fn canvas(&self) -> Option<CanvasId> {
+        match self {
+            Sel::Cells { canvas, .. } => Some(*canvas),
             _ => None,
         }
     }
 
-    /// Geometry bbox; `None` when nothing is selected.
+    /// The single selected object id, when exactly one is selected.
+    pub fn single_object(&self) -> Option<u32> {
+        match self {
+            Sel::Objects(ids) if ids.len() == 1 => ids.first().copied(),
+            _ => None,
+        }
+    }
+
+    pub fn contains_cell(&self, cell: (i32, i32)) -> bool {
+        self.cells().contains(&cell)
+    }
+
+    pub fn contains_object(&self, id: u32) -> bool {
+        self.ids().contains(&id)
+    }
+
+    /// Geometry bbox: the selected cells, or nothing for objects (their art
+    /// is resolved against the document by the app).
     pub fn bbox(&self) -> Option<Rect> {
-        let mut b: Option<Rect> = None;
-        for e in self.ents() {
-            let r = e.rect()?;
-            b = Some(match b {
-                None => r,
-                Some(p) => union_rect(&p, &r),
-            });
-        }
-        b
-    }
-
-    pub fn contains(&self, cell: (i32, i32)) -> bool {
-        self.ents().iter().any(|e| match e {
-            Ent::Widget { rect, .. } | Ent::Box { rect, .. } | Ent::Word { rect, .. } => {
-                rect.contains(cell.0, cell.1)
-            }
-            Ent::Line { cells, .. } | Ent::Cells { cells, .. } => cells.contains(&cell),
-        })
-    }
-}
-
-impl Ent {
-    /// Cell count this entity contributes (widgets count their rect area).
-    pub fn cell_count(&self) -> usize {
         match self {
-            Ent::Box { rect, .. } | Ent::Word { rect, .. } | Ent::Widget { rect, .. } => {
-                (rect.w as usize).saturating_mul(rect.h as usize)
-            }
-            Ent::Line { cells, .. } | Ent::Cells { cells, .. } => cells.len(),
-        }
-    }
-
-    pub fn rect(&self) -> Option<Rect> {
-        match self {
-            Ent::Box { rect, .. } | Ent::Word { rect, .. } | Ent::Widget { rect, .. } => {
-                Some(*rect)
-            }
-            Ent::Line { cells, .. } | Ent::Cells { cells, .. } => cells_bbox(cells),
-        }
-    }
-
-    pub fn layer(&self) -> Option<usize> {
-        match self {
-            Ent::Box { layer, .. }
-            | Ent::Word { layer, .. }
-            | Ent::Line { layer, .. }
-            | Ent::Cells { layer, .. } => Some(*layer),
-            Ent::Widget { .. } => None,
-        }
-    }
-
-    /// Translate the entity's geometry (widgets stay at the same index).
-    pub fn translated(&self, dx: i32, dy: i32) -> Ent {
-        let move_rect = |r: &Rect| {
-            Rect::new(
-                r.x.saturating_add(dx),
-                r.y.saturating_add(dy),
-                r.w,
-                r.h,
-            )
-        };
-        let move_cells = |cells: &[(i32, i32)]| -> Vec<(i32, i32)> {
-            cells
-                .iter()
-                .map(|(x, y)| (x.saturating_add(dx), y.saturating_add(dy)))
-                .collect()
-        };
-        match self {
-            Ent::Box { layer, rect } => Ent::Box {
-                layer: *layer,
-                rect: move_rect(rect),
-            },
-            Ent::Word { layer, rect } => Ent::Word {
-                layer: *layer,
-                rect: move_rect(rect),
-            },
-            Ent::Line { layer, cells } => Ent::Line {
-                layer: *layer,
-                cells: move_cells(cells),
-            },
-            Ent::Widget { id, rect } => Ent::Widget {
-                id: *id,
-                rect: move_rect(rect),
-            },
-            Ent::Cells { layer, cells } => Ent::Cells {
-                layer: *layer,
-                cells: move_cells(cells),
-            },
+            Sel::None | Sel::Objects(_) => None,
+            Sel::Cells { cells, .. } => cells_bbox(cells),
         }
     }
 }
@@ -658,13 +597,6 @@ fn cells_bbox(cells: &[(i32, i32)]) -> Option<Rect> {
     Some(Rect::from_points(x0, y0, x1, y1))
 }
 
-fn union_rect(a: &Rect, b: &Rect) -> Rect {
-    let x0 = a.x.min(b.x);
-    let y0 = a.y.min(b.y);
-    let x1 = a.right().max(b.right());
-    let y1 = a.bottom().max(b.bottom());
-    Rect::from_points(x0, y0, x1, y1)
-}
 
 /// One widget property value. Kind state (checked, focused, value) is data,
 /// not a style string; colours and labels stay strings. `List` holds string
@@ -1101,6 +1033,113 @@ impl Document {
             .filter(|n| self.is_ancestor_of(id, n.id))
             .map(|n| n.id)
             .collect()
+    }
+
+    /// One family vec per id (see [`Document::node_family`]).
+    pub fn node_families(&self, ids: &[u32]) -> Vec<Vec<u32>> {
+        ids.iter().map(|id| self.node_family(*id)).collect()
+    }
+
+    /// True when `id` has at least one child.
+    pub fn node_has_children(&self, id: u32) -> bool {
+        self.nodes.iter().any(|n| n.parent == Some(id))
+    }
+
+    /// Remove a node with every descendant, returning the block in z-order.
+    fn take_node_family(&mut self, id: u32) -> Vec<Node> {
+        let ids: std::collections::HashSet<u32> = self.node_family(id).into_iter().collect();
+        let (block, rest): (Vec<Node>, Vec<Node>) = std::mem::take(&mut self.nodes)
+            .into_iter()
+            .partition(|n| ids.contains(&n.id));
+        self.nodes = rest;
+        block
+    }
+
+    /// Index just past a node's family block.
+    fn node_family_end(&self, id: u32) -> Option<usize> {
+        let ids: std::collections::HashSet<u32> = self.node_family(id).into_iter().collect();
+        self.nodes
+            .iter()
+            .rposition(|n| ids.contains(&n.id))
+            .map(|i| i + 1)
+    }
+
+    fn insert_node_block(&mut self, block: Vec<Node>, index: usize) {
+        let index = index.min(self.nodes.len());
+        self.nodes.splice(index..index, block);
+    }
+
+    /// Move a node and its descendants one sibling step. `dir > 0` moves it
+    /// towards the top of the stack; siblings are the nodes sharing its
+    /// parent and layer. Whole families move as one block.
+    pub fn move_node_family(&mut self, id: u32, dir: i32) -> bool {
+        if dir == 0 {
+            return false;
+        }
+        let Some(node) = self.node(id) else {
+            return false;
+        };
+        let (parent, layer) = (node.parent, node.layer);
+        let siblings: Vec<u32> = self
+            .nodes
+            .iter()
+            .filter(|n| n.parent == parent && n.layer == layer)
+            .map(|n| n.id)
+            .collect();
+        let Some(pos) = siblings.iter().position(|s| *s == id) else {
+            return false;
+        };
+        let target = pos as i32 + dir.signum();
+        if target < 0 || target as usize >= siblings.len() {
+            return false;
+        }
+        let anchor = siblings[target as usize];
+        let block = self.take_node_family(id);
+        let index = if dir > 0 {
+            self.node_family_end(anchor).unwrap_or(self.nodes.len())
+        } else {
+            self.nodes
+                .iter()
+                .position(|n| n.id == anchor)
+                .unwrap_or(self.nodes.len())
+        };
+        self.insert_node_block(block, index);
+        true
+    }
+
+    /// Reparent a node family: `parent` is the new owner (`None` = layer
+    /// root), `layer` is the layer it joins, and `above` names the sibling
+    /// whose family the block lands above (`None` = top). Child-after-parent
+    /// order survives because a block is inserted after its new parent.
+    pub fn move_node_family_to(
+        &mut self,
+        id: u32,
+        parent: Option<u32>,
+        layer: usize,
+        above: Option<u32>,
+    ) -> bool {
+        if self.node(id).is_none() || Some(id) == parent {
+            return false;
+        }
+        if parent.is_some_and(|p| self.is_ancestor_of(id, p))
+            || above.is_some_and(|a| self.is_ancestor_of(id, a))
+        {
+            return false;
+        }
+        let mut block = self.take_node_family(id);
+        if block.is_empty() {
+            return false;
+        }
+        for n in &mut block {
+            n.layer = layer;
+        }
+        block[0].parent = parent;
+        let index = match above {
+            Some(anchor) => self.node_family_end(anchor).unwrap_or(self.nodes.len()),
+            None => self.nodes.len(),
+        };
+        self.insert_node_block(block, index);
+        true
     }
 
     /// Move the cursor `|dir|` cells, jumping over continuation guards in

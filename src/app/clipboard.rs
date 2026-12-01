@@ -50,16 +50,16 @@ impl App {
     pub fn copy_to_clipboard(&mut self) {
         self.commit_text();
         let from_selection = !self.sel.is_empty();
-        // Exactly the selected entities' cells; a selection that resolves to
-        // no cells is an empty copy, never a bbox bag.
-        let selected: Vec<(usize, (i32, i32), Cell)> = if from_selection {
+        // Exactly the selected cells' paint; a selection that resolves to no
+        // cells is an empty copy, never a bbox bag.
+        let selected: Vec<((i32, i32), Cell)> = if from_selection {
             self.selection_cells()
         } else {
             Vec::new()
         };
         let mut lookup: std::collections::HashMap<(i32, i32), Cell> =
             std::collections::HashMap::new();
-        for (_, pos, cell) in selected {
+        for (pos, cell) in selected {
             lookup.entry(pos).or_insert(cell);
         }
         let bbox = if from_selection {
@@ -234,7 +234,7 @@ impl App {
     /// Gaps never paint. Empty result commits nothing; otherwise one
     /// undo entry.
     fn stamp_paste(&mut self, lines: Vec<Vec<Option<StyledChar>>>) {
-        let patch = match self.sel.bbox() {
+        let patch = match self.selection_bbox() {
             Some(r) => Self::layout_into_rect(lines, &r),
             None => Self::layout_at_cursor(lines, self.cursor),
         };
@@ -383,7 +383,7 @@ impl App {
     /// Export the selection (or whole doc) as plain text to the clipboard —
     /// the Edit menu export.
     pub fn export_clipboard_text(&mut self) {
-        let txt = match self.sel.bbox() {
+        let txt = match self.selection_bbox() {
             Some(r) => omaframe::model::export_selection(&self.doc, self.frame, &r),
             None => omaframe::model::export_txt(&self.doc, self.frame),
         };
@@ -413,10 +413,10 @@ mod tests {
             Cell::new("B", PaintColor::theme("bright_cyan"), None),
         );
         let mut app = App::new(doc, None);
-        app.set_sel(Sel::Set(vec![Ent::Cells {
-            layer: app.doc.active(),
+        app.set_sel(Sel::Cells {
+            canvas: app.active_canvas(),
             cells: vec![(2, 2), (4, 2)],
-        }]));
+        });
         app.copy_to_clipboard();
         assert!(!app.clipboard.is_empty());
         assert_eq!(app.history.undo_len(), 0, "copy pushes nothing");
@@ -442,10 +442,10 @@ mod tests {
         doc.active_layer_mut()
             .set(1, 1, Cell::new("Z", theme_name(4), None));
         let mut app = App::new(doc, None);
-        app.set_sel(Sel::Set(vec![Ent::Cells {
-            layer: app.doc.active(),
+        app.set_sel(Sel::Cells {
+            canvas: app.active_canvas(),
             cells: vec![(1, 1)],
-        }]));
+        });
         app.cut_selection();
         assert_eq!(app.doc.cell(1, 1), None, "cut removes");
         assert_eq!(app.history.undo_len(), 1);

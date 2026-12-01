@@ -1,5 +1,5 @@
-//! Tools rail: the `Tool`/`Toggle`/`PickerRow`/`LayerHit` enums, paint pots,
-//! outline styles and the tool-switching entry points on `App`.
+//! Tools rail: the `Tool`/`Toggle`/`PickerRow` enums, paint pots, outline
+//! styles and the tool-switching entry points on `App`.
 
 use omaframe::draw;
 
@@ -48,6 +48,7 @@ pub enum Tool {
     Dropper,
     Text,
     Select,
+    Move,
     Pan,
 }
 
@@ -63,6 +64,7 @@ impl Tool {
             Tool::Dropper => "dropper",
             Tool::Text => "text",
             Tool::Select => "select",
+            Tool::Move => "move",
             Tool::Pan => "pan",
         }
     }
@@ -71,9 +73,17 @@ impl Tool {
 
 /// Toggleable rail options. Sharp / Round / Hollow are radio buttons over
 /// the outline style: exactly one is live, and a cycled Heavy/Ascii style
-/// leaves all radios off. Bold/Italic are independent toggles for Text.
+/// leaves all radios off. The shape/characters pairs are radios over how the
+/// Box and Line tools draw (`shape` creates an object, `characters` is the
+/// raster path), `oval` makes the Box tool draw ovals, and Bold/Italic are
+/// independent toggles for Text.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Toggle {
+    BoxShape,
+    BoxChars,
+    Oval,
+    LineShape,
+    LineChars,
     Sharp,
     Round,
     Hollow,
@@ -84,6 +94,11 @@ pub enum Toggle {
 impl Toggle {
     pub fn label(self) -> &'static str {
         match self {
+            Toggle::BoxShape => "box shape",
+            Toggle::BoxChars => "box chars",
+            Toggle::Oval => "oval",
+            Toggle::LineShape => "line shape",
+            Toggle::LineChars => "line chars",
             Toggle::Sharp => "sharp",
             Toggle::Round => "round",
             Toggle::Hollow => "hollow",
@@ -94,6 +109,11 @@ impl Toggle {
 
     pub fn icon(self) -> &'static str {
         match self {
+            Toggle::BoxShape => "\u{F096}",
+            Toggle::BoxChars => "\u{F040}",
+            Toggle::Oval => "O",
+            Toggle::LineShape => "\u{EF0F}",
+            Toggle::LineChars => "\u{F040}",
             Toggle::Sharp => "\u{F067}",
             Toggle::Round => "\u{F1DB}",
             Toggle::Hollow => "\u{F066}",
@@ -102,14 +122,14 @@ impl Toggle {
         }
     }
 
-    /// Outline style this shape radio selects (`None` for the text
+    /// Outline style this shape radio selects (`None` for the text and mode
     /// toggles, which carry no style).
     pub fn box_style(self) -> Option<draw::BoxStyle> {
         match self {
             Toggle::Sharp => Some(draw::BoxStyle::Light),
             Toggle::Round => Some(draw::BoxStyle::Rounded),
             Toggle::Hollow => Some(draw::BoxStyle::Double),
-            Toggle::Bold | Toggle::Italic => None,
+            _ => None,
         }
     }
 }
@@ -123,12 +143,17 @@ pub enum PickerRow {
 
 impl PickerRow {
     /// Rail rows in display order.
-    pub const ROWS: [PickerRow; 19] = [
+    pub const ROWS: [PickerRow; 25] = [
         PickerRow::Tool(Tool::Pencil),
         PickerRow::Tool(Tool::Erase),
         PickerRow::Sep,
         PickerRow::Tool(Tool::Box),
+        PickerRow::Toggle(Toggle::BoxShape),
+        PickerRow::Toggle(Toggle::BoxChars),
+        PickerRow::Toggle(Toggle::Oval),
         PickerRow::Tool(Tool::Line),
+        PickerRow::Toggle(Toggle::LineShape),
+        PickerRow::Toggle(Toggle::LineChars),
         PickerRow::Toggle(Toggle::Sharp),
         PickerRow::Toggle(Toggle::Round),
         PickerRow::Toggle(Toggle::Hollow),
@@ -142,25 +167,20 @@ impl PickerRow {
         PickerRow::Toggle(Toggle::Italic),
         PickerRow::Sep,
         PickerRow::Tool(Tool::Select),
+        PickerRow::Tool(Tool::Move),
         PickerRow::Tool(Tool::Pan),
     ];
-}
-
-/// What a click in the Layers panel hit: the add row, a layer's eye
-/// (visibility), its body (activate / rename), or the red x on the active
-/// row (two-step delete).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum LayerHit {
-    Add,
-    Eye(usize),
-    Body(usize),
-    Delete(usize),
 }
 
 impl App {
     /// Live state of a rail option row (drives its radio/square indicator).
     pub fn toggle_on(&self, tg: Toggle) -> bool {
         match tg {
+            Toggle::BoxShape => self.box_shapes,
+            Toggle::BoxChars => !self.box_shapes,
+            Toggle::Oval => self.oval,
+            Toggle::LineShape => self.line_shapes,
+            Toggle::LineChars => !self.line_shapes,
             Toggle::Sharp => self.box_style == draw::BoxStyle::Light,
             Toggle::Round => self.box_style == draw::BoxStyle::Rounded,
             Toggle::Hollow => self.box_style == draw::BoxStyle::Double,
@@ -170,10 +190,37 @@ impl App {
     }
 
     /// Flip a rail option row. Shape radios set the outline style and pull
-    /// in Box unless Box/Line is already active; Bold/Italic flip their flags
-    /// and pull in Text the same way.
+    /// in Box unless Box/Line is already active; the mode pairs pick the
+    /// drawing kind and pull their tool in; Bold/Italic flip their flags and
+    /// pull in Text the same way.
     pub fn toggle_option(&mut self, tg: Toggle) {
         match tg {
+            Toggle::BoxShape => {
+                self.set_box_shapes(true);
+                self.set_tool(Tool::Box);
+            }
+            Toggle::BoxChars => {
+                self.set_box_shapes(false);
+                self.set_tool(Tool::Box);
+            }
+            Toggle::Oval => {
+                self.oval = !self.oval;
+                self.set_box_shapes(true);
+                self.set_tool(Tool::Box);
+                self.set_status(if self.oval {
+                    "box tool · ovals"
+                } else {
+                    "box tool · rectangles"
+                });
+            }
+            Toggle::LineShape => {
+                self.set_line_shapes(true);
+                self.set_tool(Tool::Line);
+            }
+            Toggle::LineChars => {
+                self.set_line_shapes(false);
+                self.set_tool(Tool::Line);
+            }
             Toggle::Sharp | Toggle::Round | Toggle::Hollow => {
                 if let Some(style) = tg.box_style() {
                     self.set_outline_style(style);
@@ -195,6 +242,26 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Box tool mode: object shapes vs raster characters.
+    pub fn set_box_shapes(&mut self, shapes: bool) {
+        self.box_shapes = shapes;
+        self.set_status(if shapes {
+            "box tool · shape objects"
+        } else {
+            "box tool · characters"
+        });
+    }
+
+    /// Line tool mode: object shapes vs raster characters.
+    pub fn set_line_shapes(&mut self, shapes: bool) {
+        self.line_shapes = shapes;
+        self.set_status(if shapes {
+            "line tool · shape objects"
+        } else {
+            "line tool · characters"
+        });
     }
 
     /// Set the outline style for Box/Line; both the shape radios and the `L`
@@ -282,6 +349,13 @@ impl App {
             self.scratch.clear();
             self.anchor = None;
             self.drawing = false;
+        }
+        // A cell selection and an object selection never share a tool.
+        if matches!(
+            (self.tool, t),
+            (Tool::Select, Tool::Move) | (Tool::Move, Tool::Select)
+        ) {
+            self.clear_selection_state();
         }
         // The selection survives a tool switch; only an in-progress gesture
         // never does.

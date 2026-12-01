@@ -405,7 +405,7 @@ impl App {
         {
             self.dirty = true;
         }
-        self.set_sel(Sel::Set(vec![Ent::Widget { id, rect }]));
+        self.set_sel(Sel::Objects(vec![id]));
         self.set_status(format!("stamped {kind} {}x{}", rect.w, rect.h));
     }
 
@@ -448,45 +448,15 @@ impl App {
         )
     }
 
-    /// Commit a widget resize: the object's rect changes, nothing else. A
-    /// no-op resize must not touch history.
-    pub(super) fn commit_widget_resize(&mut self, id: u32, r: Rect) {
-        let Some(old_rect) = self.doc.node(id).map(|w| w.rect()) else {
-            return;
-        };
-        if r == old_rect {
-            return;
-        }
-        let nodes_before = Some(self.doc.nodes.clone());
-        if let Some(w) = self.doc.node_mut(id) {
-            if let Some(rect) = w.rect_mut() {
-                *rect = Rect::new(r.x, r.y, r.w.max(1), r.h.max(1));
-            }
-        }
-        if self
-            .history
-            .commit_multi(&mut self.doc, &[], self.gesture_sel.clone(), nodes_before)
-        {
-            self.dirty = true;
-        }
-        let Some(rect) = self.doc.node(id).map(|w| w.rect()) else {
-            return;
-        };
-        self.set_sel(Sel::Set(vec![Ent::Widget { id, rect }]));
-        self.set_status(format!("resized {}x{}", rect.w, rect.h));
-    }
-
     /// Bake every selected widget (and its descendants) into its layer and
     /// drop the instances. One undo entry when something changed.
     pub fn flatten_selected_widgets(&mut self) {
         let mut ids: Vec<u32> = self
             .sel
-            .ents()
+            .ids()
             .iter()
-            .filter_map(|e| match e {
-                Ent::Widget { id, .. } => Some(*id),
-                _ => None,
-            })
+            .copied()
+            .filter(|id| self.doc.node(*id).is_some_and(|n| n.is_widget()))
             .collect();
         if ids.is_empty() {
             if let Some(w) = self.widget_at_cursor() {
@@ -518,33 +488,10 @@ impl App {
         self.set_status(format!("flattened {removed} widget(s) into paint"));
     }
 
-    /// Widget id under the cursor, using the select tool's pick order.
+    /// Widget id under the cursor, using the Move tool's pick order.
     fn widget_at_cursor(&self) -> Option<u32> {
-        match super::gesture::pick(
-            &self.doc,
-            SelState::default(),
-            self.cursor,
-            PickMods::default(),
-        ) {
-            Pick::Widget { id, .. } => Some(id),
-            _ => None,
-        }
-    }
-
-    /// Status hint while erasing over widget art: the eraser only touches the
-    /// layer's own cells, so the widget survives by design.
-    pub(super) fn erase_widget_hint(&mut self, x: i32, y: i32) {
-        if widgets::widget_art_at_with(
-            &self.doc,
-            self.style_source(),
-            x,
-            y,
-            Some(self.doc.active()),
-        )
-        .is_some()
-        {
-            self.set_status("widget · click Edit to delete or flatten it");
-        }
+        let id = self.object_at(self.cursor)?;
+        self.doc.node(id).filter(|n| n.is_widget()).map(|n| n.id)
     }
 
     pub fn scroll_widgets(&mut self, dir: i32, visible: usize) {
@@ -593,8 +540,8 @@ mod tests {
             overlays[app.doc.active()].get(0, 0).map(|c| c.ch),
             Some("[".to_string())
         );
-        assert_eq!(app.history.selection().bbox(), Some(wr));
-        assert!(matches!(app.sel.single(), Some(Ent::Widget { .. })));
+        assert_eq!(app.sel.single_object(), Some(app.doc.nodes[0].id));
+        assert_eq!(app.history.selection(), &Sel::Objects(vec![w.id]));
         // A click (no drag) falls back to the catalog default size, and
         // Shift keeps the kind armed.
         let mut app2 = App::new(test_doc(), None);
@@ -620,7 +567,7 @@ mod tests {
     #[test]
     fn widget_resize_moves_rect_without_touching_cells() {
         let mut app = App::new(test_doc(), None);
-        app.set_tool(Tool::Select);
+        app.set_tool(Tool::Move);
         app.arm_widget("button");
         app.start_stamp(0, 0, false);
         app.update_stroke(7, 0, false);

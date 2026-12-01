@@ -16,6 +16,8 @@ pub enum EditItem {
     Export,
     Divider,
     Flatten,
+    ConvertToCharacters,
+    ConvertToShape,
     SaveSelectionAsWidget,
     CycleBoxStyle,
     ToggleArrow,
@@ -26,7 +28,7 @@ pub enum EditItem {
 }
 
 /// Dropdown rows in display order. Render and hit-testing share it.
-pub const EDIT_ITEMS: [EditItem; 17] = [
+pub const EDIT_ITEMS: [EditItem; 19] = [
     EditItem::Undo,
     EditItem::Redo,
     EditItem::Cut,
@@ -37,6 +39,8 @@ pub const EDIT_ITEMS: [EditItem; 17] = [
     EditItem::Export,
     EditItem::Divider,
     EditItem::Flatten,
+    EditItem::ConvertToCharacters,
+    EditItem::ConvertToShape,
     EditItem::SaveSelectionAsWidget,
     EditItem::CycleBoxStyle,
     EditItem::ToggleArrow,
@@ -59,6 +63,8 @@ impl EditItem {
             EditItem::Export => "Export to clipboard",
             EditItem::Divider => "",
             EditItem::Flatten => "Flatten widget",
+            EditItem::ConvertToCharacters => "Convert to characters",
+            EditItem::ConvertToShape => "Convert to shape",
             EditItem::SaveSelectionAsWidget => "Save selection as widget",
             EditItem::CycleBoxStyle => "Cycle box style",
             EditItem::ToggleArrow => "Toggle arrowheads",
@@ -79,6 +85,8 @@ impl EditItem {
             EditItem::Paste => true,
             EditItem::SelectAll => omaframe::model::content_bounds(&app.doc, app.frame).is_some(),
             EditItem::SaveSelectionAsWidget | EditItem::Flatten => !app.sel.is_empty(),
+            EditItem::ConvertToCharacters => !app.sel.ids().is_empty(),
+            EditItem::ConvertToShape => !app.sel.cells().is_empty(),
             EditItem::RenameFile => app.file_path.is_some(),
             EditItem::Divider => false,
             _ => true,
@@ -131,6 +139,8 @@ impl App {
             EditItem::SelectAll => self.select_all(),
             EditItem::Export => self.export_clipboard_text(),
             EditItem::Flatten => self.flatten_selected_widgets(),
+            EditItem::ConvertToCharacters => self.convert_to_characters(),
+            EditItem::ConvertToShape => self.convert_to_shape(),
             EditItem::SaveSelectionAsWidget => self.selection_widget_request(),
             EditItem::CycleBoxStyle => self.cycle_box_style(),
             EditItem::ToggleArrow => self.toggle_arrow(),

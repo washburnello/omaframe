@@ -62,9 +62,9 @@ the same row) opens the folder/file; a single click only selects.
 
 The top border carries `New`, `Save`, `SaveAs`, `Open`, `Edit`, `Settings` and
 `Quit`. Clicking `Edit` opens a dropdown with Undo, Redo, Cut, Copy, Paste,
-Delete, Select all, Export to clipboard, Flatten widget, Save selection as
-widget, Cycle box style, Toggle arrowheads, Swap pots, Toggle preview and
-Update styles. Rows that cannot do anything right now are dimmed. Hover
+Delete, Select all, Export to clipboard, Flatten widget, Convert to
+characters, Convert to shape, Save selection as widget, Cycle box style,
+Toggle arrowheads, Swap pots, Toggle preview and Update styles. Rows that cannot do anything right now are dimmed. Hover
 highlights a row, a click runs it, and a click outside (or `Esc`) closes the
 dropdown.
 
@@ -104,9 +104,9 @@ does.
 On terminals that speak `OSC 22` the mouse pointer gains a shape per region,
 so the affordance is visible before the click: `crosshair` on the canvas for
 the drawing tools, `text` over the Text tool and every field, `move` /
-`grabbing` over a Select-tool pick, the matching resize arrow over a selection
-handle or a panel seam, `pointer` over clickable chrome and scrollbars, and
-`not-allowed` when the Erase tool is over a widget. Everywhere else the
+`grabbing` over a cell run (Select) or an object (Move), the matching resize
+arrow over a selection handle or a panel seam, `pointer` over clickable chrome
+and scrollbars, and `not-allowed` when the Erase tool is over an object. Everywhere else the
 pointer is `default`.
 
 Support is detected once at startup by querying `OSC 22` (a short read before

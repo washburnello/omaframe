@@ -14,7 +14,7 @@ use super::frames::DEFAULT_FPS;
 use super::{
     Body, Cel, Document, FILE_VERSION, Frame, Frames, Interp, Keyframe, Layer, LegacyWidget,
     LineEnd, LoopMode, MIN_FILE_VERSION, ModelError, NamedLayer, Node, PropValue, Rect, Route,
-    Track, Tracks, has_oframe_extension, is_theme_name, looks_like_hex,
+    Side, Track, Tracks, has_oframe_extension, is_theme_name, looks_like_hex,
     sanitize_doc_name, validate_cell_shape,
 };
 use crate::widgets::StyleDef;
@@ -55,11 +55,27 @@ enum FileCels {
     Cells(Vec<FileCell>),
 }
 
-/// Wire point for a line end.
+/// One line end on the wire: `{x, y}` (free) or `{attach, side, offset}`
+/// (bound to an object's side).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum FileEnd {
+    Point(FilePoint),
+    Attached(FileAttach),
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct FilePoint {
     x: i32,
     y: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct FileAttach {
+    attach: u32,
+    side: String,
+    #[serde(default)]
+    offset: i32,
 }
 
 /// One keyframe on the wire.
@@ -99,9 +115,9 @@ struct FileNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     h: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    a: Option<FilePoint>,
+    a: Option<FileEnd>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    b: Option<FilePoint>,
+    b: Option<FileEnd>,
     #[serde(default, skip_serializing_if = "is_false")]
     arrow: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -493,23 +509,23 @@ fn file_body(f: &FileNode) -> Result<Body, ModelError> {
             })
         }
         "line" => {
-            let (Some(a), Some(b)) = (f.a, f.b) else {
+            let (Some(a), Some(b)) = (f.a.as_ref(), f.b.as_ref()) else {
                 return Err(ModelError::BadGeometry(format!(
                     "line node {} needs a and b ends",
                     f.id
                 )));
             };
             let route = match f.route.as_deref() {
-                None => Route::Orthogonal,
+                None => Route::Auto,
                 Some(s) => Route::parse(s).ok_or_else(|| {
                     ModelError::BadGeometry(format!(
-                        "line node {}: bad route {:?} (want orthogonal or straight)",
+                        "line node {}: bad route {:?} (want auto, horizontal or vertical)",
                         f.id, s
                     ))
                 })?,
             };
             Ok(Body::Line {
-                ends: [LineEnd::new(a.x, a.y), LineEnd::new(b.x, b.y)],
+                ends: [file_end(a, f.id)?, file_end(b, f.id)?],
                 arrow: f.arrow,
                 style: shape_style(f.style.as_ref()),
                 route,
@@ -549,15 +565,98 @@ fn file_body(f: &FileNode) -> Result<Body, ModelError> {
     }
 }
 
+/// One wire end → a model end. Attachment targets are validated once the
+/// whole node list is loaded (a target may precede its line in any order).
+fn file_end(f: &FileEnd, line: u32) -> Result<LineEnd, ModelError> {
+    match f {
+        FileEnd::Point(p) => Ok(LineEnd::new(p.x, p.y)),
+        FileEnd::Attached(a) => {
+            let side = Side::parse(&a.side).ok_or_else(|| {
+                ModelError::BadGeometry(format!(
+                    "line node {line}: bad attach side {:?} (want t, r, b or l)",
+                    a.side
+                ))
+            })?;
+            Ok(LineEnd::attached(a.attach, side, a.offset))
+        }
+    }
+}
+
+fn end_to_file(end: &LineEnd) -> FileEnd {
+    match end {
+        LineEnd::Free { x, y } => FileEnd::Point(FilePoint { x: *x, y: *y }),
+        LineEnd::Attached { node, side, offset } => FileEnd::Attached(FileAttach {
+            attach: *node,
+            side: side.as_str().to_string(),
+            offset: *offset,
+        }),
+    }
+}
+
 /// `omarchy` (or absence) is the built-in style; other names are kept as
 /// written so a document can name a style it embeds or will load later.
-fn normalize_style_name(raw: &str) -> String {
-    let raw = raw.trim();
+fn normalize_style_name(raw: &str) -> String {    let raw = raw.trim();
     if raw.is_empty() || raw == crate::widgets::BUILTIN_STYLE {
         crate::widgets::BUILTIN_STYLE.to_string()
     } else {
         raw.to_string()
     }
+}
+
+/// Attached line ends must name an object that exists, is not the line itself
+/// and is not one of its descendants. An end that cannot resolve would render
+/// a line into nowhere, so loading fails loudly (never a silent clamp).
+fn validate_attachments(nodes: &[Node]) -> Result<(), ModelError> {
+    for node in nodes {
+        let Body::Line { ends, .. } = &node.body else {
+            continue;
+        };
+        for end in ends {
+            let Some(target) = end.target() else { continue };
+            if target == node.id {
+                return Err(ModelError::BadGeometry(format!(
+                    "line node {} attaches to itself",
+                    node.id
+                )));
+            }
+            let Some(t) = nodes.iter().find(|n| n.id == target) else {
+                return Err(ModelError::BadGeometry(format!(
+                    "line node {} attaches to missing node {target}",
+                    node.id
+                )));
+            };
+            if descendant_of(nodes, node.id, target) {
+                return Err(ModelError::BadGeometry(format!(
+                    "line node {} attaches to its own descendant {target}",
+                    node.id
+                )));
+            }
+            if t.body.rect().is_none() {
+                return Err(ModelError::BadGeometry(format!(
+                    "line node {} attaches to node {target}, which has no rect",
+                    node.id
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// True when `id` sits below `ancestor` in the parent chain.
+fn descendant_of(nodes: &[Node], ancestor: u32, id: u32) -> bool {
+    let mut cur = nodes.iter().find(|n| n.id == id).and_then(|n| n.parent);
+    let mut guard = 0usize;
+    while let Some(pid) = cur {
+        if pid == ancestor {
+            return true;
+        }
+        guard += 1;
+        if guard > nodes.len() {
+            break;
+        }
+        cur = nodes.iter().find(|n| n.id == pid).and_then(|n| n.parent);
+    }
+    false
 }
 
 fn file_node_to_node(
@@ -800,6 +899,7 @@ fn file_doc_to_document(
             ));
         }
     }
+    validate_attachments(&nodes)?;
     let mut styles = BTreeMap::new();
     let builtin = crate::widgets::builtin_omarchy();
     for (name, def) in &fd.styles {
@@ -872,17 +972,11 @@ fn node_to_file(
             route,
         } => {
             f.node_type = "line".to_string();
-            f.a = Some(FilePoint {
-                x: ends[0].x,
-                y: ends[0].y,
-            });
-            f.b = Some(FilePoint {
-                x: ends[1].x,
-                y: ends[1].y,
-            });
+            f.a = Some(end_to_file(&ends[0]));
+            f.b = Some(end_to_file(&ends[1]));
             f.arrow = *arrow;
             f.style = Some(style.clone());
-            if *route != Route::Orthogonal {
+            if *route != Route::Auto {
                 f.route = Some(route.as_str().to_string());
             }
         }

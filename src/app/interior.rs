@@ -78,19 +78,6 @@ impl App {
         out
     }
 
-    /// One layer's content in document coordinates, seen through the current
-    /// canvas: inside an object, its own layer reads as the interior view.
-    pub fn layer_cells_doc(&self, layer: usize) -> Layer {
-        if self.entered_id().is_some() && layer == self.doc.active() {
-            return self.canvas_cells();
-        }
-        self.doc
-            .layers
-            .get(layer)
-            .map(|nl| nl.cel(self.frame).clone())
-            .unwrap_or_default()
-    }
-
     /// A document-coordinate patch reduced to the current canvas: clipped to
     /// the interior and made local. A layer canvas is unbounded, so the patch
     /// passes through.

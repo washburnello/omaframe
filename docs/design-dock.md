@@ -83,7 +83,10 @@ Notes:
 - Left rail defaults to 17 outer = 15 inner (`LEFT_W_DEFAULT`), matching both
   concept pickers; it can be dragged to 15–40 outer. Tool rows use 4
   pre-label cells (`␣<icon>␣␣`; the two-cell `Tt` Text icon takes one gap
-  cell, so the label still starts at offset 4).
+  cell, so the label still starts at offset 4). Box and Line each own a
+  `shape`/`chars` radio pair under their row, with the `oval` toggle after
+  the Box pair; that makes 25 rows, so the rail scrolls on short terminals
+  (the active row follows the tool).
 - Toggle state indicator sits two cells before the scrollbar column (inner
   offset 13 at the 17-wide default) with one trailing space.
 - Colors rows: radio at x1, then the swatch fills the rest of the content
@@ -105,6 +108,43 @@ Notes:
   off = `dark_foreground`; the arrows stay `foreground`. Below 20 outer cells
   the title falls back to plain `Layers` and the buttons are not drawn (or
   clickable).
+
+### Layers panel tree
+
+- The list is a tree of z-order rows, topmost first: `~add_layer~` and
+  `~add_folder~` action rows, then every layer with its objects nested beneath
+  it by parent link. Siblings read topmost first; the active layer (or, while
+  inside an object, the entered object) is the full-bleed `accent` row, the
+  selected row uses the same block, and a hovered row tints its name `accent`
+  (colour only, never an outline).
+- Row anatomy: expander `▾` expanded / `▸` folded (only when the row has
+  children), eye `F06E`/`F070`, then the layer name, or on an object a kind
+  glyph (folder, box, oval, line, `▦` widget) and the object name. The red
+  `x` sits on the content's last two cells: layers as today (active,
+  unprotected row only), objects on every row. Object `x` deletes the object
+  and its descendants; both use the two-step arm.
+- Indentation is two cells per depth (layers depth 0, their root objects
+  depth 1); past four levels the indent stops and a `›` marks the depth. The
+  scrollbar is the shared persistent bar over the whole row list.
+- Collapsed state belongs to the session (never the file): a folded layer or
+  object hides its subtree, and the fold survives selection and undo.
+- Clicks: a layer row activates that layer and leaves any entered interior; an
+  object row selects it as an object (`Sel::Objects`) and, when it has an
+  interior, enters it so drawing tools target it. A double-click on a name
+  starts the inline rename (layer or object, one undo entry). The eye toggles
+  visibility without an undo entry; the `x` arms, then deletes with one undo
+  entry. `~add_folder~` creates a folder on the active layer, inside the
+  entered object when one is open.
+- Dragging an object row: dropping onto a folder or an object with an
+  interior makes it that object's child; dropping onto any other object row
+  makes it that row's sibling, directly above it in z-order; dropping onto a
+  layer row moves it to that layer at the root. A node can never land inside
+  its own subtree. Runtime rects stay absolute, so reparenting never moves art
+  on screen. One structural undo entry per drop.
+- The title-bar reorder arrows move the selected object among its siblings
+  (keeping its descendants together); with a layer row selected (or nothing
+  selected) they move the active layer in the stack.
+
 - Onion skin (view only, never in the document file, an export, a copy, a
   flatten or a pick): while on, every layer except the active one — and, once
   the document has more than one frame, the previous and next frames under the
@@ -198,12 +238,20 @@ Notes:
 
 - Tools: pencil `F040`, erase `F12D`, box `F096`, line `EF0F`,
   color `EE72`, fill `EE3F`, dropper `F1FB`, text literal `Tt` (not a
-  glyph), select `EFA5`, pan `F256`.
+  glyph), select `EFA5`, move `F047`, pan `F256`.
+- Tool mode rows (radio pairs under Box and Line): shape `F096` / draw
+  `F040` for the Box tool, `EF0F` / `F040` for the Line tool; the oval row
+  uses the literal `O`. Labels name the tool so the pair reads without the
+  glyphs (`box shape`, `box chars`, `line shape`, `line chars`, `oval`).
 - Toggles: round `F1DB`, bold `F49D`, italic `F49F`; state `F49E` on /
-  `F10C` off.
+  `F10C` off. The shape/characters pairs read as radios (`F192` / `F10C`),
+  the oval row as an independent toggle.
 - Layers: eye `F06E` / eye-off `F070`; delete `F52F` (red on accent,
   REVERSED + red spacer block while armed); onion skin `F24D` (clone/ghost
-  copy) in the title bar, `accent` while on and `dark_foreground` while off.
+  copy) in the title bar, `accent` while on and `dark_foreground` while off;
+  tree expanders `▾` expanded / `▸` folded / `›` past the indent cap; object
+  kind glyphs folder (`assets/nerd.txt`), box `F096`, oval `○`, line `EF0F`,
+  widget `▦`.
 - Dialog: folder glyph for dirs + sidebar places (`assets/nerd.txt`,
   `D` fallback); file rows are bare names; `+Folder`, `Cancel`,
   `Open` / `Save` wording in rounded boxes (confirm accent, dark while
@@ -308,26 +356,38 @@ Notes:
   `-empty-` row shows `○` while the bg pot is transparent, blank otherwise.
 - Tool toggles: on/off indicator glyph at inner offset 13 (§3).
 - Active row (tools, layers, tabs, dialog rows): full-bleed accent block,
-  glyphs in `background`; inactive rows are transparent (`foreground`).
-- Selections on canvas are a set of entities: every selected entity's own
-  cells render REVERSED (never one bbox over the whole set). Only a single
-  selected drawn box or widget shows drag handles. Handles are screen-space
-  chrome one cell OUTSIDE the entity's rect: `◆` at each outside corner and
-  `■` at each outside side midpoint, in the `accent` role (accent fg, BOLD);
-  a hovered handle is a solid accent block (`accent` bg, `background` fg).
-  They are overlays: drawn over whatever that cell holds (art included),
-  clipped at the canvas edge, and never committed to the document. A
-  single-row widget (a kind whose default render is one cell tall) offers W/E only;
-  words, lines, loose cells and multi-selections show none (they move from
-  any of their cells). Hit slop is one cell (Chebyshev, exact handle first);
-  the entity's own interior/border cells are never handles.
+  glyphs in `background`; inactive rows are transparent (`foreground`). A
+  hovered Layers row tints its name `accent` instead of drawing anything.
+- The two selection tools never mix:
+  - **Select** selects raw cells of the current canvas (a layer, or the
+    entered interior): a click grabs the run of connected cells under the
+    pointer, a band grabs every cell inside, Shift toggles a run in/out, a
+    drag moves exactly those cells. Every selected cell renders REVERSED.
+    Select never shows handles and never picks words, boxes or objects.
+  - **Move** selects objects by id: the deepest node under the pointer
+    (box/oval/line/widget art or interior area), topmost in z-order,
+    Shift toggles objects, a band from empty space takes objects fully
+    inside. Every selected object's own art cells render REVERSED.
+- Handles (Move only, exactly one object selected) are screen-space chrome:
+  a box/oval/widget shows `◆` at each outside corner and `■` at each outside
+  side midpoint (`accent` fg, BOLD); a line shows `◆` on its two resolved
+  ends instead of a rect. A hovered handle is a solid accent block (`accent`
+  bg, `background` fg). They are overlays: drawn over whatever that cell
+  holds, clipped at the canvas edge, never committed to the document. A
+  single-row widget (a kind whose default render is one cell tall) offers
+  W/E only; multi-object selections show none (they move from any selected
+  cell). Hit slop is one cell (Chebyshev, exact handle first); an object's
+  own rect cells are never handles.
   The live rubber-band outline is accent fg + UNDERLINED on its border cells,
   not a filled rect. The cursor cell composes (never hides a selection); a
   copy flash adds BOLD to the selected cells.
-- Select hover (Select tool only): the picked entity's own glyphs are tinted
-  accent fg + BOLD — no underline, outline or inversion; inside a live
-  selection hover only adds BOLD. A picked handle is a solid accent block
-  (`accent` background, `background` foreground).
+- Hover tint (both selection tools): the cells a press would grab are tinted
+  accent fg + BOLD — no underline, outline, dash or inversion. Select tints
+  the cell run (or the live cell selection); Move tints the object's own
+  glyphs, its interior contents and children (no outlines), and the whole
+  selection when the pointer is over a handle or inside a multi-selection.
+  Inside a live selection hover only adds BOLD. A picked handle is a solid
+  accent block (`accent` background, `background` foreground).
 - Armed delete: the `x` renders REVERSED and the spacer right of it lights
   red-on-accent, so the two cells read as one lit button (3 s timeout).
 - Dirty File/Save `*`: red, BOLD.
@@ -386,9 +446,10 @@ Notes:
   rows are `dark_foreground`; dividers are `├`/`┤` yellow ends over a
   `selection` run. A click outside the popup closes it; `Esc` closes it.
   Items: Undo, Redo, Cut, Copy, Paste, Delete, Select all, Export to
-  clipboard, divider, Flatten widget, Save selection as widget, Cycle box
-  style, Toggle arrowheads, Swap pots, Toggle preview light/dark, Update
-  styles from library, Rename file on disk…
+  clipboard, divider, Flatten widget, Convert to characters, Convert to
+  shape, Save selection as widget, Cycle box style, Toggle arrowheads,
+  Swap pots, Toggle preview light/dark, Update styles from library, Rename
+  file on disk…
 - Settings: the button toggles the canvas-replacing panel of §13 and reads
   active (`accent`) while it is open; the panel's own ` close ` word and `Esc`
   close it too.
@@ -424,12 +485,14 @@ Notes:
   is reserved for failures (save/load/export, clipboard). The event loop
   expires info messages on its 250 ms tick. Keys only dismiss errors while a
   field has focus.
-- Hover hints: on the Select tool, when no message is live and no
-  modal/overlay is open, the line carries the hover pick — `Box 9×5 · drag`,
-  `Word · drag`, `Line tip · drag to reshape`, `Widget button 8×1 · drag`,
-  `Line · drag`, `Handle · drag to resize`, `Selection 4×3 · drag`.
-  Nothing shows when nothing is hovered. A draggable panel border takes
-  precedence for any tool and shows `drag to resize · double-click resets`.
+- Hover hints: on the Select and Move tools, when no message is live and no
+  modal/overlay is open, the line carries the hover pick —
+  `box 9×5 · drag`, `oval 4×3 · drag`, `line · drag`,
+  `Widget button 8×1 · drag`, `handle · drag to resize`,
+  `line end · drag to attach or detach`, `12 cells · drag`,
+  `2 objects · drag`. Nothing shows when nothing is hovered. A draggable
+  panel border takes precedence for any tool and shows
+  `drag to resize · double-click resets`.
 - Inside an object's interior the idle hint is
   `inside <name> · Esc or click the breadcrumb to exit` (also what a press
   outside the interior reports). A hover pick still wins while one is live;
@@ -786,9 +849,10 @@ terminals (`xterm-kitty` / `KITTY_WINDOW_ID`, Ghostty, `foot*`, WezTerm,
 |---|---|
 | Canvas, Pencil/Erase/Box/Line/Color/Fill/Dropper | `crosshair` |
 | Canvas, Text tool | `text` |
-| Canvas, Select tool over a pickable entity / inside the selection | `move` (`grabbing` while the drag is live) |
-| Canvas, Select tool over a resize handle | `nwse-resize` / `nesw-resize` / `ew-resize` / `ns-resize` by handle |
-| Canvas, Erase tool over a widget | `not-allowed` |
+| Canvas, Select tool over a cell run / inside the cell selection | `move` (`grabbing` while the drag is live) |
+| Canvas, Move tool over an object / inside the object selection | `move` (`grabbing` while the drag is live) |
+| Canvas, Move tool over a resize or line-end handle | `nwse-resize` / `nesw-resize` / `ew-resize` / `ns-resize` by handle |
+| Canvas, Erase tool over an object | `not-allowed` |
 | Panel seams (horizontal seams / column edges) | `ns-resize` / `ew-resize` |
 | Clickable chrome (menu, Edit rows, tools, palette cells/tabs/stepper, swatches, layers rows/buttons, widget cards, builder buttons, buttons, scrollbar arrows/thumbs, Settings rows/sections/close) | `pointer` |
 | Text fields (File row name/folder, dialog path and New Folder row, palette and Widgets searches, inspector text/int edits, Settings number rows, layer rename, style/builder name fields) | `text` |

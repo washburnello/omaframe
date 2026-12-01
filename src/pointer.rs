@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use ratatui::layout::Rect;
 
-use crate::app::{App, Handle, InspRow, LayerHit, Pick, Tool};
+use crate::app::{App, Handle, InspRow, Pick, Tool, TreeHit};
 use crate::options::{Options, PointerMode, RowKind};
 use crate::ui::{self, LayoutAreas};
 
@@ -553,10 +553,14 @@ fn inspector_shape(row: &InspRow) -> Shape {
 fn layers_hit(app: &App, areas: &LayoutAreas, col: u16, row: u16) -> Option<Shape> {
     let n = app.doc.layers.len();
     let content_w = ui::layers_content_w(areas, n);
-    let hit = ui::hit_layers(areas, n, content_w, app.layers_scroll, col, row)?;
-    let renaming = app.renaming_layer.as_ref().map(|(idx, _)| *idx);
+    let hit = ui::hit_layer_panel(areas, app, content_w, col, row)?;
+    let renaming_layer = app.renaming_layer.as_ref().map(|(idx, _)| *idx);
+    let renaming_node = app.renaming_node.as_ref().map(|(id, _)| *id);
     Some(match hit {
-        LayerHit::Body(idx) if renaming == Some(idx) => Shape::Text,
+        TreeHit::NameLayer(idx) | TreeHit::BodyLayer(idx) if renaming_layer == Some(idx) => {
+            Shape::Text
+        }
+        TreeHit::NameNode(id) | TreeHit::BodyNode(id) if renaming_node == Some(id) => Shape::Text,
         _ => Shape::Pointer,
     })
 }
@@ -564,8 +568,9 @@ fn layers_hit(app: &App, areas: &LayoutAreas, col: u16, row: u16) -> Option<Shap
 fn canvas_shape(app: &App, pos: (i32, i32)) -> Shape {
     match app.tool {
         Tool::Select => select_shape(app, pos),
+        Tool::Move => move_shape(app, pos),
         Tool::Erase => {
-            if widget_at(app, pos) {
+            if app.object_at(pos).is_some() {
                 Shape::NotAllowed
             } else {
                 Shape::Crosshair
@@ -579,37 +584,57 @@ fn canvas_shape(app: &App, pos: (i32, i32)) -> Shape {
     }
 }
 
+/// Select works on cells: a run or the live cell selection drags, empty
+/// space bands.
 fn select_shape(app: &App, pos: (i32, i32)) -> Shape {
-    let Some((cell, pick)) = app.hover.as_ref() else {
+    let Some(hover) = app.hover.as_ref() else {
         return Shape::Default;
     };
-    if *cell != pos {
+    if hover.cell != pos {
         return Shape::Default;
     }
-    match pick {
-        Pick::Handle(h) => handle_shape(*h),
-        Pick::Empty => Shape::Default,
-        _ if app.is_drawing() => Shape::Grabbing,
-        _ => Shape::Move,
+    match hover.pick {
+        Pick::Handle(h) => handle_shape(h),
+        Pick::CellRun(_) | Pick::InsideSelection => {
+            if app.is_drawing() {
+                Shape::Grabbing
+            } else {
+                Shape::Move
+            }
+        }
+        Pick::Object(_) | Pick::Empty => Shape::Default,
+    }
+}
+
+/// Move works on objects: an object or the selection drags, handles resize or
+/// drag a line end.
+fn move_shape(app: &App, pos: (i32, i32)) -> Shape {
+    let Some(hover) = app.hover.as_ref() else {
+        return Shape::Default;
+    };
+    if hover.cell != pos {
+        return Shape::Default;
+    }
+    match hover.pick {
+        Pick::Handle(h) => handle_shape(h),
+        Pick::Object(_) | Pick::InsideSelection => {
+            if app.is_drawing() {
+                Shape::Grabbing
+            } else {
+                Shape::Move
+            }
+        }
+        Pick::CellRun(_) | Pick::Empty => Shape::Default,
     }
 }
 
 fn handle_shape(h: Handle) -> Shape {
     match h {
-        Handle::NW | Handle::SE => Shape::NwseResize,
+        Handle::NW | Handle::SE | Handle::EndA | Handle::EndB => Shape::NwseResize,
         Handle::NE | Handle::SW => Shape::NeswResize,
         Handle::N | Handle::S => Shape::NsResize,
         Handle::E | Handle::W => Shape::EwResize,
     }
-}
-
-fn widget_at(app: &App, pos: (i32, i32)) -> bool {
-    app.doc.nodes.iter().any(|n| {
-        n.is_widget()
-            && n.visible
-            && n.rect().contains(pos.0, pos.1)
-            && app.doc.layers.get(n.layer).is_some_and(|l| l.visible)
-    })
 }
 
 fn on_bar(rect: Rect, col: u16, row: u16) -> bool {

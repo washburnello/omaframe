@@ -1,10 +1,11 @@
 # omaframe tools — algorithm notes
 
 How the shipped tools rasterize, snap and commit. The tool list is
-`Tool` in `src/app.rs`; rasterizers live in `src/draw.rs`, entity
-detection in `src/entity.rs`, and per-tool gesture state in `src/app.rs`.
-Shape nodes draw through the same rasterizers in `src/render.rs` (§9.1): a
-file can carry boxes, ovals and lines before any tool creates them.
+`Tool` in `src/app/tools.rs`; rasterizers live in `src/draw.rs`, entity
+detection in `src/entity.rs`, and per-tool gesture state in
+`src/app/gesture.rs`. Shape nodes draw through the same rasterizers in
+`src/render.rs` (§9.1): a file can carry boxes, ovals and lines before any
+tool creates them.
 
 ## 0. Cross-tool contract
 
@@ -20,9 +21,14 @@ Every drawing tool follows the same protocol:
   (a 1×1 box, an unmoved drag, an Esc cancel). Any commit clears redo.
 - The undo stack is capped at 50 entries (`MAX_UNDO`); older entries drop.
 - All drawing, erasing and snapping act on the **active canvas only**: the
-  active layer, or — while inside an object — that object's interior (§14).
-  Selection moves are the exception and may touch several layers (§7.6).
-  Compose preview always shows the full visible stack.
+  active layer, or — while inside an object — that object's interior.
+  Cell moves stay on that canvas too (§7.6). Compose preview always shows
+  the full visible stack.
+- Box and Line draw **shape objects** by default and raster patches in
+  `characters` mode (the per-tool rail radio). A shape gesture creates one
+  node and commits it with a `nodes_before` snapshot; a characters gesture
+  commits the cell patch as above. Object moves, resizes and conversions
+  likewise commit with the node snapshot, one entry per gesture.
 - Coordinates are `(i32, i32)` document cells with y growing downward.
   Negative and off-grid coordinates are legal; the viewport clips at render.
   Tools never clamp to `Document.grid`.
@@ -49,13 +55,23 @@ Every drawing tool follows the same protocol:
   drag, and the whole drag is one undo entry.
 - Commit runs the snap pass over the patch, so a junction whose stem was
   erased downgrades (`┼` → `┬`/`┴`/`├`/`┤`, and so on).
-- Erasing a widget's art does nothing to the object; the status line says
-  `widget · select and Delete, or flatten`.
+- Erasing over an object's art does nothing to the object; the status line
+  says `object · Edit ▸ Delete or Convert to characters`. Objects live in the
+  node list, never in layer cells.
 - Lower layers show through the deleted cell; erasing only ever touches the
   active layer.
 
-## 3. Box
+## 3. Box / Oval
 
+The Box tool's default `shape` mode creates one `Body::Box` (or
+`Body::Oval` with the `oval` toggle) node on the active layer, or as a child
+of the entered object, named `box 1`, `oval 2`, … The live preview is the
+exact art the node will draw; the style comes from the sharp/round/hollow
+radios (or a cycled heavy/ascii style) and is stored as the node's `style`
+string. A 1×1 drag and an empty rect create nothing. `Shift` or a
+right-button drag constrains it to a square. One node, one undo entry.
+
+In `characters` mode the tool rasterizes the outline into the layer instead.
 `draw_box` normalizes the anchor/cursor rect (`left/right/top/bottom`), then:
 
 1. When `w > 1`, fill the top and bottom rows with the horizontal edge
@@ -90,6 +106,15 @@ the anchor, which stays fixed.
 After rasterizing, the patch is tinted with the pots and snapped (§9).
 
 ## 4. Line / Arrow
+
+The Line tool's default `shape` mode creates one `Body::Line` node with two
+ends, the arrowheads state (Edit ▸ Toggle arrowheads), the current outline
+style and an `Auto` route (Shift / right-button sets `HorizontalFirst`). An
+end that starts or ends on (or one cell outside) a box/oval/widget edge is
+created attached to that side (§7.8); everything else is a free cell. A
+zero-length drag creates nothing. One node, one undo entry.
+
+In `characters` mode the tool rasterizes the run into the layer instead.
 
 ### 4.1 Geometry
 
@@ -137,6 +162,17 @@ Junction tables know the light set only, so any snapped junctions stay light.
 
 The finished patch is tinted with the pots and snapped (§9).
 
+A line node resolves both ends against the document at render time
+(`src/render.rs::line_layer`), so an attached end follows its target. The
+path is built from orthogonal waypoints: one attached end turns its first (or
+last) leg perpendicular to that side; two ends attached on parallel sides
+route as a three-leg Z (mid-axis), so both ends still meet their side
+head-on; `HorizontalFirst`/`VerticalFirst` pin the free/mixed elbow. An
+attached far end points its arrowhead back at the target. The junction pass
+(§9.1) joins the touched border cell (`├ ┤ ┬ ┴`), and a styled neighbour
+(rounded corner, heavy run, arrow) keeps its arm instead of being normalized
+away, which is what makes a connector read as attached.
+
 ## 5. Text
 
 An overwrite session, not a text object.
@@ -177,202 +213,164 @@ An overwrite session, not a text object.
   primary click copies the composed cell's foreground into the fg pot; a
   secondary click copies its background into the bg pot.
 
-## 7. Select
+## 7. Select and Move
 
-One tool, `s`. The live selection is a **set of entities**, not a cell bag:
-`Sel::Set(Vec<Ent>)` with one variant per entity kind —
+Two separate tools, two separate selection kinds:
 
-| Ent | Meaning |
-|---|---|
-| `Box { layer, rect }` | a detected drawn box: border + interior cells |
-| `Word { layer, rect }` | a maximal horizontal text run |
-| `Line { layer, cells }` | a whole polyline: runs, bends, junctions, stubs |
-| `Widget { id, rect }` | a live widget object by stable id; its art is rendered, not stored |
-| `Cells { layer, cells }` | loose raw art owned by no entity |
+```rust
+enum Sel {
+    None,
+    Cells { canvas: CanvasId, cells: Vec<(i32, i32)> }, // Select
+    Objects(Vec<u32>),                                  // Move
+}
+```
 
-`src/model.rs` owns `Sel`/`Ent` because undo snapshots the selection; `App::sel`
-is the only live copy and `History` mirrors it on every change. History can
-still store a selection in an undo entry, but it is the same `Sel` value, so
-undo/redo can never widen a set into "everything in the bbox".
+`src/model/mod.rs` owns `Sel` because undo snapshots it; `App::sel` is the
+only live copy and `History` mirrors it on every change. `CanvasId` names the
+canvas a cell selection belongs to, so an interior that vanished can drop it.
+Entity detection (`src/entity.rs`) is used only by Convert to shape (§7.7),
+never by a pick.
 
-Picking is one pure function — `pick(doc, sel_state, cell, mods) -> Pick` in
-`src/app/gesture.rs` — shared by the press dispatcher and the hover preview,
-so the preview and the action cannot disagree. Detection is re-run on every
-press and hover cell, so undo/redo can never strand a drag on a vanished
-entity.
+### 7.1 Select (cells)
 
-### 7.1 Press semantics
+Select is the manual cell tool. Every gesture acts on the **current canvas**
+only: the active layer, or the entered object's interior.
 
-1. **Handle** — only a single selected `Box` or `Widget` offers handles (a set
-   has none; words, lines and loose cells move from any of their cells).
-   Handles are one cell outside the entity's rect (corners + side midpoints)
-   and hit-test with one cell of slop, never stealing the entity's own
-   interior or border cells; a press on the body still moves. Widgets resize
-   by corners and edges within `widgets::min_size` (a single-row kind resizes
-   horizontally only). A box resize rebakes its outline in the box's own
-   glyph classes, reflows attached connectors and stops at its interior
-   content (§7.10).
-2. **Alt inside the selection bbox** — grabs and moves the whole set,
-   whatever is underneath.
-3. **Shift-click an entity** — toggles that entity in or out of the set (box,
-   word, whole polyline, widget). It never starts a move. Shift on empty space
-   starts an adding rubber band instead.
-4. **Plain click an entity** — replaces the selection with that entity and
-   starts its move drag.
-5. **Plain click empty space** — starts a rubber band; a click without a drag
-   clears the selection.
+1. A click on painted cells grabs the **run** — the 4-way connected set of
+   non-transparent cells under the pointer on that canvas, capped at
+   `MAX_RUN_CELLS` (1000). Empty in, nothing out.
+2. A plain band from empty space selects every painted cell inside it.
+3. A press on a selected cell (with no movement) keeps the selection; a drag
+   moves exactly those cells. A press on a cell that is not selected replaces
+   the selection with its run and drags it.
+4. Shift-click toggles the run under the pointer in or out of the selection;
+   Shift-marquee unions into the selection captured at press.
+5. There are no handles and no entity picks: a word is just its cells, a box
+   is just its border and interior cells.
 
-### 7.2 Pick priority
+`Select all` (Edit menu) takes every painted cell of the current canvas.
 
-1. **Widget** body: the innermost widget object under the pointer on a visible
-   layer (deepest child in the parent chain, newest on a tie). Widget art is
-   derived, so it is never re-detected as a word, box or line.
-2. **Line tip**: a `─`, `│` or arrow head that connects to a body on exactly
-   one side; dragging reshapes the last segment from the traced anchor.
-3. **Box**: the smallest box enclosing the seed (border or interior) over
-   light, heavy, double, rounded and ASCII outlines. A snapped junction or an
-   arrow on the perimeter still verifies, so a corner or junction on a box's
-   border picks the box.
-4. **Word**: a maximal horizontal run of text characters. Stepping follows
-   display width, so `日本語` picks as one word.
-5. **Line**: the whole connected polyline through the seed — straight runs,
-   bends, junctions, arrows and perpendicular stubs — with detected box
-   footprints blocked so a connector stops at the box it attaches to. A corner
-   or junction therefore moves its entire line, not one straight leg.
-6. **Empty**: rubber-band select.
+### 7.2 Move (objects)
 
-Every visible layer is searched topmost first (render order). A pick switches
-the **active layer** to the picked entity's layer: painting still targets the
-active layer. Switching tools or clicking a palette swatch never clears the
-selection; only Esc, a new pick, a layer add/delete or a reorder does.
+Move is exclusively about objects — boxes, ovals, lines, widgets and a
+folder's contents. Folders carry no art and are never picked; a child answers
+for itself.
 
-### 7.3 Rubber band and select all
+1. **Pick** = the deepest visible node under the pointer on a visible layer,
+   topmost in z-order on a tie. A box/oval/widget answers anywhere inside its
+   rect (art or interior area); a line answers on its drawn cells. Inside an
+   entered interior only that object's descendants answer.
+2. A press on an unselected object replaces the object selection with it and
+   starts a move; a press on a selected object drags the whole selection.
+   Shift-click toggles an object in or out (no drag).
+3. A plain band from empty space selects every object **fully inside** it;
+   Shift-marquee unions.
+4. Double-click an object with an interior enters it (the P3 enter). A press
+   outside the entered interior is inert and reports the interior hint.
+5. A drag translates the selection's whole families — rects and free line
+   ends — and its interiors/children follow, since an object's interior is
+   local to it. One gesture is one undo entry, stored as a `nodes_before`
+   snapshot; the node list is re-applied from that snapshot on every update,
+   so the preview is the real render.
+6. `Delete` (Edit menu) removes the selected objects with their descendants;
+   a line end attached to a removed node falls free at the cell it resolved
+   to. Lines *inside* the removed family go with it.
 
-A band selects every entity **fully inside** it (widgets, boxes, words and
-whole polylines by their cell extent) and then the loose cells inside it that
-belong to no entity, grouped per layer. Cells of an entity that only partially
-overlaps the band belong to that entity and are not selected as loose art.
-`Shift`-drag unions the band result into the selection captured at press.
+### 7.3 Handles and resize (Move)
 
-The Edit menu's `Select all` selects every entity on the visible layers plus
-loose cells, using the union of content bounds and widget rects as the band.
+Exactly one selected object shows handles. A box, oval or widget shows `◆`
+one cell outside each corner and `■` one cell outside each side midpoint; a
+line shows `◆` on its two resolved ends instead of a rect. Hit-testing is
+Chebyshev distance ≤ 1 (exact handle first, nearest otherwise), and a cell
+inside the object's rect is never a handle.
 
-### 7.4 Selection rendering
+- Rect handles resize with the opposite corner/edge fixed, clamped to the
+  object's minimum (box/oval 2×2, widgets by `widgets::min_size`); `Shift`
+  square-constrains corners. A single-row widget kind locks the vertical
+  axis.
+- A resize from a W/N edge translates the object's descendants by the origin
+  delta, so contents move with that edge (an interior is local and follows
+  its object already). The node list is re-applied from the press snapshot on
+  every update; release commits one `nodes_before` entry (an unchanged rect
+  commits nothing).
+- A line-end handle drags that end. Releasing on (or one cell outside) a
+  box/oval/widget edge attaches it (`Attached { node, side, offset }`);
+  releasing anywhere else leaves it free at the cursor.
+- No handle ever sits on, or commits to, the object's own cells.
 
-Each selected entity's own cells render REVERSED (the selection role); a set
-is highlighted entity by entity, never as one bbox. The live rubber band is a
-faint accent underline on its border cells. Only a single box/widget shows
-handles: `◆` at each outside corner and `■` at each outside side midpoint in
-accent (BOLD), drawn as an overlay one cell outside the entity (clipped at the
-canvas edge, never committed). A hovered handle is a solid accent block. The
-cursor cell composes so a selection never disappears under it; a live copy
-flash adds BOLD.
+### 7.4 Selection rendering and hover
+
+Every selected cell renders REVERSED; object selections resolve their own
+rendered art and reverse exactly those cells (never a bbox). The rubber band
+is a faint accent underline on its border cells.
+
+Hover tints the cells a press would grab — accent fg + BOLD, no underline,
+outline, dash or inversion: Select tints the run under the pointer, Move
+tints the object's own glyphs plus its interior contents and children (the
+whole selection while the pointer is over a handle or a multi-selection). A
+hovered handle is a solid accent block. The hover is memoized on the document
+generation, cell, tool and selection epoch, and freezes while a drag is in
+flight.
+
+`s.move_hover_pick` resolves a press and the hover with the same value
+(handle → object → inside selection → empty), so preview and action cannot
+disagree.
 
 ### 7.5 Copy, cut, delete
 
-The Edit menu's `Copy`, `Cut` and `Delete` resolve the set to **exactly its
-entities' cells** — box border + interior, word cells, polyline cells, widget art
-(rendered, not stored), loose cells. Copy lays those cells out in their bbox
-with gaps for positions that belong to no selected entity, so pasting cannot
-duplicate unselected content (A M B with A and B selected pastes A and B, no
-M). Cut is exact copy plus the exact delete. Delete removes selected widget
-objects (family included) and builds one patch per touched layer for the other
-entities, snaps each, and commits a single undo entry. A selection with no
-resolved cells deletes nothing; with no selection Delete removes one cell at
-the cursor.
+`Copy`/`Cut`/`Delete` act on exactly the selected cells. For a cell selection
+that is the canvas's own paint at those positions; for an object selection
+it is the objects' rendered art (interiors and children included). Copy lays
+the cells out in their bbox with gaps, so pasting cannot duplicate unselected
+content. Cut is copy plus the exact delete. Delete on a cell selection erases
+those cells on their canvas; on an object selection it removes the objects
+and their descendants. No selection → Delete removes one cell at the cursor.
 
-### 7.6 Moves
+### 7.6 Moving cells
 
-One gesture is one undo entry, even when it spans layers: the entry holds a
-per-layer inverse diff list. The planner builds one patch per touched layer:
+A cell move builds one canvas patch: every selected cell is erased at its
+origin and painted translated, then the patch snaps against the canvas. The
+moved cells stay selected at their landing positions and the press-time
+selection is stored in the undo entry. A moved cell overwrites whatever was
+at the destination, exactly like painting it there.
 
-1. Erase every selected cell at its origin and paint it translated. Paints are
-   applied last, so moved content wins over connectors and the vacated space.
-2. Each selected box carries its connectors: every traced attachment is
-   redrawn from the box's new border anchor to its far end. A connector whose
-   own cells are selected (a selected line between two selected boxes) is not
-   reflowed; it simply moves with the set. A connector whose far end is another
-   selected box is redrawn to that box's moved far cell.
-3. A selected polyline moves as a whole. An endpoint that touched an
-   unselected box gets a connector redrawn from that box to the moved endpoint,
-   so it stays attached instead of floating.
-4. Widget objects translate their rects (the whole family for a selected
-   parent) with no cell patches at all.
+Dragging past a canvas edge clamps the pointer cell to that edge and scrolls
+the viewport one cell per drag event, so a move or band keeps updating
+outside the visible rectangle.
 
-Every touched layer is then snapped against the pre-move document. The patch
-contains both the vacated and the landed cells, so the two-pass one-ring snap
-unsnaps the old perimeter and re-junctions the new one; carried `├`/`┼`
-glyphs normalize to the branches that actually exist. The preview is the same
-snapped patch merged bottom-up, so drop paints exactly what the ghost showed.
+### 7.7 Convert
 
-The selection translates with the content (a box/word rect, polyline cells,
-widget rect) and the gesture-start set is stored in the undo entry; undo
-restores that set, redo restores the moved set.
+The Edit menu carries both directions; nothing converts automatically and
+old files stay characters until one is run.
 
-### 7.7 Line-tip reshape
+- **Convert to characters** (object selection): the selected objects and
+  their families are rendered into their layer's paint (interiors and
+  children included, junctions resolved), the nodes are dropped and any line
+  end attached to a dropped node falls free at its last position. One undo
+  entry (cell patches + `nodes_before`).
+- **Convert to shape** (cell selection on the current canvas): every selected
+  run is scanned with `entity::find_box` / `entity::trace_line_entity`. A
+  verified box whose whole perimeter is selected becomes a `Box` node: its
+  border leaves the paint and its interior characters move into the node's
+  interior cel (local coordinates). A line trace left outside every box
+  becomes a `Line` node (ends at the trace's farthest pair, arrow on the tip
+  that carried one), its cells leaving the paint. A line end that touched a
+  box edge is created attached. One undo entry; status
+  `convert · no box or line in the selection` when nothing is detected.
 
-The tip plus the walk to the first bend is erased, and a new line is drawn
-from the anchor to the cursor with vertical-first bending. An arrowhead is
-re-pointed along the drawn approach. Releasing on the original cell commits
-nothing.
+### 7.8 Attachments
 
-### 7.8 Dragging past the canvas
-
-A live drag past a canvas edge clamps the pointer cell to that edge and
-scrolls the viewport one cell per drag event in the overshoot direction, so a
-move or rubber band keeps updating outside the visible rectangle.
-
-### 7.9 Hover preview
-
-Select tool only. The hover is memoized on the document generation, the cell,
-the modifiers and the selection state (handle rect + bbox); a box-border pick
-costs ~100–500 µs, so a stale-key check is the whole optimisation. It freezes
-while a drag is in flight and is recomputed on pointer moves, tool changes, selection changes, layer visibility, undo/redo and
-document edits.
-
-Rendering: the picked entity's glyphs are tinted `accent` + BOLD (no underline,
-no inversion); a picked handle is a solid accent block at the handle's own
-outside cell. Inside a live selection hover only adds BOLD.
-The status line shows a short hint (`Box 9×5 · drag`, `Word · drag`,
-`Line · drag`, `Line tip · drag to reshape`, `Widget button 8×1 · drag`, …).
-
-### 7.10 Handles and resize
-
-Handle geometry: one cell outside each corner and side midpoint of a single
-selected drawn box or widget. Corners (`◆`) and edges (`■`) are always
-distinct; a single-axis entity offers just the two edge midpoints (a
-single-row widget kind → W/E). Hit-testing is Chebyshev distance ≤ 1, exact
-handle first, nearest otherwise; a cell inside the entity is never a handle,
-so its own body keeps the move grab. `pick` returns `Pick::Handle` for both
-hover and press, so they cannot disagree.
-
-Press/release:
-- A press on a handle starts a resize with the opposite corner/edge fixed;
-  `Shift` square-constrains corners (edge handles move one axis only). The
-  drag uses the pointer DELTA from the press cell (edge = pointer − press−edge
-  offset), so the handle's outside offset and any slop never enlarge the jump:
-  pressing E at `right + 1` and dragging +3 grows the width by exactly 3, and
-  a press with no movement leaves the rect unchanged.
-- Drawn-box minimum is 2×2 so the rebaked outline keeps its corners. The
-  outline keeps each side's glyph class from the old perimeter (light, heavy,
-  double, rounded, ASCII; mixed/mis-matched corners fall back to light or
-  ASCII) and re-runs the snap pass, so a junction that had an attached
-  connector stays a junction after the edge moves. Words and interior content
-  are never erased and are never overwritten by the new border.
-- A box shrink clamps at the bounding box of its interior content plus one
-  cell on each side, so the border can never land on (or orphan) the text it
-  frames; the status line says `resize · stops at interior content` while
-  clamped.
-- Attached connectors reflow exactly as in a move: the old run is erased and
-  redrawn from one cell outside the new perimeter anchor (clamped into that
-  side's span) to its fixed far end; the new footprint is blocked and a far
-  arrow is re-pointed.
-- Widgets resize by corners and edges within `widgets::min_size`; a kind whose
-  default render is one row locks the vertical axis. Only the object's rect
-  changes (a parent's frame re-renders; children keep absolute rects), and the
-  live preview is the derived overlay at the new rect.
-- One gesture is one undo entry (unchanged release → none); the selection
-  follows the new rect.
+`LineEnd` is `Free { x, y }` or `Attached { node, side, offset }` (§ model-api).
+The shape Line tool attaches an end whose stroke starts or ends on (or one
+cell outside) a box/oval/widget edge; an end dragged onto an edge attaches,
+an end dragged off detaches. The stored end is the *side plus offset*; the
+drawn cell is one cell outside that border, resolved at render time, so moving
+or resizing the target re-routes the line. The renderer turns the elbow along
+the attached side's perpendicular (`Route::Auto`), routes a three-leg Z when
+both ends sit on parallel sides, or pins the first axis with
+`HorizontalFirst`/`VerticalFirst`, and puts an arrowhead pointing back at the
+target when the far end is attached. The existing junction pass binds the
+touched border cell with `├ ┤ ┬ ┴`, so a connector reads as a branch of its box.
 
 ## 8. Pan
 

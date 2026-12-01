@@ -9,7 +9,7 @@ use ratatui::layout::Rect;
 use omaframe::model::PaintColor;
 use omaframe::theme;
 
-use crate::app::{self, App, LayerHit, PickerRow, Tool};
+use crate::app::{self, App, PickerRow, Tool};
 use crate::ui::{self, LayoutAreas};
 
 use super::dialogs::handle_modal_mouse;
@@ -118,7 +118,7 @@ fn check_scroll_thumbs(
     if let Some(d) = grab(
         app::ScrollBar::Layers,
         areas.layer_rows,
-        1 + app.doc.layers.len(),
+        app.layer_panel_rows().len(),
         app.layers_scroll,
     ) {
         return Some(d);
@@ -159,7 +159,7 @@ fn apply_scroll_drag(app: &mut App, areas: &LayoutAreas, row: u16) {
     let (total, rect) = match drag.kind {
         app::ScrollBar::Colors => (ui::colors_total_rows(), areas.colors),
         app::ScrollBar::Palette => (palette_rows, areas.palette_grid),
-        app::ScrollBar::Layers => (1 + app.doc.layers.len(), areas.layer_rows),
+        app::ScrollBar::Layers => (app.layer_panel_rows().len(), areas.layer_rows),
         app::ScrollBar::Builder => {
             let (rect, total, _) = ui::builder_bar(areas, app);
             (total, rect)
@@ -242,7 +242,10 @@ pub(crate) fn handle_mouse(
             handle_left_down(app, areas, &groups, col, row, shift, alt)
         }
         MouseEventKind::Drag(MouseButton::Left) => {
-            if app.resize_drag.is_some() {
+            if app.layer_drag.is_some() {
+                app.layer_hover =
+                    ui::layer_row_at(areas, app, col, row).and_then(|r| r.tree_row());
+            } else if app.resize_drag.is_some() {
                 app.resize_to(areas, col, row);
             } else if app.scroll_drag.is_some() {
                 apply_scroll_drag(app, areas, row);
@@ -253,6 +256,10 @@ pub(crate) fn handle_mouse(
             }
         }
         MouseEventKind::Up(MouseButton::Left) => {
+            if app.layer_drag.is_some() {
+                finish_tree_drag(app, areas, col, row);
+                return;
+            }
             if app.resize_drag.is_some() {
                 app.resize_release(areas, col, row);
                 return;
@@ -295,8 +302,11 @@ pub(crate) fn handle_mouse(
             });
             app.file_hover = ui::hit_file_row(areas, app, col, row).is_some();
             app.onion_hover = ui::hit_layer_onion(areas, col, row);
+            if app.layer_drag.is_none() {
+                app.layer_hover =
+                    ui::layer_row_at(areas, app, col, row).and_then(|r| r.tree_row());
+            }
             if app.is_drawing() || app.is_text_session() {
-                app.hover_alt = alt;
                 return;
             }
             app.widgets_hover = ui::hit_widgets(areas, app, col, row);
@@ -839,20 +849,19 @@ fn handle_widgets_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) 
 }
 
 /// Layers panel: title-bar onion button and reorder arrows, then the
-/// scrollbar, then rows.
+/// scrollbar, then the tree rows.
 fn handle_layers_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) -> bool {
-    let n = app.doc.layers.len();
     if ui::hit_layer_onion(areas, col, row) {
         app.toggle_onion();
         return true;
     }
     if let Some(dir) = ui::hit_layer_reorder(areas, col, row) {
-        app.move_active_layer(dir);
+        app.move_selected_row(dir);
         return true;
     }
-    let total = 1 + n;
+    let total = app.layer_panel_rows().len();
     let visible = areas.layer_rows.height as usize;
-    if let Some(bar) = ui::hit_layers_bar(areas, n, app.layers_scroll, col, row) {
+    if let Some(bar) = ui::hit_layers_bar(areas, total, app.layers_scroll, col, row) {
         match bar {
             ui::BarHit::Up => app.scroll_layers(-1, total, visible),
             ui::BarHit::Down => app.scroll_layers(1, total, visible),
@@ -862,43 +871,25 @@ fn handle_layers_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) -
         }
         return true;
     }
-    let content_w = ui::layers_content_w(areas, n);
-    if let Some(hit) = ui::hit_layers(areas, n, content_w, app.layers_scroll, col, row) {
-        handle_layer_hit(app, hit);
+    let content_w = ui::layers_content_w(areas, 0);
+    if let Some(hit) = ui::hit_layer_panel(areas, app, content_w, col, row) {
+        app.apply_tree_hit(hit);
         return true;
     }
     false
 }
 
-/// Double-click interval for layer rename (second press on the same body row
-/// starts the inline editor).
-const LAYER_DBLCLICK_MS: u128 = 500;
-
-/// Layers-panel clicks: add row, eye toggle, body activate (double-click
-/// renames unless the layer is the protected bottom one), red-x two-step
-/// delete (active, unprotected rows only — elsewhere the click activates).
-/// A pending rename commits first so clicking around never strands the editor.
-fn handle_layer_hit(app: &mut App, hit: LayerHit) {
-    if app.is_renaming_layer() {
-        app.commit_layer_rename();
+/// Release a dragged tree row: the row under the pointer adopts it (folder or
+/// interior), takes it as a sibling, or a layer row becomes its root.
+fn finish_tree_drag(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) -> bool {
+    let Some(from) = app.layer_drag.take() else {
+        return false;
+    };
+    app.layer_hover = None;
+    if let Some(target) = ui::layer_row_at(areas, app, col, row) {
+        app.drop_tree_row(from, target);
     }
-    let dbl = matches!(app.last_layer_click, Some((prev, t)) if prev == hit && t.elapsed().as_millis() < LAYER_DBLCLICK_MS);
-    app.last_layer_click = Some((hit, Instant::now()));
-    match hit {
-        LayerHit::Add => app.add_layer(),
-        LayerHit::Eye(idx) => app.toggle_layer_visible(idx),
-        LayerHit::Delete(idx)
-            if idx == app.doc.active() && !app.is_protected_layer(idx) =>
-        {
-            app.arm_or_delete_layer(idx);
-        }
-        LayerHit::Delete(idx) | LayerHit::Body(idx) => {
-            if dbl && matches!(hit, LayerHit::Body(_)) && app.start_layer_rename(idx) {
-                return;
-            }
-            app.set_active_layer(idx);
-        }
-    }
+    true
 }
 
 fn menu_action(app: &mut App, action: ui::MenuAction) {
@@ -1077,7 +1068,7 @@ fn handle_wheel(
     } else if ui::over_layers(areas, col, row) {
         app.scroll_layers(
             dir,
-            1 + app.doc.layers.len(),
+            app.layer_panel_rows().len(),
             areas.layer_rows.height as usize,
         );
     } else if ui::over_widgets(areas, col, row) {
@@ -1155,22 +1146,22 @@ mod tests {
     fn layer_panel_rename_and_delete_own_keys() {
         let mut app = App::new(Document::new("t", 80, 24), None);
         let n = app.doc.layers.len();
-        handle_layer_hit(&mut app, LayerHit::Add);
+        app.apply_tree_hit(app::TreeHit::AddLayer);
         assert_eq!(app.doc.layers.len(), n + 1);
         assert_eq!(app.doc.active(), n, "add creates on top and activates");
-        // Body click activates; an immediate second click renames.
-        handle_layer_hit(&mut app, LayerHit::Body(1));
-        handle_layer_hit(&mut app, LayerHit::Body(1));
+        // A name click activates; an immediate second click renames.
+        app.apply_tree_hit(app::TreeHit::NameLayer(1));
+        app.apply_tree_hit(app::TreeHit::NameLayer(1));
         assert!(app.is_renaming_layer(), "double-click renames");
         handle_key(&mut app, KeyCode::Char('Z'), KeyModifiers::empty());
         handle_key(&mut app, KeyCode::Enter, KeyModifiers::empty());
-        assert_eq!(app.doc.layers[1].name, "FramesZ");
+        assert_eq!(app.doc.layers[1].name, "Z", "typing replaces the selected old name");
         // Delete x arms, then deletes.
         let top = app.doc.layers.len() - 1;
-        app.set_active_layer(top);
-        handle_layer_hit(&mut app, LayerHit::Delete(top));
+        app.select_tree_layer(top);
+        app.apply_tree_hit(app::TreeHit::DeleteLayer(top));
         assert_eq!(app.pending_delete_layer, Some(top));
-        handle_layer_hit(&mut app, LayerHit::Delete(top));
+        app.apply_tree_hit(app::TreeHit::DeleteLayer(top));
         assert_eq!(app.doc.layers.len(), n);
     }
 
@@ -1225,8 +1216,10 @@ mod tests {
         right(&mut app, x, y);
         assert_eq!((&app.fg, &app.bg), (&PaintColor::theme("bright_red"), &Some(PaintColor::theme("green"))));
         assert!(!app.is_text_session());
-        // Box: shift-forced square on press-drag-release.
+        // Box: shift-forced square on press-drag-release. Characters mode, so
+        // the gesture leaves cells; shape mode leaves one node instead.
         app.set_tool(Tool::Box);
+        app.set_box_shapes(false);
         let (bx, by) = (areas.canvas.x + 10, areas.canvas.y + 10);
         right(&mut app, bx, by);
         assert!(app.right_drawing, "right gesture live");
@@ -1235,6 +1228,19 @@ mod tests {
         assert!(!app.right_drawing, "released");
         assert_eq!(app.doc.cell(10, 10).unwrap().ch, "┌");
         assert_eq!(app.doc.cell(13, 10).unwrap().ch, "┐", "square, not 4x2");
+        // Shape mode: the same gesture creates one box object, no cells.
+        app.set_box_shapes(true);
+        let (sx, sy) = (areas.canvas.x + 20, areas.canvas.y + 10);
+        right(&mut app, sx, sy);
+        handle_mouse(&mut app, &areas, term, mouse(MouseEventKind::Drag(MouseButton::Right), sx + 3, sy + 1));
+        handle_mouse(&mut app, &areas, term, mouse(MouseEventKind::Up(MouseButton::Right), sx + 3, sy + 1));
+        let node = app.doc.nodes.last().expect("box node");
+        match &node.body {
+            omaframe::model::Body::Box { rect, .. } => {
+                assert_eq!(rect.w, rect.h, "square, not 4x2");
+            }
+            other => panic!("expected a box node, got {other:?}"),
+        }
     }
 
     #[test]
