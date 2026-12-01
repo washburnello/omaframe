@@ -91,16 +91,19 @@ Notes:
   row (errors/overwrite alarm only) borrows one list row.
 - Unsaved modal is fixed 41×8 centered: title, blank, one generic message
   line, blank, three 11×3 rounded button boxes (Save | Discard | Cancel).
-- Palette column is 18 wide: 2 tab rows, divider, search row, divider,
+- The right column is a quarter of the terminal width, 20–28 outer
+  (18–26 inner): 80 columns keep 20 so the menu bar keeps Quit, wide
+  terminals get room. Palette: 2 tab rows, divider, search row, divider,
   then the grid; on the Glyphs tab a `◀ {category} ▶` stepper row +
   divider insert above search (search + grid shift down two, box
   minimum 8 → 10). The widgets box sits between palette and layers (see
   §11 for its list and inspector contracts).
 - Layers box caps at 7 outer rows; overflow scrolls (topmost-first
   windowing), never squeezes the palette below its 8-row minimum chrome.
-- Widgets box caps at 7 outer rows in the list/inspector modes: the style
-  picker, search row and divider are 3 chrome rows, leaving 2 list rows; the
-  kind list and the Inspector scroll inside it (see §11). In the widget
+- In the list/inspector modes the widgets box takes half of the space
+  above the layers box: at least 7 outer rows (style picker, search row and
+  divider are 3 chrome rows), never squeezing the palette below its minimum
+  chrome. The kind list and the Inspector scroll inside it (see §11). In the widget
   builder it takes the rest of the right column above the palette's minimum
   chrome and the layers box is hidden (§11.5).
 - Minimum terminal 60×17 (`MIN_W`/`MIN_H`): the last row is the status
@@ -292,8 +295,9 @@ list (no multi-edit).
 
 Style-template mode replaces this list with the slot panel (§11.4).
 
-- Same box as before: capped at 7 outer rows, 18 inner columns, sitting
-  between palette and layers. The list itself scrolls inside it.
+- Same box as before: half the space above the layers box (at least 7
+  outer rows) and the right column's width, sitting between palette and
+  layers. The list itself scrolls inside it.
 - Row 0 is the style picker: `◂ {style} … ▸ ▦` (arrows in
   `light_foreground`, name in `foreground`, browser affordance `▦` in
   `accent`). Clicking `◂`/`▸` cycles the style (`◂` is the first cell, `▸`
@@ -391,7 +395,7 @@ the slot panel. The built-in `omarchy` asks for a copy's name first.
   Save (menu, `Ctrl-S`) writes the style file instead of an `.oframe`;
   `Ctrl-Shift-S` asks for a new style name. New/Open/quit leave template
   mode through the usual unsaved guard.
-- Widgets box: the same 7 outer rows, titled `Slots`, read-only:
+- Widgets box: the same box, titled `Slots`, read-only:
   - row 0: the sample under the pointer/cursor (` {kind}`, accent BOLD)
     with its slot count right-aligned in `dark_foreground`; the first sample
     when the pointer is off every sample. Inline style editing does not

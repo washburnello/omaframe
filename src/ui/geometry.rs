@@ -12,7 +12,10 @@ pub const MIN_H: u16 = 17;
 const LEFT_W: u16 = 17;
 /// Right column: 20 outer, 18 inner — tab rows, the search magnifier plus
 /// count, an 8-wide glyph grid beside the scrollbar, the category stepper.
-const PALETTE_W: u16 = 20;
+/// Right column width: a quarter of the terminal, between these bounds, so
+/// 80-column terminals keep the full menu bar and wide ones get room.
+const PALETTE_W_MIN: u16 = 20;
+const PALETTE_W_MAX: u16 = 28;
 const TOOLS_N: u16 = 20;
 const MENU_H: u16 = 3;
 
@@ -79,7 +82,7 @@ pub fn compute_layout_mode(
             Constraint::Length(GAP_W),
             Constraint::Min(10),
             Constraint::Length(GAP_W),
-            Constraint::Length(PALETTE_W),
+            Constraint::Length((area.width / 4).clamp(PALETTE_W_MIN, PALETTE_W_MAX)),
         ])
         .split(body);
     let left_outer = h[0];
@@ -147,11 +150,11 @@ pub fn compute_layout_mode(
 
     // Right column, bottom up: the layers box is capped so the palette box
     // keeps its minimum chrome (with many layers the list windows instead of
-    // overlapping `palette_tabs`), then the widgets box, then the palette
-    // gets the remainder.
+    // overlapping `palette_tabs`); the widgets box and the palette split the
+    // rest.
     const MIN_PALETTE_BOX_H: u16 = 8;
     const MAX_LAYERS_BOX_H: u16 = 7;
-    const MAX_WIDGETS_BOX_H: u16 = 7;
+    const MIN_WIDGETS_BOX_H: u16 = 7;
     let glyphs = tab == GLYPH_TAB;
     let name_h: u16 = if glyphs { 1 } else { 0 };
     let min_palette_box_h = MIN_PALETTE_BOX_H + if glyphs { 2 } else { 0 } + name_h;
@@ -175,7 +178,10 @@ pub fn compute_layout_mode(
     let widgets_box_h = if builder_mode {
         above_layers_h.saturating_sub(min_palette_box_h)
     } else {
-        MAX_WIDGETS_BOX_H
+        // Palette and widgets split the space evenly, the widgets box never
+        // dropping below its minimum nor squeezing the palette below its own.
+        (above_layers_h / 2)
+            .max(MIN_WIDGETS_BOX_H)
             .min(above_layers_h.saturating_sub(min_palette_box_h))
             .min(above_layers_h)
     };
