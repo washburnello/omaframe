@@ -638,13 +638,55 @@ pub fn paint_names() -> Vec<String> {
         .collect()
 }
 
-/// Swatch glyph for a group: full blocks for backgrounds, lower blocks
-/// everywhere else.
-pub fn swatch_glyph(group_name: &str) -> &'static str {
-    if group_name == "Background" {
-        "█"
+/// Label drawn inside a swatch: a 1-based index for the background and
+/// foreground ramps, the entry name elsewhere. The Brights header already
+/// carries the word, so those entries drop their `bright ` prefix.
+pub fn swatch_label(group_name: &str, index: usize, entry: &ColorEntry) -> String {
+    match group_name {
+        "Background" | "Foreground" => (index + 1).to_string(),
+        "Brights" => entry
+            .label
+            .strip_prefix("bright ")
+            .unwrap_or(&entry.label)
+            .to_string(),
+        _ => entry.label.clone(),
+    }
+}
+
+/// WCAG relative luminance. A colour that is not RGB has no channels to
+/// measure, so ANSI 0–7 count as dark and 8–15 as light.
+fn relative_luminance(c: Color) -> f64 {
+    let (r, g, b) = match c {
+        Color::Rgb(r, g, b) => (r, g, b),
+        Color::Indexed(n) => return if n < 8 { 0.0 } else { 1.0 },
+        _ => return 0.0,
+    };
+    let channel = |v: u8| {
+        let v = v as f64 / 255.0;
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+}
+
+/// WCAG contrast ratio (1.0–21.0) between two resolved colours.
+pub fn contrast_ratio(a: Color, b: Color) -> f64 {
+    let (la, lb) = (relative_luminance(a), relative_luminance(b));
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Ink for a label sitting on `bg`: the theme's `foreground` or
+/// `background`, whichever contrasts more, so a swatch stays readable on
+/// every theme.
+pub fn on_color(bg: Color, theme: &Theme) -> Color {
+    if contrast_ratio(theme.bg, bg) > contrast_ratio(theme.fg, bg) {
+        theme.bg
     } else {
-        "▇"
+        theme.fg
     }
 }
 
@@ -818,8 +860,6 @@ color3 = "#008751" # trailing comment
             headers,
             ["Background", "Foreground", "Accent", "Colors", "Brights"]
         );
-        assert_eq!(swatch_glyph("Background"), "█");
-        assert_eq!(swatch_glyph("Colors"), "▇");
     }
 
     #[test]

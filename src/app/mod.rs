@@ -251,6 +251,9 @@ pub struct App {
     pub widgets_visible: usize,
     /// Kind under the pointer in the widgets list (title-row hover ink).
     pub widgets_hover: Option<String>,
+    /// Theme variable under the pointer in the Colors panel, for the
+    /// status-line hint.
+    pub colors_hover: Option<String>,
     /// Last layers-panel click for double-click rename detection.
     pub last_layer_click: Option<(LayerHit, Instant)>,
     /// Process working directory captured at startup: a pathless Save/Load
@@ -373,7 +376,9 @@ impl App {
             file_path,
             dirty: false,
             should_quit: false,
-            last_dir: Self::read_lastdir(),
+            // Tests never read the user's config: stored panel sizes or a
+            // style library would change layouts and renders under them.
+            last_dir: if cfg!(test) { None } else { Self::read_lastdir() },
             pending_delete_layer: None,
             pending_delete_at: None,
             renaming_layer: None,
@@ -383,7 +388,7 @@ impl App {
             widgets_search: String::new(),
             widgets_search_focused: false,
             widget_style: omaframe::widgets::BUILTIN_STYLE.to_string(),
-            styles: StyleLibrary::load(),
+            styles: if cfg!(test) { StyleLibrary::default() } else { StyleLibrary::load() },
             style_generation: 1,
             style_edit: None,
             pending_delete_style: None,
@@ -400,6 +405,7 @@ impl App {
             inspector_visible: 8,
             widgets_visible: 8,
             widgets_hover: None,
+            colors_hover: None,
             last_layer_click: None,
             startup_dir,
             session_dir: None,
@@ -423,7 +429,7 @@ impl App {
             hover_alt: false,
             hover_on_canvas: true,
             gesture_sel: Sel::None,
-            options: Options::load(),
+            options: if cfg!(test) { Options::default() } else { Options::load() },
             resize_hover: None,
             resize_drag: None,
             last_resize_click: None,
@@ -548,6 +554,9 @@ impl App {
         }
         if self.resize_hover.is_some() || self.resize_drag.is_some() {
             return Some("drag to resize · double-click resets".to_string());
+        }
+        if let Some(name) = &self.colors_hover {
+            return Some(format!("{name} · left-click fg · right-click bg"));
         }
         self.hover_hint()
     }

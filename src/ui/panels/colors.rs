@@ -62,10 +62,30 @@ pub fn over_colors(areas: &LayoutAreas, col: u16, row: u16) -> bool {
     contains(areas.colors, col, row)
 }
 
+/// Entry swatch under `(col, row)` as `(group, index)` into
+/// `theme::color_groups`, for the status-line hover hint. The radio cell and
+/// the bar column are not swatch; headers and `-empty-` are not entries.
+pub fn hit_colors_swatch(
+    areas: &LayoutAreas,
+    app: &App,
+    col: u16,
+    row: u16,
+) -> Option<(usize, usize)> {
+    if col == areas.colors.x {
+        return None;
+    }
+    let idx = hit_colors(areas, app, col, row)?;
+    match theme::color_rows().get(idx) {
+        Some(ColorRow::Entry { group, index }) => Some((*group, *index)),
+        _ => None,
+    }
+}
+
 /// Colors panel: grouped swatch rows from `theme::color_rows` under a scroll
 /// window (`app.colors_scroll`). Left-click sets fg, right-click sets bg
 /// (`event::mouse` maps the clicked row via `color_rows`). Headers are not
-/// clickable; radios mark the pots (● fg, ○ bg, ◉ both).
+/// clickable; radios mark the pots (● fg, ○ bg, ◉ both). A swatch is a solid
+/// run of its own live colour with the entry label inked for contrast.
 pub(crate) fn render_colors(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) {
     let outer = outer_of(areas.colors);
     let w = areas.colors.width as usize;
@@ -80,9 +100,9 @@ pub(crate) fn render_colors(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
     // clipped to `cw` so nothing can reach it.
     let scroll = colors_scroll_clamped(areas, app);
     let cw = w.saturating_sub(1);
-    // Geometry (inner width `w`, scrollbar last column): radio at x1, a
-    // 12-cell swatch, spacer, then the bar. Rows pad to `cw`.
-    const SWATCH_W: usize = 12;
+    // Geometry (inner width `w`, scrollbar last column): radio at x1, then a
+    // swatch filling the rest of the content, then the bar. Rows pad to `cw`.
+    let swatch_w = cw.saturating_sub(1);
     // Pad a content line with spaces to `cw` cells.
     fn pad_to(line: &mut Line, used: usize, cw: usize) {
         if used < cw {
@@ -133,14 +153,14 @@ pub(crate) fn render_colors(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
                 lines.push(line);
             }
             ColorRow::Entry { group, index } => {
-                let (glyph, color) = groups
-                    .get(*group)
-                    .and_then(|g| {
-                        g.entries
-                            .get(*index)
-                            .map(|e| (theme::swatch_glyph(&g.name), e.color.clone()))
-                    })
-                    .unwrap_or(("▇", PaintColor::theme("foreground")));
+                let entry = groups.get(*group).and_then(|g| g.entries.get(*index));
+                let (label, color) = match entry {
+                    Some(e) => (
+                        theme::swatch_label(&groups[*group].name, *index, e),
+                        e.color.clone(),
+                    ),
+                    None => (String::new(), PaintColor::theme("foreground")),
+                };
                 // Pot radios: ○ the bg pot holds this colour, ● the fg
                 // pot, ◉ both.
                 let is_fg = app.fg == color;
@@ -151,17 +171,32 @@ pub(crate) fn render_colors(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
                     (false, true) => "○",
                     (false, false) => " ",
                 };
-                let mut line = Line::from(vec![
-                    Span::styled(
-                        mark.to_string(),
-                        Style::default().fg(tool_var(t, "foreground")),
-                    ),
-                    Span::styled(
-                        glyph.repeat(SWATCH_W),
-                        Style::default().fg(theme::resolve(color, t)),
-                    ),
-                ]);
-                pad_to(&mut line, 1 + SWATCH_W, cw);
+                // The swatch is solid: resolved theme colour as the cell
+                // background, the label one cell in, in the more legible of
+                // the theme's foreground/background.
+                let swatch = theme::resolve(&color, t);
+                let label_ink = theme::on_color(swatch, t);
+                let mut spans = vec![Span::styled(
+                    mark.to_string(),
+                    Style::default().fg(tool_var(t, "foreground")),
+                )];
+                if swatch_w > 0 {
+                    spans.push(Span::styled(" ", Style::default().bg(swatch)));
+                }
+                if swatch_w > 1 {
+                    let text = truncate_to(&label, swatch_w - 1);
+                    let used = disp_w(&text);
+                    let style = Style::default().fg(label_ink).bg(swatch);
+                    spans.push(Span::styled(text, style));
+                    if used < swatch_w - 1 {
+                        spans.push(Span::styled(
+                            " ".repeat(swatch_w - 1 - used),
+                            Style::default().bg(swatch),
+                        ));
+                    }
+                }
+                let mut line = Line::from(spans);
+                pad_to(&mut line, 1 + swatch_w, cw);
                 lines.push(line);
             }
         }
@@ -230,14 +265,14 @@ mod tests {
         );
         let buf = render_to_buf(&mut app, &t);
         assert_eq!(buf[(areas.colors.x, areas.colors.y)].symbol(), "●");
-        let row_text: String = (0..areas.colors.width)
-            .map(|x| {
-                buf[(areas.colors.x + x, areas.colors.y)]
-                    .symbol()
-                    .to_string()
-            })
-            .collect();
-        assert!(row_text.contains("████████████"), "12-swatch: {row_text:?}");
+        // The swatch is a solid run of the entry's live colour: one blank
+        // cell, the label (Background entries are numbered), then fill.
+        let swatch = theme::resolve(&entry_color, &t);
+        let x = areas.colors.x + 1;
+        assert_eq!(buf[(x, areas.colors.y)].symbol(), " ");
+        assert_eq!(buf[(x, areas.colors.y)].bg, swatch);
+        assert_eq!(buf[(x + 1, areas.colors.y)].symbol(), "1");
+        assert_eq!(buf[(x + 2, areas.colors.y)].bg, swatch);
         // Both pots → `◉`.
         app.bg = Some(entry_color);
         let buf = render_to_buf(&mut app, &t);

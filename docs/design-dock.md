@@ -74,10 +74,17 @@ Notes:
   cell, so the label still starts at offset 4).
 - Toggle state indicator sits two cells before the scrollbar column (inner
   offset 13 at the 17-wide default) with one trailing space.
-- Colors rows: radio at x1, 12-cell swatch (`█` for Background, `▇`
-  elsewhere) at x2..13, spacer after it, scrollbar in the last column
-  (reserved on every row). Content pads to the content width so the bar
-  lands in its column.
+- Colors rows: radio at x1, then the swatch fills the rest of the content
+  (inner width − radio − the reserved bar column), so a wider left rail shows
+  longer names. The swatch is solid, not glyph-filled: every cell carries the
+  entry's resolved theme colour as its background, and the label starts at the
+  swatch's second cell (one swatch-coloured cell to its left). Background and
+  Foreground label their entries with 1-based indices (`1`–`4`); Accent,
+  Colors and Brights use the entry names (`accent`, `selection`, `muted`;
+  `red`, `orange`, …; Brights drops the `bright ` prefix its header already
+  carries). Labels truncate by display width and never reach the bar column;
+  their ink is picked per render for contrast (§9). Rows pad to the content
+  width so the bar lands in its column.
 - Layers delete `x` sits two cells before the content end (one spacer
   before the bar): `x ␣ ┃`.
 - Panel columns are separated by 1-cell breathing gaps (`GAP_W`) that
@@ -156,7 +163,8 @@ Notes:
 - Stepper: `◀ {category}` left + `▶` right-aligned (left half steps
   back, right half forward; category name in `dark_foreground`, arrows
   `light_foreground`); search ``, caret `█`, empty grid `no match`.
-- Swatches: `█` / `▇`; radios `○ ● ◉` (§6).
+- Swatches: solid theme-coloured background runs with an in-swatch label
+  (§3), inked by contrast (§9); radios `○ ● ◉` (§7).
 
 ## 5. Scrollbar spec
 
@@ -288,6 +296,11 @@ Notes:
 - Every chrome color is a live theme variable resolved on every render
   (`tool_var` → `theme::resolve`), or a `Theme` struct field for
   structural fills. No `Color::Rgb` literals, no cached styles in chrome.
+- Text sitting on a theme-coloured fill (Colors swatch labels) picks its ink
+  per render: `theme::on_color` returns whichever of the theme's `foreground`
+  and `background` has the higher WCAG contrast ratio against that fill, so a
+  label stays readable on every theme. Non-RGB fills fall back to ANSI 0–7
+  dark / 8–15 light.
 - A theme switch re-tints all chrome without touching the file; frozen RGB
   cells are untouched by design.
 - All chrome measuring goes through `disp_w`; all fitting through
@@ -314,6 +327,9 @@ Notes:
   `Line · drag`, `Handle · drag to resize`, `Selection 4×3 · drag`.
   Nothing shows when nothing is hovered. A draggable panel border takes
   precedence for any tool and shows `drag to resize · double-click resets`.
+- Swatch hover (any tool): a Colors swatch shows its full theme variable
+  name — `darker_background · left-click fg · right-click bg` — while no
+  message is live and no modal/overlay is open. Resize hover wins over it.
 - Dialog messages: the file dialog keeps its own inline error row while a
   dialog is open; failures raised there are mirrored to a sticky status
   error, so a message raised behind a modal is never invisible. The press

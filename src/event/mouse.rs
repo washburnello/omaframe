@@ -296,6 +296,9 @@ pub(crate) fn handle_mouse(
                 return;
             }
             app.widgets_hover = ui::hit_widgets(areas, app, col, row);
+            app.colors_hover = ui::hit_colors_swatch(areas, app, col, row)
+                .and_then(|(g, i)| groups.get(g)?.entries.get(i))
+                .map(|e| e.color.name().to_string());
             match ui::hit_canvas(areas, app, col, row) {
                 Some(pos) => {
                     app.set_template_hover(Some(pos));
