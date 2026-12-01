@@ -99,6 +99,8 @@ impl App {
         self.preview_dark = doc.preview_dark;
         self.palette_tab = super::palette_tab_index(&doc.palette_tab);
         self.doc = doc;
+        self.frame = 0;
+        self.sync_timeline();
         self.overlay_cache.invalidate();
         self.history = History::new();
         self.scratch.clear();

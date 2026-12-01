@@ -416,13 +416,22 @@ fn chrome_shape(app: &App, areas: &LayoutAreas, col: u16, row: u16) -> Shape {
     if ui::hit_layer_onion(areas, col, row) || ui::hit_layer_reorder(areas, col, row).is_some() {
         return Shape::Pointer;
     }
+    // The timeline's `▸ frames` affordance sits on the canvas bottom border
+    // (a seam row), so it is claimed before the resize cursor.
+    if ui::hit_canvas_frames(areas, app, col, row) {
+        return Shape::Pointer;
+    }
     if let Some(edge) = areas.resize_at(col, row) {
         return match edge {
             ui::ResizeEdge::LeftWidth | ui::ResizeEdge::RightWidth => Shape::EwResize,
-            ui::ResizeEdge::Tools | ui::ResizeEdge::Palette | ui::ResizeEdge::Widgets => {
-                Shape::NsResize
-            }
+            ui::ResizeEdge::Tools
+            | ui::ResizeEdge::Palette
+            | ui::ResizeEdge::Widgets
+            | ui::ResizeEdge::Timeline => Shape::NsResize,
         };
+    }
+    if let Some(shape) = timeline_shape(app, areas, col, row) {
+        return shape;
     }
     if ui::hit_menu(areas, col, row).is_some() {
         return Shape::Pointer;
@@ -479,6 +488,34 @@ fn chrome_shape(app: &App, areas: &LayoutAreas, col: u16, row: u16) -> Shape {
         return canvas_shape(app, pos);
     }
     Shape::Default
+}
+
+/// Timeline: a live fps/duration field is text; toolbar buttons, frame
+/// headers, canvas rows, cels and the scrollbar are pointer targets.
+fn timeline_shape(app: &App, areas: &LayoutAreas, col: u16, row: u16) -> Option<Shape> {
+    if !app.timeline_visible() {
+        return None;
+    }
+    if app.timeline_edit_active() {
+        if let Some(g) = ui::timeline_geom(areas, app) {
+            if ui::contains(g.toolbar, col, row) {
+                return Some(Shape::Text);
+            }
+        }
+    }
+    if let Some(g) = ui::timeline_geom(areas, app) {
+        if ui::contains(g.rows, col, row) && ui::bar_column(g.rows, col) {
+            return Some(Shape::Pointer);
+        }
+    }
+    match ui::hit_timeline(areas, app, col, row)? {
+        ui::TimelineHit::Button(button) if button.clickable() => Some(Shape::Pointer),
+        ui::TimelineHit::Button(_) => Some(Shape::Default),
+        ui::TimelineHit::Header(_)
+        | ui::TimelineHit::RowLabel(_)
+        | ui::TimelineHit::Cel(_, _)
+        | ui::TimelineHit::Bar(_) => Some(Shape::Pointer),
+    }
 }
 
 fn widgets_bar(app: &App, areas: &LayoutAreas, col: u16, row: u16) -> bool {

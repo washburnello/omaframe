@@ -28,6 +28,7 @@ pub(crate) fn dispatch(app: &mut App, term: Rect, ev: Event) -> Option<(u16, u16
                 app.palette_tab,
                 app.builder_active(),
                 &app.options.panel_sizes(),
+                app.timeline_visible(),
             );
             app.inspector_visible = areas.widget_rows.height as usize;
             app.widgets_visible = crate::ui::widgets_list_visible(&areas).max(1);
@@ -45,6 +46,7 @@ pub(crate) fn dispatch(app: &mut App, term: Rect, ev: Event) -> Option<(u16, u16
                 app.palette_tab,
                 app.builder_active(),
                 &app.options.panel_sizes(),
+                app.timeline_visible(),
             );
             app.widgets_visible = crate::ui::widgets_list_visible(&areas).max(1);
             handle_mouse(

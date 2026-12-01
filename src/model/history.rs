@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Document, Frame, Frames, Layer, NamedLayer, Node, Sel, Style};
+use super::{Cel, Document, Frame, Frames, Layer, NamedLayer, Node, Sel, Style};
 
 /// Which canvas a diff applies to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -26,7 +26,7 @@ pub struct CanvasId {
 }
 
 impl CanvasId {
-    /// The layer canvas on one frame (frame 0 for the app today).
+    /// The layer canvas on one frame (the edited frame in the app).
     pub fn layer(idx: usize, frame: u32) -> Self {
         Self {
             owner: Owner::Layer(idx),
@@ -40,6 +40,19 @@ impl CanvasId {
             owner: Owner::Interior(id),
             frame,
         }
+    }
+
+    /// True when the cel at this address is a hold (or missing), so an edit
+    /// materializes a copy-on-write cel.
+    pub fn cel_is_hold(&self, doc: &Document) -> bool {
+        let cel = match self.owner {
+            Owner::Layer(idx) => doc
+                .layers
+                .get(idx)
+                .and_then(|nl| nl.cels.get(self.frame as usize)),
+            Owner::Interior(id) => doc.node(id).and_then(|n| n.cels.get(self.frame as usize)),
+        };
+        !matches!(cel, Some(Cel::Own(_)))
     }
 
     /// True when the canvas still exists in `doc`.
@@ -62,42 +75,78 @@ impl CanvasId {
 }
 
 /// A timeline change, with the state undo needs. Frame-structure edits move
-/// every canvas's cels, so a whole-timeline swap is the honest unit.
+/// every canvas's cels, so each op carries the cels it inserted or dropped
+/// alongside the frame list; undo restores content, not just timing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FramesOp {
-    /// Restore the whole timeline to this state.
+    /// One frame inserted at `at`, with the cel each canvas gained there.
+    Insert {
+        at: usize,
+        frame: Frame,
+        cels: Vec<(Owner, Cel)>,
+    },
+    /// One frame removed at `at`, with the cel each canvas lost there.
+    Remove {
+        at: usize,
+        frame: Frame,
+        cels: Vec<(Owner, Cel)>,
+    },
+    /// One frame moved; undo moves it back.
+    Move { from: usize, to: usize },
+    /// Set these cels (own <-> hold). Undo swaps the previous state back.
+    Cels { entries: Vec<(Owner, usize, Cel)> },
+    /// Restore the whole timing state (fps, loop, per-frame ms and names).
     Timeline { frames: Frames },
-    /// One frame inserted at `at`; undo removes it.
-    Insert { at: usize, frame: Frame },
-    /// One frame removed at `at`; undo inserts it back.
-    Remove { at: usize, frame: Frame },
 }
 
 impl FramesOp {
-    /// Apply this op to `frames` and return the op that reverses it.
-    pub fn apply(&self, frames: &mut Frames) -> FramesOp {
+    /// Apply this op to `doc` and return the op that reverses it. Cels are
+    /// restored by owner, so an object deleted since the edit is skipped
+    /// instead of misaligned.
+    pub fn apply(&self, doc: &mut super::Document) -> FramesOp {
         match self {
-            Self::Timeline { frames: restore } => {
-                Self::Timeline {
-                    frames: std::mem::replace(frames, restore.clone()),
-                }
-            }
-            Self::Insert { at, frame } => {
-                let at = (*at).min(frames.list.len());
-                frames.list.insert(at, frame.clone());
+            Self::Timeline { frames: restore } => Self::Timeline {
+                frames: std::mem::replace(&mut doc.frames, restore.clone()),
+            },
+            Self::Insert { at, frame, cels } => {
+                let at = (*at).min(doc.frames.list.len());
+                doc.insert_frame(at, frame.clone(), cels);
+                let placed: Vec<(Owner, Cel)> = doc
+                    .canvas_owners()
+                    .into_iter()
+                    .map(|owner| (owner, doc.cel_at(owner, at)))
+                    .collect();
                 Self::Remove {
                     at,
                     frame: frame.clone(),
+                    cels: placed,
                 }
             }
-            Self::Remove { at, frame } => {
-                if *at < frames.list.len() {
-                    frames.list.remove(*at);
-                }
+            Self::Remove { at, frame, cels } => {
+                let dropped = doc
+                    .remove_frame(*at)
+                    .map(|(_, cels)| cels)
+                    .unwrap_or_else(|| cels.clone());
                 Self::Insert {
                     at: *at,
                     frame: frame.clone(),
+                    cels: dropped,
                 }
+            }
+            Self::Move { from, to } => {
+                doc.move_frame(*from, *to);
+                Self::Move {
+                    from: *to,
+                    to: *from,
+                }
+            }
+            Self::Cels { entries } => {
+                let mut previous = Vec::with_capacity(entries.len());
+                for (owner, at, cel) in entries {
+                    let before = doc.set_cel(*owner, *at, cel.clone());
+                    previous.push((*owner, *at, before));
+                }
+                Self::Cels { entries: previous }
             }
         }
     }
@@ -179,22 +228,24 @@ impl History {
             &[(layer_idx, patch.clone())],
             selection,
             nodes_before,
+            0,
         )
     }
 
     /// Commit one patch per touched layer as a single undo entry. Out-of-range
     /// layer indices are ignored. A gesture that changes nothing pushes no
-    /// entry, but still clears redo.
+    /// entry, but still clears redo. Cels are addressed on `frame`.
     pub fn commit_multi(
         &mut self,
         doc: &mut Document,
         patches: &[(usize, Layer)],
         selection: Sel,
         nodes_before: Option<Vec<Node>>,
+        frame: u32,
     ) -> bool {
         let canvases: Vec<(CanvasId, Layer)> = patches
             .iter()
-            .map(|(idx, patch)| (CanvasId::layer(*idx, 0), patch.clone()))
+            .map(|(idx, patch)| (CanvasId::layer(*idx, frame), patch.clone()))
             .collect();
         self.commit_canvases(doc, &canvases, selection, nodes_before)
     }
@@ -224,6 +275,16 @@ impl History {
     ) -> bool {
         self.redo.clear();
         let mut diffs = Vec::new();
+        // Copy-on-write: editing a held cel materializes its own copy. The
+        // entry restores the hold, so undo puts the cel back as it was.
+        let mut holds: Vec<(Owner, usize, Cel)> = Vec::new();
+        for (canvas, patch) in patches {
+            if canvas.cel_is_hold(doc) && !patch.is_empty() && !holds.iter().any(|(o, f, _)| {
+                *o == canvas.owner && *f == canvas.frame as usize
+            }) {
+                holds.push((canvas.owner, canvas.frame as usize, Cel::Hold));
+            }
+        }
         for (canvas, patch) in patches {
             let Some(diff) = canvas.resolve_mut(doc).and_then(|l| l.apply(patch)) else {
                 continue;
@@ -235,13 +296,14 @@ impl History {
         if diffs.is_empty() && nodes_before.is_none() {
             return false;
         }
+        let frames_op = (!holds.is_empty()).then_some(FramesOp::Cels { entries: holds });
         self.push_undo(HistoryEntry {
             diffs,
             selection,
             nodes_before,
             layers_before: None,
             styles_before: None,
-            frames_op: None,
+            frames_op,
         });
         true
     }
@@ -304,7 +366,7 @@ impl History {
     }
 
     /// Timeline commit: `op` is the inverse of the change already applied to
-    /// `doc.frames`. One entry, no cell diff.
+    /// the document's timeline. One entry; `op` carries the cels it restores.
     pub fn commit_frames(&mut self, op: FramesOp, selection: Sel) -> bool {
         self.push_undo(HistoryEntry {
             diffs: Vec::new(),
@@ -376,7 +438,7 @@ impl History {
         let styles_swap = entry
             .styles_before
             .map(|before| std::mem::replace(&mut doc.styles, before));
-        let frames_swap = entry.frames_op.map(|op| op.apply(&mut doc.frames));
+        let frames_swap = entry.frames_op.map(|op| op.apply(doc));
         to.push(HistoryEntry {
             diffs: inverse,
             selection: self.selection.clone(),

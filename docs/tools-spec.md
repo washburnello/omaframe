@@ -854,3 +854,49 @@ interior's top-left. The nesting is the tool's canvas, not a second document.
 - **Flatten.** Edit ▸ Flatten widget bakes each flattened object's interior
   cel into its layer at document coordinates, under hand paint, in z-order —
   the same order the render walk paints it.
+
+## 15. Timeline and playback
+
+The timeline panel (§15 of `design-dock.md`) edits frames and plays them. A
+document is an animation when `frames.len() > 1`; one-frame documents stay
+exactly as they were.
+
+- **The playhead is `App.frame`.** Every tool, pick, the compose walk, the
+  clipboard and Edit ▸ Export to clipboard read it. Moving it is view state:
+  no undo entry, no dirty flag.
+- **Cels.** Each canvas (layer, or object interior) has one cel per frame;
+  `hold` reuses the nearest earlier own cel. A click on a canvas row's cel
+  sets the playhead and makes that canvas active (a layer row activates the
+  layer, an object row enters its interior when it has one).
+- **Copy-on-write.** Painting a held cel materializes `Cel::Own` with the
+  content it showed, then applies the stroke. The undo entry carries the
+  patch and a `FramesOp::Cels` restoring the hold, so undo returns the cel to
+  `hold` — content and cel state together. A right-click toggles own/hold
+  explicitly with the same copy-on-write materialization.
+- **fps** is the document rate: a frame still carrying the old nominal
+  duration (`1000/old fps`) is retimed to the new one, while a frame with its
+  own ms keeps it. New frames take the current nominal.
+- **Structural edits** (insert, duplicate, insert-hold, delete, reorder,
+  fps, loop mode, one frame's ms) are each one undo entry. Insert/remove
+  carry the per-canvas cel they added or dropped, so undo restores content.
+  Frame reordering moves every canvas's cel list with the frame list.
+- **Insert semantics.** `+` inserts a hold frame after the current one and
+  moves the playhead there; `─` inserts a hold before the current one and
+  keeps the current content under the playhead; `⧉` duplicates the current
+  frame after it with every canvas owning a copy; `✕` deletes the current
+  frame (never the last one) after a two-step arm like layer delete.
+- **Scrub and reorder.** A press on the frame header sets the playhead;
+  dragging along the header scrubs it. Shift-dragging a frame number moves
+  that frame to the drop column (one undo entry). Scrubbing never dirties.
+- **Flatten is not frame-aware yet.** Widgets are document-global objects, so
+  Edit ▸ Flatten widget bakes their frame-0 art into frame 0 and drops the
+  nodes.
+- **Playback.** `Playback { playing, frame, acc_ms, dir, last }` accumulates
+  real time between ticks. A tick advances while the accumulated time covers
+  the current frame's `ms`: `once` stops on the last frame, `loop` wraps to
+  the first, `pingpong` reverses at either end. At most 8 frames advance per
+  tick (a suspended terminal does not replay the timeline); the event loop
+  polls for the time left on the current frame, capped at 33 ms, and 250 ms
+  when idle. While playing the canvas is read-only (a press pauses), onion
+  ghosts are hidden and the widget phase-1 animation is off, so the rendered
+  frame depends only on its index.

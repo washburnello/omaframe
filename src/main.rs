@@ -114,6 +114,9 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
     let mut tracked_cursor = app.cursor;
 
     loop {
+        // Playback owns the frame while it runs: advance the playhead before
+        // drawing so the wake-up shows the new frame, never the old one.
+        app.tick_playback(std::time::Instant::now());
         // The live frame's own area drives the cursor clamp, before render,
         // so the same frame already shows the correct window.
         let mut cur = (tw, th);
@@ -130,11 +133,13 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
                 app.palette_tab,
                 app.builder_active(),
                 &app.options.panel_sizes(),
+                app.timeline_visible(),
             );
             if app.tool != followed_tool {
                 followed_tool = app.tool;
                 ui::follow_active_tool(&mut app, areas.tools.height as usize);
             }
+            app.timeline_visible_frames = ui::timeline_visible_frames(&areas, &app);
             if app.cursor != tracked_cursor {
                 tracked_cursor = app.cursor;
                 app.ensure_cursor_visible(
@@ -153,11 +158,17 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         // Timed states (delete arm, copy flash, status message) expire
         // without input; the next loop iteration redraws the cleared row.
         app.expire_delete_arm();
+        app.expire_frame_delete();
         app.expire_copy_flash();
         app.expire_status();
         // Poll (don't block) so the theme watcher gets a timeslice; while the
-        // canvas animates, poll at the animation cadence instead of 250 ms.
-        let poll_ms = app.animation_poll_ms().unwrap_or(250);
+        // canvas animates or the timeline plays, poll at that cadence instead
+        // of 250 ms.
+        let poll_ms = match (app.animation_poll_ms(), app.playback_poll_ms()) {
+            (Some(a), Some(p)) => a.min(p),
+            (Some(ms), None) | (None, Some(ms)) => ms,
+            (None, None) => 250,
+        };
         if poll(std::time::Duration::from_millis(poll_ms))? {
             let ev = read()?;
             if let Some((w, h)) = event::dispatch(&mut app, term_area(tw, th), ev) {

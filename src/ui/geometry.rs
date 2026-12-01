@@ -37,6 +37,10 @@ const LAYERS_BOX_MIN_H: u16 = 4;
 const LAYERS_BOX_MAX_H: u16 = 7;
 const MIN_PALETTE_BOX_H: u16 = 8;
 const MIN_BUILDER_BOX_H: u16 = 9;
+/// Timeline box minimum (outer rows: borders, toolbar, header, one row).
+const MIN_TIMELINE_BOX_H: u16 = 6;
+/// Canvas box minimum while the timeline shares the column.
+const MIN_CANVAS_BOX_H: u16 = 5;
 
 /// Default height weights (permille of the column). The right column splits
 /// 40 / 35 / 25 so the layers list gets more room than the old 7-row cap; the
@@ -46,6 +50,8 @@ const DEFAULT_TOOLS_H: u16 = 600;
 const DEFAULT_PALETTE_H: u16 = 400;
 const DEFAULT_WIDGETS_H: u16 = 350;
 const DEFAULT_LAYERS_H: u16 = 250;
+/// Canvas / timeline split (permille of the canvas column).
+const DEFAULT_TIMELINE_H: u16 = 350;
 
 /// Persisted panel proportions (permille). `0` means "use the default", so an
 /// options file written before panels were resizable loads unchanged.
@@ -61,6 +67,8 @@ pub struct PanelSizes {
     pub palette: u16,
     pub widgets: u16,
     pub layers: u16,
+    /// Canvas / timeline split, permille of the canvas column.
+    pub timeline: u16,
 }
 
 /// One draggable border between two boxes (or a column edge).
@@ -71,6 +79,7 @@ pub enum ResizeEdge {
     Tools,
     Palette,
     Widgets,
+    Timeline,
 }
 
 /// Screen rects. `tools`, `colors`, `canvas`, `palette_*`, `widget_rows`,
@@ -93,6 +102,8 @@ pub struct LayoutAreas {
     pub tools: Rect,
     pub colors: Rect,
     pub canvas: Rect,
+    /// Timeline panel inner rect (empty while the panel is closed).
+    pub timeline: Rect,
     pub palette_tabs: Rect,
     pub palette_groups: Rect,
     pub palette_search: Rect,
@@ -114,6 +125,8 @@ pub struct LayoutAreas {
     pub tools_edge: Rect,
     pub palette_edge: Rect,
     pub widgets_edge: Rect,
+    /// The canvas / timeline seam (empty while the panel is closed).
+    pub timeline_edge: Rect,
     pub too_small: bool,
 }
 
@@ -125,6 +138,7 @@ impl LayoutAreas {
             (ResizeEdge::Tools, self.tools_edge),
             (ResizeEdge::Palette, self.palette_edge),
             (ResizeEdge::Widgets, self.widgets_edge),
+            (ResizeEdge::Timeline, self.timeline_edge),
         ];
         for (edge, r) in rows {
             if r.height > 0 && contains(r, col, row) {
@@ -151,6 +165,7 @@ impl LayoutAreas {
             ResizeEdge::Tools => self.tools_edge,
             ResizeEdge::Palette => self.palette_edge,
             ResizeEdge::Widgets => self.widgets_edge,
+            ResizeEdge::Timeline => self.timeline_edge,
         }
     }
 }
@@ -158,7 +173,7 @@ impl LayoutAreas {
 /// [`compute_layout_sized`] with the default panel proportions (tests).
 #[cfg(test)]
 pub fn compute_layout_mode(area: Rect, n_layers: usize, tab: usize, builder: bool) -> LayoutAreas {
-    compute_layout_sized(area, n_layers, tab, builder, &PanelSizes::default())
+    compute_layout_sized(area, n_layers, tab, builder, &PanelSizes::default(), false)
 }
 
 /// Pure layout with the user's persisted proportions: identical rects for
@@ -177,6 +192,7 @@ pub fn compute_layout_sized(
     tab: usize,
     builder: bool,
     sizes: &PanelSizes,
+    timeline_open: bool,
 ) -> LayoutAreas {
     if area.width < MIN_W || area.height < MIN_H {
         return LayoutAreas {
@@ -276,13 +292,42 @@ pub fn compute_layout_sized(
         menu_outer.width.saturating_sub(2),
         1,
     );
-    let canvas_outer = Rect::new(
+    let mut canvas_outer = Rect::new(
         center_outer.x,
         menu_outer.y + menu_outer.height,
         center_outer.width,
         center_outer.height.saturating_sub(menu_outer.height),
     );
+    // The timeline shares the canvas column: it takes the bottom rows and
+    // pushes the canvas box up, while both side columns keep their height.
+    let mut timeline_outer = Rect::new(canvas_outer.x, canvas_outer.y, 0, 0);
+    let mut timeline_edge = Rect::new(canvas_outer.x, canvas_outer.y, 0, 0);
+    if timeline_open && canvas_outer.height > 0 {
+        let total = canvas_outer.height;
+        let share = resolved_weight(sizes.timeline, DEFAULT_TIMELINE_H);
+        let min_canvas = MIN_CANVAS_BOX_H.min(total.saturating_sub(3));
+        let max_h = total.saturating_sub(min_canvas).min(total).max(3);
+        let min_h = MIN_TIMELINE_BOX_H.min(max_h);
+        let want = scale(total, share).clamp(min_h, max_h);
+        let canvas_h = total.saturating_sub(want);
+        canvas_outer.height = canvas_h;
+        timeline_outer = Rect::new(
+            canvas_outer.x,
+            canvas_outer.y + canvas_h,
+            canvas_outer.width,
+            total - canvas_h,
+        );
+        if canvas_h > 0 {
+            timeline_edge = Rect::new(
+                canvas_outer.x,
+                canvas_outer.y + canvas_h - 1,
+                canvas_outer.width,
+                2,
+            );
+        }
+    }
     let canvas = inset1(canvas_outer);
+    let timeline = inset1(timeline_outer);
 
     // Right column: palette, widgets, layers in stored proportions. The
     // proportion split only applies while every box keeps its minimum; on a
@@ -411,6 +456,7 @@ pub fn compute_layout_sized(
         tools,
         colors,
         canvas,
+        timeline,
         palette_tabs,
         palette_groups,
         palette_search,
@@ -425,6 +471,7 @@ pub fn compute_layout_sized(
         tools_edge,
         palette_edge,
         widgets_edge,
+        timeline_edge,
         too_small: false,
     }
 }
@@ -450,6 +497,7 @@ impl PanelSizes {
             palette: resolved_weight(self.palette, DEFAULT_PALETTE_H),
             widgets: resolved_weight(self.widgets, DEFAULT_WIDGETS_H),
             layers: resolved_weight(self.layers, DEFAULT_LAYERS_H),
+            timeline: resolved_weight(self.timeline, DEFAULT_TIMELINE_H),
         }
     }
 }

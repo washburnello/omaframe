@@ -1901,7 +1901,13 @@ impl App {
                 self.sel_epoch = self.sel_epoch.wrapping_add(1);
                 if self
                     .history
-                    .commit_multi(&mut self.doc, &[], self.gesture_sel.clone(), Some(before))
+                    .commit_multi(
+                        &mut self.doc,
+                        &[],
+                        self.gesture_sel.clone(),
+                        Some(before),
+                        self.frame,
+                    )
                 {
                     self.dirty = true;
                 }
@@ -1923,7 +1929,13 @@ impl App {
                 self.sel_epoch = self.sel_epoch.wrapping_add(1);
                 if self
                     .history
-                    .commit_multi(&mut self.doc, &[], self.gesture_sel.clone(), Some(before))
+                    .commit_multi(
+                        &mut self.doc,
+                        &[],
+                        self.gesture_sel.clone(),
+                        Some(before),
+                        self.frame,
+                    )
                 {
                     self.dirty = true;
                 }
@@ -1949,7 +1961,13 @@ impl App {
                 self.sel_epoch = self.sel_epoch.wrapping_add(1);
                 if self
                     .history
-                    .commit_multi(&mut self.doc, &[], self.gesture_sel.clone(), Some(before))
+                    .commit_multi(
+                        &mut self.doc,
+                        &[],
+                        self.gesture_sel.clone(),
+                        Some(before),
+                        self.frame,
+                    )
                 {
                     self.dirty = true;
                 }
@@ -2259,7 +2277,7 @@ impl App {
         self.doc.nodes.push(node);
         if self
             .history
-            .commit_multi(&mut self.doc, &[], self.gesture_sel.clone(), before)
+            .commit_multi(&mut self.doc, &[], self.gesture_sel.clone(), before, self.frame)
         {
             self.dirty = true;
         }
@@ -2332,7 +2350,7 @@ impl App {
                 let n = remove.len();
                 if self
                     .history
-                    .commit_multi(&mut self.doc, &[], before, snapshot)
+                    .commit_multi(&mut self.doc, &[], before, snapshot, self.frame)
                 {
                     self.dirty = true;
                     self.set_status(format!("deleted {n} object(s)"));

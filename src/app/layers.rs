@@ -742,6 +742,7 @@ impl App {
         self.commit_text();
         if self.history.undo(&mut self.doc) {
             self.sync_entered();
+            self.sync_timeline();
             self.sel = self.history.selection().clone();
             self.dirty = true;
             self.set_status("undo");
@@ -755,6 +756,7 @@ impl App {
         self.commit_text();
         if self.history.redo(&mut self.doc) {
             self.sync_entered();
+            self.sync_timeline();
             self.sel = self.history.selection().clone();
             self.dirty = true;
             self.set_status("redo");

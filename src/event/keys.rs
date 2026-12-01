@@ -113,6 +113,25 @@ fn handle_builder_edit_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> 
     true
 }
 
+/// Timeline toolbar field (fps or one frame's duration): digits replace then
+/// extend the value, Backspace edits, Left/Right and the wheel step it,
+/// Enter commits, Esc cancels.
+fn handle_timeline_edit_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
+    if mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) {
+        return false;
+    }
+    match code {
+        KeyCode::Esc => app.cancel_timeline_edit(),
+        KeyCode::Enter => app.commit_timeline_edit(),
+        KeyCode::Backspace | KeyCode::Delete => app.timeline_edit_clear(),
+        KeyCode::Left => app.timeline_edit_step(-1),
+        KeyCode::Right => app.timeline_edit_step(1),
+        KeyCode::Char(c) => app.timeline_edit_push(c),
+        _ => {}
+    }
+    true
+}
+
 /// Inline layer rename: plain keys feed the buffer; Enter commits, Esc
 /// cancels.
 fn handle_rename_key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> bool {
@@ -149,6 +168,9 @@ pub(crate) fn handle_key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
         return;
     }
     if app.options_open && app.settings_key(code, mods) {
+        return;
+    }
+    if app.timeline_edit_active() && handle_timeline_edit_key(app, code, mods) {
         return;
     }
     if app.title_edit_active() {

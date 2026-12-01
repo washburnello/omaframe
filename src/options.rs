@@ -130,6 +130,13 @@ pub const ROWS: &[SettingDef] = &[
         hint: "dim every layer but the active one while editing",
     },
     SettingDef {
+        id: "onion_frames",
+        section: 1,
+        label: "onion frames",
+        kind: RowKind::Number { min: 0, max: 3 },
+        hint: "ghost frames on each side of the playhead · 0..3",
+    },
+    SettingDef {
         id: "animate_widgets",
         section: 2,
         label: "animate widgets",
@@ -235,6 +242,13 @@ pub const ROWS: &[SettingDef] = &[
         hint: "read-only · .oframe schema version",
     },
     SettingDef {
+        id: "frames",
+        section: 5,
+        label: "frames",
+        kind: RowKind::Info,
+        hint: "read-only · timeline length",
+    },
+    SettingDef {
         id: "pointer_support",
         section: 5,
         label: "pointer shapes",
@@ -275,6 +289,8 @@ pub struct Options {
     /// Onion skinning on the canvas: every layer but the active one is
     /// dimmed. View-only; exports, copies and picks never see it.
     pub onion_skin: bool,
+    /// Ghost frames on each side of the playhead (0 disables frame ghosts).
+    pub onion_frames: u16,
     /// Style the widget picker stamps new widgets in.
     pub widget_style: String,
     /// List recent files in the file dialogs.
@@ -287,6 +303,8 @@ pub struct Options {
     pub panel_palette_h: u16,
     pub panel_widgets_h: u16,
     pub panel_layers_h: u16,
+    /// Canvas / timeline split, permille of the canvas column.
+    pub panel_timeline_h: u16,
 }
 
 impl Default for Options {
@@ -301,6 +319,7 @@ impl Default for Options {
             new_preview_dark: true,
             origin_guides: true,
             onion_skin: false,
+            onion_frames: 1,
             widget_style: omaframe::widgets::BUILTIN_STYLE.to_string(),
             show_recent: true,
             panel_left_w: 0,
@@ -309,6 +328,7 @@ impl Default for Options {
             panel_palette_h: 0,
             panel_widgets_h: 0,
             panel_layers_h: 0,
+            panel_timeline_h: 0,
         }
     }
 }
@@ -337,6 +357,7 @@ impl Options {
             "new_preview_dark" => preview_label(self.new_preview_dark).to_string(),
             "origin_guides" => onoff(self.origin_guides),
             "onion_skin" => onoff(self.onion_skin),
+            "onion_frames" => self.onion_frames.to_string(),
             "show_recent" => onoff(self.show_recent),
             "panel_reset" => "reset".to_string(),
             "recent_clear" => "clear".to_string(),
@@ -354,12 +375,13 @@ impl Options {
             palette: self.panel_palette_h,
             widgets: self.panel_widgets_h,
             layers: self.panel_layers_h,
+            timeline: self.panel_timeline_h,
         }
     }
 
     fn to_text(&self) -> String {
         format!(
-            "confirm_quit={}\nkeep_search={}\npointer_shapes={}\nanimate_widgets={}\nnew_file_w={}\nnew_file_h={}\nnew_preview_dark={}\norigin_guides={}\nonion_skin={}\nwidget_style={}\nshow_recent={}\npanel_left_w={}\npanel_right_w={}\npanel_tools_h={}\npanel_palette_h={}\npanel_widgets_h={}\npanel_layers_h={}\n",
+            "confirm_quit={}\nkeep_search={}\npointer_shapes={}\nanimate_widgets={}\nnew_file_w={}\nnew_file_h={}\nnew_preview_dark={}\norigin_guides={}\nonion_skin={}\nonion_frames={}\nwidget_style={}\nshow_recent={}\npanel_left_w={}\npanel_right_w={}\npanel_tools_h={}\npanel_palette_h={}\npanel_widgets_h={}\npanel_layers_h={}\npanel_timeline_h={}\n",
             self.confirm_quit as u8,
             self.keep_search as u8,
             self.pointer_shapes.label(),
@@ -369,6 +391,7 @@ impl Options {
             self.new_preview_dark as u8,
             self.origin_guides as u8,
             self.onion_skin as u8,
+            self.onion_frames,
             self.widget_style,
             self.show_recent as u8,
             self.panel_left_w,
@@ -377,6 +400,7 @@ impl Options {
             self.panel_palette_h,
             self.panel_widgets_h,
             self.panel_layers_h,
+            self.panel_timeline_h,
         )
     }
 
@@ -405,6 +429,7 @@ impl Options {
                 "new_preview_dark" => o.new_preview_dark = b(),
                 "origin_guides" => o.origin_guides = b(),
                 "onion_skin" => o.onion_skin = b(),
+                "onion_frames" => o.onion_frames = v.parse::<u16>().unwrap_or(1).min(3),
                 "widget_style" if !v.is_empty() => o.widget_style = v.to_string(),
                 "show_recent" => o.show_recent = b(),
                 "panel_left_w" => o.panel_left_w = pct(),
@@ -413,6 +438,7 @@ impl Options {
                 "panel_palette_h" => o.panel_palette_h = pct(),
                 "panel_widgets_h" => o.panel_widgets_h = pct(),
                 "panel_layers_h" => o.panel_layers_h = pct(),
+                "panel_timeline_h" => o.panel_timeline_h = pct(),
                 _ => {}
             }
         }
@@ -524,6 +550,12 @@ impl App {
             "theme" => theme_name_value(),
             "theme_path" => theme_path_value(),
             "file_format" => format!("v{}", omaframe::model::FILE_VERSION),
+            "frames" => format!(
+                "{} · {} fps · {}",
+                self.doc.frames.len(),
+                self.doc.frames.fps,
+                self.doc.frames.loop_mode.as_str()
+            ),
             "pointer_support" => crate::pointer::status_text(self.options.pointer_shapes),
             "save_folder" => self
                 .last_dir
@@ -617,6 +649,7 @@ impl App {
         match id {
             "new_w" => Some(self.options.new_file_w as i32),
             "new_h" => Some(self.options.new_file_h as i32),
+            "onion_frames" => Some(self.options.onion_frames as i32),
             _ => None,
         }
     }
@@ -630,10 +663,15 @@ impl App {
 
     fn settings_apply_number(&mut self, id: &str, value: i32) {
         let Some((min, max)) = Self::settings_range(id) else { return };
-        let v = value.clamp(min, max).max(1) as u16;
+        let v = value.clamp(min, max) as u16;
         match id {
             "new_w" => self.options.new_file_w = v,
             "new_h" => self.options.new_file_h = v,
+            "onion_frames" => {
+                self.options.onion_frames = v.min(3);
+                // Frame ghosts are view-only: re-render, no undo entry.
+                self.history.touch();
+            }
             _ => return,
         }
         if !cfg!(test) {
@@ -685,6 +723,7 @@ impl App {
             || self.widgets_search_focused
             || self.search_focused
             || self.inspector_edit().is_some()
+            || self.timeline_edit_active()
             || (self.tool == crate::app::Tool::Text && self.is_text_session())
     }
 

@@ -75,11 +75,10 @@ impl NamedLayer {
 }
 ```
 
-One frame index drives every read: `App.frame` (always 0 — the frame tools
-paint into — until the timeline lands) is passed to compose, the node render
-walk, exports, picks and the clipboard. A hold at index 0 resolves to an empty
-canvas. Frames (§5.1) exist in the type and the file so the timeline phase
-needs no format change.
+One frame index drives every read: `App.frame` (the playhead — the frame the
+tools paint into) is passed to compose, the node render walk, exports, picks
+and the clipboard. A hold at index 0 resolves to an empty canvas. The timeline
+panel (§5.1) moves the playhead; playback moves it on a clock.
 
 Validation: `fg` is a theme variable name (`[a-z][a-z0-9_]*`); `bg` is the
 same or transparent (`None`, written as `null`); `ch` is at most one spacing
@@ -190,15 +189,15 @@ pub struct History {
 }
 ```
 
-- `commit(doc, patch)` commits to the active layer on frame 0.
+- `commit(doc, patch)` commits to the active layer on frame 0 (convenience).
 - `commit_layer(doc, idx, patch, selection)` commits to one layer on frame 0.
 - `commit_canvas(doc, canvas, patch, selection)` commits to one canvas — a
-  layer or an object's interior — and `commit_canvases(doc, patches,
-  selection, nodes_before)` does several in one entry. Interior edits are
-  always canvas-qualified this way (`CanvasId::Interior(id)`), so undo can
-  never land them on a layer that shares the frame.
-- `commit_multi(doc, patches, selection, nodes_before)` commits one patch per
-  layer as a single entry (a move can span layers).
+  layer or an object's interior, on the named frame — and `commit_canvases(
+  doc, patches, selection, nodes_before)` does several in one entry. Interior
+  edits are always canvas-qualified this way (`CanvasId::Interior(id)`), so
+  undo can never land them on a layer that shares the frame.
+- `commit_multi(doc, patches, selection, nodes_before, frame)` commits one
+  patch per layer as a single entry on `frame` (a move can span layers).
 - `commit_full(..., nodes_before)` is the one-layer form and also snapshots
   the object list.
 - `commit_structure(doc, layers_before, active_before, selection)` records a
@@ -206,9 +205,12 @@ pub struct History {
   `commit_structure_full` also snapshots the object list (layer delete/reorder
   remap or drop objects, so their indices must revert with the stack).
 - `commit_styles` snapshots the embedded style map (update-from-library).
-- `commit_frames(op, selection)` records a timeline change; the op is its own
-  inverse (`FramesOp::apply` applies and returns the reverse). No op pushes
-  frames yet — the type exists for the timeline phase.
+- `commit_frames(op, selection)` records a timeline change. The change is
+  applied to the document first; `op` is the inverse, and
+  `FramesOp::apply(doc)` applies it and returns the reverse for redo.
+- Committing a patch to a **held** cel materializes its copy-on-write `Own`
+  cel; the same entry also carries `FramesOp::Cels` restoring the hold, so
+  undo puts the cel back as it was (content and own/hold state together).
 - `generation()` is the cheap invalidation key for derived state that scans
   the document (the canvas hover pick); `touch()` bumps it for structural
   toggles that change what is drawn without an undo entry (layer visibility)
@@ -244,7 +246,14 @@ pub struct Frames { pub list: Vec<Frame>, pub fps: u32, pub loop_mode: LoopMode 
 
 `Frames::default()` is one frame at `1000/12 = 83 ms`, 12 fps, loop once. A
 cel holds (reuses the nearest earlier `Own` cel); a hold at frame 0 resolves
-to an empty canvas. The loader pads a short `cels` list with holds and
+to an empty canvas. A document with more than one frame is an animation.
+
+Structural timeline edits move every canvas's cel list in step, so each op
+carries the cels it inserted or dropped and undo restores content, not just
+timing. `Document::insert_frame` / `remove_frame` / `move_frame` /
+`set_cel` are the shared primitives; missing canvases get holds so every
+canvas stays one cel per frame. The playhead (`App.frame`) and playback are
+view state: they never push an undo entry and never dirty the document. The loader pads a short `cels` list with holds and
 truncates a long one, reporting it as a load warning rather than failing.
 `load_json` / `load_file` discard warnings; `load_json_with_warnings` /
 `load_file_with_warnings` return them (the CLI prints them to stderr).
@@ -595,8 +604,10 @@ Every exporter takes the frame index it reads:
 - `content_bounds(doc, frame)` and `export_frame(doc, frame)` walk the same
   frame.
 
-The CLI exports frame 0. Onion skinning (the persisted `onion_skin` option)
-is view-only: it never changes an export, a copy, a flatten or a pick.
+The CLI exports frame 0. The app's canvas, Edit ▸ Export to clipboard and
+the clipboard read `App.frame` (the playhead). Onion skinning (the persisted
+`onion_skin` / `onion_frames` options) is view-only: it never changes an
+export, a copy, a flatten or a pick. Playback only moves the playhead.
 
 `EXPORT_MAX_CELLS` bounds a single export walk. The CLI checks it up front
 and fails loudly; the in-app exporters clamp.

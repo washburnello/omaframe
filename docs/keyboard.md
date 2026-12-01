@@ -28,7 +28,26 @@ whichever field has focus, and nowhere else.
 Fields include the Text tool session, the file dialog's path field and
 inline `New Folder` row, the File row's inline name/folder/rename field, the
 palette and Widgets searches, inspector text/int edits, layer rename, style
-names, builder names/categories/slot names, and any other inline editor.
+names, builder names/categories/slot names, the timeline's fps and
+per-frame duration fields, and any other inline editor.
+
+The timeline is mouse-only like everything else: there is no play/pause key,
+no frame-stepping key and no scrub key. Play, transport, fps, loop, frame
+duration and the structural frame buttons are all clicks on the panel and
+its Edit-menu items.
+
+## Timeline fields
+
+Clicking `{n} fps` or right-clicking a frame number opens an inline numeric
+field on the timeline toolbar:
+
+| Key | Action |
+|---|---|
+| digits | type the value (the first digit replaces it) |
+| `Backspace` / `Delete` | clear the value |
+| `Left` / `Right` | step it (fps 1–60, duration 16–10000 ms) |
+| `Enter` | confirm |
+| `Esc` | cancel the edit |
 
 Nothing outside a focused field responds to keys. Clicking a field focuses it
 with the caret where clicked; clicking anywhere else unfocuses it (and
@@ -62,9 +81,11 @@ the same row) opens the folder/file; a single click only selects.
 
 The top border carries `New`, `Save`, `SaveAs`, `Open`, `Edit`, `Settings` and
 `Quit`. Clicking `Edit` opens a dropdown with Undo, Redo, Cut, Copy, Paste,
-Delete, Select all, Export to clipboard, Flatten widget, Convert to
-characters, Convert to shape, Save selection as widget, Cycle box style,
-Toggle arrowheads, Swap pots, Toggle preview and Update styles. Rows that cannot do anything right now are dimmed. Hover
+Delete, Select all, Export to clipboard, Add frame, Show timeline, Hide
+timeline, Flatten widget, Convert to characters, Convert to shape, Save
+selection as widget, Cycle box style, Toggle arrowheads, Swap pots, Toggle
+preview and Update styles. Rows that cannot do anything right now are
+dimmed. Hover
 highlights a row, a click runs it, and a click outside (or `Esc`) closes the
 dropdown.
 

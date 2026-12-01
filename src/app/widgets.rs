@@ -401,7 +401,13 @@ impl App {
         self.doc.nodes.push(widget);
         if self
             .history
-            .commit_multi(&mut self.doc, &[], self.gesture_sel.clone(), nodes_before)
+            .commit_multi(
+                &mut self.doc,
+                &[],
+                self.gesture_sel.clone(),
+                nodes_before,
+                self.frame,
+            )
         {
             self.dirty = true;
         }
@@ -478,9 +484,11 @@ impl App {
         let nodes_before = Some(self.doc.nodes.clone());
         self.doc.nodes.retain(|w| !remove.contains(&w.id));
         let selection = self.sel.clone();
+        // Flatten bakes widget art (computed at frame 0) into frame 0: a
+        // widget node is one object across every frame.
         if self
             .history
-            .commit_multi(&mut self.doc, &patches, selection, nodes_before)
+            .commit_multi(&mut self.doc, &patches, selection, nodes_before, 0)
         {
             self.dirty = true;
         }

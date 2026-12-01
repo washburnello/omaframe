@@ -14,6 +14,9 @@ pub enum EditItem {
     Delete,
     SelectAll,
     Export,
+    AddFrame,
+    ShowTimeline,
+    HideTimeline,
     Divider,
     Flatten,
     ConvertToCharacters,
@@ -28,7 +31,7 @@ pub enum EditItem {
 }
 
 /// Dropdown rows in display order. Render and hit-testing share it.
-pub const EDIT_ITEMS: [EditItem; 19] = [
+pub const EDIT_ITEMS: [EditItem; 22] = [
     EditItem::Undo,
     EditItem::Redo,
     EditItem::Cut,
@@ -37,6 +40,9 @@ pub const EDIT_ITEMS: [EditItem; 19] = [
     EditItem::Delete,
     EditItem::SelectAll,
     EditItem::Export,
+    EditItem::AddFrame,
+    EditItem::ShowTimeline,
+    EditItem::HideTimeline,
     EditItem::Divider,
     EditItem::Flatten,
     EditItem::ConvertToCharacters,
@@ -61,6 +67,9 @@ impl EditItem {
             EditItem::Delete => "Delete",
             EditItem::SelectAll => "Select all",
             EditItem::Export => "Export to clipboard",
+            EditItem::AddFrame => "Add frame",
+            EditItem::ShowTimeline => "Show timeline",
+            EditItem::HideTimeline => "Hide timeline",
             EditItem::Divider => "",
             EditItem::Flatten => "Flatten widget",
             EditItem::ConvertToCharacters => "Convert to characters",
@@ -83,6 +92,9 @@ impl EditItem {
             EditItem::Cut | EditItem::Delete => !app.sel.is_empty(),
             EditItem::Copy => !app.sel.is_empty() || omaframe::model::content_bounds(&app.doc, app.frame).is_some(),
             EditItem::Paste => true,
+            EditItem::AddFrame => true,
+            EditItem::ShowTimeline => !app.timeline_visible(),
+            EditItem::HideTimeline => app.timeline_visible(),
             EditItem::SelectAll => omaframe::model::content_bounds(&app.doc, app.frame).is_some(),
             EditItem::SaveSelectionAsWidget | EditItem::Flatten => !app.sel.is_empty(),
             EditItem::ConvertToCharacters => !app.sel.ids().is_empty(),
@@ -138,6 +150,12 @@ impl App {
             }
             EditItem::SelectAll => self.select_all(),
             EditItem::Export => self.export_clipboard_text(),
+            EditItem::AddFrame => {
+                self.add_frame_after_current();
+                self.timeline_shown = Some(true);
+            }
+            EditItem::ShowTimeline => self.show_timeline(),
+            EditItem::HideTimeline => self.hide_timeline(),
             EditItem::Flatten => self.flatten_selected_widgets(),
             EditItem::ConvertToCharacters => self.convert_to_characters(),
             EditItem::ConvertToShape => self.convert_to_shape(),

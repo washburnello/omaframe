@@ -194,9 +194,65 @@ fn tail_len_for(app: &App) -> usize {
     12 + app.cursor.0.to_string().len() + app.cursor.1.to_string().len()
 }
 
-/// Canvas bottom border: `╰─┘Size:{WxH}└──…──╯` (`"empty"` when there is no
-/// content), exactly `w + 2` cells. Hover hints live on the status line.
-fn canvas_bottom(w: usize, size: Option<(u32, u32)>, t: &theme::Theme) -> Line<'static> {
+/// The timeline affordance group on the canvas bottom border:
+/// `┐▸ frames┌` (10 cells), `▾` once the panel is open.
+const FRAMES_GROUP_W: usize = 10;
+
+fn frames_label(visible: bool) -> &'static str {
+    if visible {
+        "▾ frames"
+    } else {
+        "▸ frames"
+    }
+}
+
+/// Start column (relative to the border's left edge) of the affordance, or
+/// `None` when the border is too narrow for it.
+fn frames_group_x(total: usize) -> Option<usize> {
+    total.checked_sub(FRAMES_GROUP_W + 1).filter(|x| *x >= 12)
+}
+
+/// Width of the `Size:…` head before the affordance, mirroring
+/// [`canvas_bottom`]'s span build.
+fn bottom_head_len(size: Option<(u32, u32)>) -> usize {
+    match size {
+        Some((w, h)) => 3 + 5 + w.to_string().len() + 1 + h.to_string().len() + 1,
+        None => 3 + 5 + 5 + 1,
+    }
+}
+
+/// True when `(col, row)` is the `▸ frames` affordance on the canvas bottom
+/// border (the timeline's open/close control). The affordance is drawn exactly
+/// when the head leaves room for it, so this checks the same length.
+pub fn hit_canvas_frames(areas: &LayoutAreas, app: &App, col: u16, row: u16) -> bool {
+    if areas.canvas.width == 0 || areas.canvas.height == 0 {
+        return false;
+    }
+    let outer = outer_of(areas.canvas);
+    if row != outer.y + outer.height.saturating_sub(1) {
+        return false;
+    }
+    let total = areas.canvas.width as usize + 2;
+    let Some(start) = frames_group_x(total) else {
+        return false;
+    };
+    let size = model::content_bounds(&app.doc, app.frame).map(|b| (b.w, b.h));
+    if start < bottom_head_len(size) {
+        return false;
+    }
+    let off = col.saturating_sub(outer.x) as usize;
+    off >= start && off < start + FRAMES_GROUP_W
+}
+
+/// Canvas bottom border: `╰─┘Size:{WxH}└──…──┐▸ frames┌╯` (`"empty"` when
+/// there is no content), exactly `w + 2` cells. Hover hints live on the
+/// status line.
+fn canvas_bottom(
+    w: usize,
+    size: Option<(u32, u32)>,
+    t: &theme::Theme,
+    timeline_open: bool,
+) -> Line<'static> {
     let edge = Style::default().fg(tool_var(t, "yellow"));
     let word = Style::default().fg(tool_var(t, "dark_foreground"));
     let sep = Style::default().fg(tool_var(t, "selection"));
@@ -235,7 +291,18 @@ fn canvas_bottom(w: usize, size: Option<(u32, u32)>, t: &theme::Theme) -> Line<'
         return Line::from(Span::styled(truncate_to(&plain, total), edge));
     }
     let mut spans = head;
-    spans.push(Span::styled("─".repeat(total - head_len - 1), edge));
+    match frames_group_x(total) {
+        Some(start) if start >= head_len => {
+            spans.push(Span::styled("─".repeat(start - head_len), edge));
+            spans.push(Span::styled("┐".to_string(), edge));
+            spans.push(Span::styled(
+                frames_label(timeline_open).to_string(),
+                Style::default().fg(tool_var(t, "dark_foreground")),
+            ));
+            spans.push(Span::styled("┌".to_string(), edge));
+        }
+        _ => spans.push(Span::styled("─".repeat(total - head_len - 1), edge)),
+    }
     spans.push(Span::styled("╯".to_string(), edge));
     Line::from(spans)
 }
@@ -554,7 +621,7 @@ pub(crate) fn render_canvas(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &t
         outer,
         top,
         Style::default().fg(tool_var(t, "yellow")),
-        canvas_bottom(w, size, t),
+        canvas_bottom(w, size, t, app.timeline_visible()),
     );
 }
 
@@ -646,7 +713,7 @@ mod tests {
         assert_eq!(truncate_to("ab", 5), "ab");
         assert_eq!(fit_to("漢", 3), "漢 ");
         let t = theme::defaults();
-        assert_eq!(canvas_bottom(20, Some((1, 1)), &t).width(), 22);
+        assert_eq!(canvas_bottom(20, Some((1, 1)), &t, false).width(), 22);
         assert_eq!(canvas_top(20, 0, 0, 3, 4, &t).width(), 22);
         // A wide char on the canvas's last column ellipsizes rather than
         // bleeding into the border.

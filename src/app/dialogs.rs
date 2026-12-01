@@ -142,6 +142,8 @@ impl App {
             self.options.new_file_h as u32,
         );
         self.doc.preview_dark = self.options.new_preview_dark;
+        self.frame = 0;
+        self.sync_timeline();
         self.overlay_cache.invalidate();
         self.preview_dark = self.doc.preview_dark;
         self.palette_tab = palette_tab_index(&self.doc.palette_tab);
@@ -224,6 +226,7 @@ impl App {
                 self.preview_dark = doc.preview_dark;
                 self.palette_tab = palette_tab_index(&doc.palette_tab);
                 self.doc = doc;
+                self.sync_timeline();
                 self.overlay_cache.invalidate();
                 self.file_path = Some(abs.clone());
                 self.saved_at = std::fs::metadata(&abs).ok().and_then(|m| m.modified().ok());

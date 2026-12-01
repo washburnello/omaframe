@@ -131,6 +131,13 @@ fn check_scroll_thumbs(
         let (rect, total, scroll) = ui::template_bar(areas, app);
         return grab(app::ScrollBar::Template, rect, total, scroll);
     }
+    if app.timeline_visible() {
+        if let Some(g) = ui::timeline_geom(areas, app) {
+            if let Some(d) = grab(app::ScrollBar::Timeline, g.rows, g.total_rows, g.first_row) {
+                return Some(d);
+            }
+        }
+    }
     if app.inspected_widget_id().is_some() {
         grab(
             app::ScrollBar::Widgets,
@@ -170,6 +177,10 @@ fn apply_scroll_drag(app: &mut App, areas: &LayoutAreas, row: u16) {
         }
         app::ScrollBar::Widgets if inspecting => (app.inspector_rows().len(), areas.widget_rows),
         app::ScrollBar::Widgets => (ui::widgets_bar_total(app), ui::widgets_list_rect(areas)),
+        app::ScrollBar::Timeline => match ui::timeline_geom(areas, app) {
+            Some(g) => (g.total_rows, g.rows),
+            None => return,
+        },
         app::ScrollBar::Dialog => return,
     };
     // Signed track row below the ▲ (overshoot clamps inside the math).
@@ -191,6 +202,7 @@ fn apply_scroll_drag(app: &mut App, areas: &LayoutAreas, row: u16) {
         app::ScrollBar::Template => app.template_scroll = scroll,
         app::ScrollBar::Widgets if inspecting => app.set_inspector_scroll(scroll),
         app::ScrollBar::Widgets => app.set_widgets_scroll(scroll, rect.height as usize),
+        app::ScrollBar::Timeline => app.timeline_rows_scroll = scroll,
         app::ScrollBar::Dialog => {}
     }
 }
@@ -242,6 +254,12 @@ pub(crate) fn handle_mouse(
             handle_left_down(app, areas, &groups, col, row, shift, alt)
         }
         MouseEventKind::Drag(MouseButton::Left) => {
+            if app.scrub_drag {
+                if let Some(frame) = ui::timeline_frame_under(areas, app, col) {
+                    app.set_frame(frame);
+                }
+                return;
+            }
             if app.layer_drag.is_some() {
                 app.layer_hover =
                     ui::layer_row_at(areas, app, col, row).and_then(|r| r.tree_row());
@@ -256,6 +274,18 @@ pub(crate) fn handle_mouse(
             }
         }
         MouseEventKind::Up(MouseButton::Left) => {
+            if app.scrub_drag {
+                app.scrub_drag = false;
+                return;
+            }
+            if let Some(from) = app.reorder_drag.take() {
+                if let Some(to) = ui::timeline_frame_under(areas, app, col) {
+                    if to != from {
+                        app.move_frame(from, to);
+                    }
+                }
+                return;
+            }
             if app.layer_drag.is_some() {
                 finish_tree_drag(app, areas, col, row);
                 return;
@@ -302,6 +332,7 @@ pub(crate) fn handle_mouse(
             });
             app.file_hover = ui::hit_file_row(areas, app, col, row).is_some();
             app.onion_hover = ui::hit_layer_onion(areas, col, row);
+            set_timeline_hover(app, areas, col, row);
             if app.layer_drag.is_none() {
                 app.layer_hover =
                     ui::layer_row_at(areas, app, col, row).and_then(|r| r.tree_row());
@@ -381,6 +412,13 @@ fn handle_left_down(
     alt: bool,
 ) {
     app.resize_hover = None;
+    // The canvas bottom border's `▸ frames` affordance opens/closes the
+    // timeline and must win over the seam it sits on.
+    if ui::hit_canvas_frames(areas, app, col, row) {
+        app.commit_timeline_edit();
+        app.toggle_timeline();
+        return;
+    }
     // Title-bar controls on a seam row (onion button, layer reorder) win over
     // the resize.
     if let Some(edge) = areas.resize_at(col, row).filter(|_| {
@@ -402,6 +440,13 @@ fn handle_left_down(
     if let Some(drag) = check_scroll_thumbs(app, areas, col, row) {
         app.scroll_drag = Some(drag);
         return;
+    }
+    if handle_timeline_click(app, areas, col, row, shift) {
+        return;
+    }
+    // A press anywhere else leaves the timeline's inline field.
+    if app.timeline_edit_active() {
+        app.commit_timeline_edit();
     }
     if handle_colors_click(app, areas, groups, col, row) {
         return;
@@ -649,7 +694,11 @@ fn handle_canvas_click(    app: &mut App,
     row: u16,
     shift: bool,
     alt: bool,
-) {    if app.template.is_some() {
+) {    if app.is_playing() {
+        app.pause_playback();
+        return;
+    }
+    if app.template.is_some() {
         app.set_template_hover(Some(pos));
     }
     if app.tool == Tool::Pan {
@@ -892,6 +941,118 @@ fn finish_tree_drag(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) -> b
     true
 }
 
+/// Timeline hover state: the toolbar control, header frame, canvas row and
+/// cel under the pointer, cleared anywhere else.
+fn set_timeline_hover(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) {
+    app.timeline_button_hover = None;
+    app.timeline_header_hover = None;
+    app.timeline_cel_hover = None;
+    app.timeline_hover = None;
+    match ui::hit_timeline(areas, app, col, row) {
+        Some(ui::TimelineHit::Button(button)) => app.timeline_button_hover = Some(button),
+        Some(ui::TimelineHit::Header(frame)) => app.timeline_header_hover = Some(frame),
+        Some(ui::TimelineHit::RowLabel(canvas)) => app.timeline_hover = Some(canvas),
+        Some(ui::TimelineHit::Cel(canvas, frame)) => {
+            app.timeline_hover = Some(canvas);
+            app.timeline_cel_hover = Some((canvas, frame));
+        }
+        Some(ui::TimelineHit::Bar(_)) | None => {}
+    }
+}
+
+/// Left press on the timeline: toolbar transport and structural buttons,
+/// header scrub / Shift-drag reorder, canvas rows and cels. True when the
+/// panel owned the press.
+fn handle_timeline_click(
+    app: &mut App,
+    areas: &LayoutAreas,
+    col: u16,
+    row: u16,
+    shift: bool,
+) -> bool {
+    if !app.timeline_visible() || !ui::over_timeline(areas, col, row) {
+        return false;
+    }
+    let Some(hit) = ui::hit_timeline(areas, app, col, row) else {
+        return true;
+    };
+    app.commit_timeline_edit();
+    match hit {
+        ui::TimelineHit::Bar(bar) => {
+            let Some(g) = ui::timeline_geom(areas, app) else {
+                return true;
+            };
+            match bar {
+                ui::BarHit::Up => app.scroll_timeline_rows(-1, g.total_rows, g.visible_rows),
+                ui::BarHit::Down => app.scroll_timeline_rows(1, g.total_rows, g.visible_rows),
+                ui::BarHit::Jump(tr) => {
+                    app.timeline_rows_scroll =
+                        ui::bar_track_target(g.total_rows, g.visible_rows, tr);
+                }
+            }
+        }
+        ui::TimelineHit::Button(button) => timeline_button(app, button),
+        ui::TimelineHit::Header(frame) => {
+            if shift {
+                app.reorder_drag = Some(frame);
+            } else {
+                app.set_frame(frame);
+                app.scrub_drag = true;
+            }
+        }
+        ui::TimelineHit::RowLabel(canvas) => {
+            app.timeline_pick_canvas(canvas, app.frame as usize)
+        }
+        ui::TimelineHit::Cel(canvas, frame) => app.timeline_pick_canvas(canvas, frame),
+    }
+    true
+}
+
+fn timeline_button(app: &mut App, button: app::TimelineButton) {
+    match button {
+        app::TimelineButton::First => app.set_frame(0),
+        app::TimelineButton::Prev => app.step_frame(-1),
+        app::TimelineButton::PlayPause => app.toggle_playback(),
+        app::TimelineButton::Next => app.step_frame(1),
+        app::TimelineButton::Last => app.set_frame(usize::MAX),
+        app::TimelineButton::Fps => {
+            app.begin_timeline_edit(app::TimelineEditKind::Fps);
+        }
+        app::TimelineButton::Loop => app.cycle_loop_mode(),
+        app::TimelineButton::Add => app.add_frame_after_current(),
+        app::TimelineButton::Duplicate => app.duplicate_current_frame(),
+        app::TimelineButton::Hold => app.insert_hold_before_current(),
+        app::TimelineButton::Delete => {
+            app.arm_or_delete_frame();
+        }
+        app::TimelineButton::Readout => {}
+    }
+}
+
+/// Right press on the timeline: a cel toggles own/hold, a frame header opens
+/// the per-frame duration field. True when the panel owned the press.
+fn handle_timeline_right(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) -> bool {
+    if !app.timeline_visible() || !ui::over_timeline(areas, col, row) {
+        return false;
+    }
+    app.pause_playback();
+    match ui::hit_timeline(areas, app, col, row) {
+        Some(ui::TimelineHit::Cel(canvas, frame)) => {
+            app.set_frame(frame);
+            app.toggle_cel(canvas, frame);
+        }
+        Some(ui::TimelineHit::Header(frame)) => {
+            app.set_frame(frame);
+            app.begin_timeline_edit(app::TimelineEditKind::Duration(frame));
+        }
+        Some(ui::TimelineHit::RowLabel(canvas)) => {
+            app.timeline_pick_canvas(canvas, app.frame as usize)
+        }
+        _ => {}
+    }
+    true
+}
+
 fn menu_action(app: &mut App, action: ui::MenuAction) {
     match action {
         ui::MenuAction::New => app.new_file_request(),
@@ -993,6 +1154,16 @@ fn handle_right_down(
     row: u16,
 ) {
     app.resize_hover = None;
+    if handle_timeline_right(app, areas, col, row) {
+        return;
+    }
+    if app.is_playing() && ui::hit_canvas(areas, app, col, row).is_some() {
+        app.pause_playback();
+        return;
+    }
+    if app.timeline_edit_active() {
+        app.commit_timeline_edit();
+    }
     if let Some(row_idx) = ui::hit_colors(areas, app, col, row) {
         match theme::color_rows().get(row_idx) {
             Some(theme::ColorRow::Transparent) => app.set_bg(None),
@@ -1053,6 +1224,9 @@ fn handle_wheel(
     dir: i32,
     shift: bool,
 ) {
+    if app.timeline_visible() && ui::timeline_wheel(app, areas, col, row, dir, shift) {
+        return;
+    }
     if ui::over_palette_grid(areas, col, row) {
         app.scroll_palette(
             dir,

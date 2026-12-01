@@ -225,6 +225,8 @@ impl App {
         ];
         doc.set_active(0);
         self.doc = doc;
+        self.frame = 0;
+        self.sync_timeline();
         self.overlay_cache.invalidate();
         self.history = History::new();
         self.scratch.clear();

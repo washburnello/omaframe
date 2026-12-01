@@ -533,7 +533,13 @@ impl App {
             return false;
         }
         self.history
-            .commit_multi(&mut self.doc, &[], self.sel.clone(), Some(before));
+            .commit_multi(
+                &mut self.doc,
+                &[],
+                self.sel.clone(),
+                Some(before),
+                self.frame,
+            );
         self.dirty = true;
         true
     }
@@ -636,7 +642,7 @@ impl App {
         let Some(base) = edit.base else { return };
         if base != self.doc.nodes {
             self.history
-                .commit_multi(&mut self.doc, &[], self.sel.clone(), Some(base));
+                .commit_multi(&mut self.doc, &[], self.sel.clone(), Some(base), self.frame);
             self.dirty = true;
         }
     }

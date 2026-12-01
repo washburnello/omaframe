@@ -8,6 +8,7 @@ mod clipboard;
 mod convert;
 mod dialogs;
 mod files;
+mod frames;
 mod gesture;
 mod inspector;
 mod interior;
@@ -43,6 +44,11 @@ pub use clipboard::{Clipboard, StyledChar, COPY_FLASH_MS, MAX_COPY_CELLS};
 pub use files::{
     config_file, fs_glyphs, oframe_name, place_icon, AfterSave, DialogMode, DialogPurpose,
     DirEntry, FileDialog, FileTitle, Place, TitleEdit, TitleEditKind, RECENT_MAX,
+};
+#[allow(unused_imports)]
+pub use frames::{
+    CelMark, Playback, TimelineButton, TimelineEdit, TimelineEditKind, TimelineRow, FRAME_MS_MAX,
+    FRAME_MS_MIN, FPS_MAX, FPS_MIN, PLAYBACK_POLL_MAX_MS,
 };
 #[allow(unused_imports)]
 pub use gesture::{Handle, HandleSet, Hover, Pick, ResizeAxes, SelectDrag};
@@ -86,6 +92,7 @@ pub enum ScrollBar {
     Widgets,
     Builder,
     Template,
+    Timeline,
     Dialog,
 }
 
@@ -188,9 +195,34 @@ pub struct App {
     /// Last rendered canvas size in cells (refreshed every frame by
     /// [`App::ensure_cursor_visible`]): the fill bucket's screen clamp.
     pub visible: (i32, i32),
-    /// Frame index the canvas, exports and picks read. The app edits frame 0
-    /// until the timeline lands; node props still sample at this frame.
+    /// Frame index the canvas, exports and picks read; the edited frame. The
+    /// timeline's playhead moves it.
     pub frame: u32,
+    /// Timeline panel visibility: `None` follows the document (shown once it
+    /// has more than one frame), `Some` is the user's explicit choice.
+    pub timeline_shown: Option<bool>,
+    /// Playback state (view only: never saved, never undoable).
+    pub playback: Playback,
+    /// Inline fps / duration field in the timeline toolbar.
+    pub timeline_edit: Option<TimelineEdit>,
+    /// Two-step frame delete arm.
+    pub pending_delete_frame: Option<usize>,
+    pub pending_delete_frame_at: Option<Instant>,
+    /// Timeline row scroll and horizontal first-visible frame.
+    pub timeline_rows_scroll: usize,
+    pub timeline_scroll_x: usize,
+    /// Playhead scrub in flight over the frame header.
+    pub scrub_drag: bool,
+    /// Frame being dragged to a new index (Shift + drag on its number).
+    pub reorder_drag: Option<usize>,
+    /// Canvas row under the pointer in the timeline (hover tint).
+    pub timeline_hover: Option<TimelineRow>,
+    /// Toolbar control, frame header and cel under the pointer.
+    pub timeline_button_hover: Option<TimelineButton>,
+    pub timeline_header_hover: Option<usize>,
+    pub timeline_cel_hover: Option<(TimelineRow, usize)>,
+    /// Frame columns the timeline can show (refreshed with the layout).
+    pub timeline_visible_frames: usize,
     /// Entered object path (node ids, outermost first): tools paint on the
     /// innermost object's interior. Session state, never saved.
     pub entered: Vec<u32>,
@@ -434,6 +466,20 @@ impl App {
             viewport: (0, 0),
             visible: (80, 24),
             frame: 0,
+            timeline_shown: None,
+            playback: Playback::default(),
+            timeline_edit: None,
+            pending_delete_frame: None,
+            pending_delete_frame_at: None,
+            timeline_rows_scroll: 0,
+            timeline_scroll_x: 0,
+            scrub_drag: false,
+            reorder_drag: None,
+            timeline_hover: None,
+            timeline_button_hover: None,
+            timeline_header_hover: None,
+            timeline_cel_hover: None,
+            timeline_visible_frames: 8,
             entered: Vec::new(),
             last_canvas_click: None,
             onion_hover: false,
@@ -609,21 +655,32 @@ impl App {
         )
     }
 
-    /// Frames the onion skin ghosts under the current one (previous, then
-    /// next), or empty while the toggle is off or the document has a single
-    /// frame. Each ghost carries its own node overlays.
+    /// Frames the onion skin ghosts under the current one: nearest previous
+    /// frames first, then nearest next ones, up to the Settings `onion frames`
+    /// count. Empty while the toggle is off, nothing plays or the document has
+    /// a single frame. Each ghost carries its own node overlays.
     pub fn onion_ghosts(&self) -> Vec<(u32, Vec<Layer>)> {
-        if !self.options.onion_skin || self.doc.frames.len() < 2 {
+        let count = self.options.onion_frames as u32;
+        if !self.options.onion_skin
+            || count == 0
+            || self.doc.frames.len() < 2
+            || self.playback.playing
+        {
             return Vec::new();
         }
+        let mut frames: Vec<u32> = Vec::new();
+        for step in 1..=count {
+            if let Some(prev) = self.frame.checked_sub(step) {
+                frames.push(prev);
+            }
+        }
+        for step in 1..=count {
+            if let Some(next) = self.frame.checked_add(step) {
+                frames.push(next);
+            }
+        }
         let mut out = Vec::new();
-        for frame in [
-            self.frame.checked_sub(1),
-            self.frame.checked_add(1),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for frame in frames {
             if frame == self.frame || frame as usize >= self.doc.frames.len() {
                 continue;
             }
@@ -645,7 +702,9 @@ impl App {
     /// fastest moving kind's step, so the cache rebuilds once per visible
     /// step, never per frame.
     fn animation_clock(&self) -> Option<(u64, Anim, u64)> {
-        if !self.options.animate_widgets {
+        // Playback owns the frame: live widget motion would make it
+        // non-deterministic, so phase 1 only runs while paused.
+        if !self.options.animate_widgets || self.playback.playing {
             return None;
         }
         let step = omaframe::widgets::document_animation_step(&self.doc)?;
@@ -667,6 +726,9 @@ impl App {
     pub fn status_hint(&self) -> Option<String> {
         if !self.status_msg.is_empty() || self.overlay_open() {
             return None;
+        }
+        if self.playback.playing {
+            return Some(self.frame_readout());
         }
         if self.resize_hover.is_some() || self.resize_drag.is_some() {
             return Some("drag to resize · double-click resets".to_string());
@@ -696,8 +758,14 @@ impl App {
                 "onion skin · click to dim other layers".to_string()
             });
         }
-        self.hover_hint()
+        if let Some(hint) = self
+            .hover_hint()
             .or_else(|| self.entered_id().map(|_| self.interior_hint()))
+        {
+            return Some(hint);
+        }
+        // The timeline keeps its frame readout on the line at rest.
+        self.timeline_visible().then(|| self.frame_readout())
     }
 
     fn overlay_open(&self) -> bool {
@@ -844,6 +912,7 @@ impl App {
                 self.options.panel_widgets_h = 0;
                 self.options.panel_layers_h = 0;
             }
+            ResizeEdge::Timeline => self.options.panel_timeline_h = 0,
         }
         if !cfg!(test) {
             self.options.save();
@@ -870,6 +939,20 @@ impl App {
             Some(ResizeEdge::Tools) => {
                 self.options.panel_tools_h =
                     permille(row.saturating_sub(body.y) + 1, body.height);
+            }
+            Some(ResizeEdge::Timeline) => {
+                // Dragging the seam moves the timeline's top border: whatever
+                // sits below the pointer row is the timeline's share.
+                let col_bottom = areas.body.y.saturating_add(areas.body.height);
+                let column_top = areas.canvas.y.saturating_sub(1);
+                let timeline_top = if row <= areas.timeline_edge.y {
+                    row.saturating_add(1)
+                } else {
+                    row
+                };
+                let timeline_h = col_bottom.saturating_sub(timeline_top);
+                let total = col_bottom.saturating_sub(column_top).max(1);
+                self.options.panel_timeline_h = permille(timeline_h.max(1), total);
             }
             Some(ResizeEdge::Palette) => {
                 let palette = permille(row.saturating_sub(body.y) + 1, body.height);

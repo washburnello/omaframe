@@ -125,8 +125,9 @@ skip fully-empty trailing rows
 ```
 
 Frame 0 is the cel at index 0, or the nearest earlier owning frame when it
-holds. Later frames are authored data: the CLI exports frame 0, and the app
-edits frame 0 (its frame index exists, but the timeline UI lands later).
+holds. Author and read frame 0 for a static wireframe; later frames are the
+animation. The CLI still exports frame 0, while the app's timeline (§2.3)
+edits any frame and plays them.
 
 Width rule: terminals are monospace, but some glyphs (CJK, some Nerd icons)
 are 2 cells wide. A wide glyph is stored once at its anchor; the next column
@@ -242,8 +243,20 @@ Flags: `--export {txt|md|ansi}`, `--to OUT` (default stdout),
 `--selection x,y,w,h`, `--copy`, `--theme {default|live|PATH}`, `--no-theme`,
 `--flatten` (write a `.oframe` with every widget baked into paint instead of
 a text export), `--convert` (rewrite the canonically formatted `.oframe`;
-upgrades v1–v3 to v4). Exports compose **frame 0**; later frames are authored
-data until the timeline lands in the app.
+upgrades v1–v3 to v4). Exports compose **frame 0**; the app's timeline edits
+and plays the other frames.
+
+### 2.3 Frames as authored data
+
+A document is an animation when `frames` has more than one entry. `fps`
+sizes the default frame duration (`1000/fps`); `frames[].ms` overrides it for
+one frame; `loop` is `once` (default), `loop` or `pingpong`. Author each
+canvas's `cels` as one entry per frame — a cell array for a frame that owns
+its content, `"hold"` to reuse the nearest earlier owning frame. Agents edit
+the JSON only; the app's timeline (click a cel, draw, `+`/`⧉`/`─`/`✕`/
+Shift-drag to reorder) does copy-on-write when you paint a hold frame, a
+behaviour worth mirroring in scripts: copy the resolved cells into the new
+frame's cel rather than leaving a hold where content should change.
 
 ## 3. How to modify
 
@@ -399,8 +412,9 @@ renderer composes its art from `kind`, `rect`, `props` and `roles`.
 - `style_set`: widget style name (absent = `omarchy`). Independent of the
   kind's `style` prop, which is shape state (`bracket`, `rounded`, …). See §7.
 - `anim`: property keyframes (`{ "prop": { "keys": [{"frame":0,"value":…}],
-  "interp": "hold" | "linear" } }`). Authored data until the app gains a
-  timeline; nothing plays them yet.
+  "interp": "hold" | "linear" } }`), sampled at the app's current frame. The
+  timeline plays them by frame index; live widget animation only runs while
+  playback is paused.
 - Deprecated aliases map on load: `panel` → `window` (its `style` becomes
   `border`), `close` → `button` with `{label:"X", style:"compact"}`.
 

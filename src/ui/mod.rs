@@ -38,6 +38,7 @@ pub fn render(f: &mut Frame, app: &App, t: &theme::Theme) {
         app.palette_tab,
         app.builder_active(),
         &app.options.panel_sizes(),
+        app.timeline_visible(),
     );
     if areas.too_small {
         let msg = format!(
@@ -56,6 +57,11 @@ pub fn render(f: &mut Frame, app: &App, t: &theme::Theme) {
         render_settings(f, &areas, app, t);
     } else {
         render_canvas(f, &areas, app, t);
+    }
+    // The timeline shares the canvas column; it stays live while Settings
+    // replaces the canvas box above it.
+    if app.timeline_visible() {
+        render_timeline(f, &areas, app, t);
     }
     render_palette(f, &areas, app, t);
     render_widgets_panel(f, &areas, app, t);

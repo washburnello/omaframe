@@ -43,11 +43,11 @@ impl App {
         (!region.is_empty()).then_some(region)
     }
 
-    /// The canvas tools paint into, on the frame commits write (0).
+    /// The canvas tools paint into, on the edited frame.
     pub fn active_canvas(&self) -> CanvasId {
         match self.entered_id() {
-            Some(id) => CanvasId::interior(id, 0),
-            None => CanvasId::layer(self.doc.active(), 0),
+            Some(id) => CanvasId::interior(id, self.frame),
+            None => CanvasId::layer(self.doc.active(), self.frame),
         }
     }
 
@@ -140,7 +140,7 @@ impl App {
                 if inside && *layer == active {
                     (self.active_canvas(), self.to_canvas_patch(patch))
                 } else {
-                    (CanvasId::layer(*layer, 0), patch.clone())
+                    (CanvasId::layer(*layer, self.frame), patch.clone())
                 }
             })
             .collect();
@@ -154,10 +154,10 @@ impl App {
             return false;
         };
         let Some(node) = self.entered_node() else {
-            return self.doc.is_continuation(x, y);
+            return self.doc.is_continuation_with_at(self.frame, &[], x, y);
         };
         let Some(rect) = self.canvas_rect() else {
-            return self.doc.is_continuation(x, y);
+            return self.doc.is_continuation_with_at(self.frame, &[], x, y);
         };
         node.cel(self.frame)
             .get(px.saturating_sub(rect.x), y.saturating_sub(rect.y))

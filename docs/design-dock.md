@@ -213,16 +213,17 @@ Notes:
   share and the builder box takes the rest of the column; the layers box is
   hidden (§11.5).
 - Resizable borders: the horizontal border row (the upper box's `╰──╯`
-  bottom edge) between Tools|Colors, Palette|Widgets and Widgets|Layers, and
-  the two inner vertical column edges. The hit zone is that border
+  bottom edge) between Tools|Colors, Palette|Widgets and Widgets|Layers, the
+  canvas/timeline seam while the timeline is open (§15), and the two inner
+  vertical column edges. The hit zone is that border
   row/column itself. Hovering or dragging paints it `accent` and shows
   `drag to resize · double-click resets` on the status line; a double-click
   clears that border's stored proportion (the box it moves returns to its
   default). Drags update the layout live and write
   the options once on release. Sizes persist as permille fractions
   (`panel_left_w`, `panel_right_w`, `panel_tools_h`, `panel_palette_h`,
-  `panel_widgets_h`, `panel_layers_h`; `0` = default), so they scale with
-  the terminal and old options files load unchanged. When pointer shapes are
+  `panel_widgets_h`, `panel_layers_h`, `panel_timeline_h`; `0` = default), so
+  they scale with the terminal and old options files load unchanged. When pointer shapes are
   effective (§14) a hovered seam does not take the accent recolour: the
   resize cursor (`ns-resize` on horizontal seams, `ew-resize` on column
   edges) carries the affordance instead; the accent hover stays the fallback
@@ -446,10 +447,12 @@ Notes:
   rows are `dark_foreground`; dividers are `├`/`┤` yellow ends over a
   `selection` run. A click outside the popup closes it; `Esc` closes it.
   Items: Undo, Redo, Cut, Copy, Paste, Delete, Select all, Export to
-  clipboard, divider, Flatten widget, Convert to characters, Convert to
-  shape, Save selection as widget, Cycle box style, Toggle arrowheads,
-  Swap pots, Toggle preview light/dark, Update styles from library, Rename
-  file on disk…
+  clipboard, Add frame, Show timeline, Hide timeline, divider, Flatten
+  widget, Convert to characters, Convert to shape, Save selection as widget,
+  Cycle box style, Toggle arrowheads, Swap pots, Toggle preview light/dark,
+  Update styles from library, Rename file on disk… (on short terminals the
+  trailing items clip; the write/navigate group and the timeline items stay
+  reachable at 24 rows).
 - Settings: the button toggles the canvas-replacing panel of §13 and reads
   active (`accent`) while it is open; the panel's own ` close ` word and `Esc`
   close it too.
@@ -485,6 +488,9 @@ Notes:
   is reserved for failures (save/load/export, clipboard). The event loop
   expires info messages on its 250 ms tick. Keys only dismiss errors while a
   field has focus.
+- Timeline: while the timeline plays, and at rest while its panel is open
+  (and nothing else has the line), the line carries
+  `frame 03/08 · 12 fps · loop` in the hint role.
 - Hover hints: on the Select and Move tools, when no message is live and no
   modal/overlay is open, the line carries the hover pick —
   `box 9×5 · drag`, `oval 4×3 · drag`, `line · drag`,
@@ -814,7 +820,8 @@ and keep working; canvas presses and their gestures are off while it is open.
 - Rows, by section: **General** `confirm quit when clean`, `keep search
   focused`; **Canvas** `new file width` (1..400), `new file height` (1..200),
   `preview for new files` (`dark`/`light`, the preview behind new documents),
-  `show origin guides`, `onion skin`; **Widgets** `animate widgets`,
+  `show origin guides`, `onion skin`, `onion frames` (ghost frames on each
+  side of the playhead, 0..3); **Widgets** `animate widgets`,
   `default widget style`
   (the picker styles: built-in `omarchy` then the library); **Panels** `reset
   panel sizes` (clears every `panel_*` proportion), read-only `left column` /
@@ -822,7 +829,7 @@ and keep working; canvas presses and their gestures are off while it is open.
   layers` split; **Files** `show recent files` in the dialogs, `clear recent
   files`, read-only `default save folder` plus `forget save folder`; **About**
   version (from `Cargo`), config folder, Omarchy theme name, theme file and
-  the `.oframe` format version.
+  the `.oframe` format version, `frames` (`N · F fps · loop`).
 
 ## 14. Pointer shapes (`OSC 22`)
 
@@ -853,16 +860,79 @@ terminals (`xterm-kitty` / `KITTY_WINDOW_ID`, Ghostty, `foot*`, WezTerm,
 | Canvas, Move tool over an object / inside the object selection | `move` (`grabbing` while the drag is live) |
 | Canvas, Move tool over a resize or line-end handle | `nwse-resize` / `nesw-resize` / `ew-resize` / `ns-resize` by handle |
 | Canvas, Erase tool over an object | `not-allowed` |
-| Panel seams (horizontal seams / column edges) | `ns-resize` / `ew-resize` |
-| Clickable chrome (menu, Edit rows, tools, palette cells/tabs/stepper, swatches, layers rows/buttons, widget cards, builder buttons, buttons, scrollbar arrows/thumbs, Settings rows/sections/close) | `pointer` |
-| Text fields (File row name/folder, dialog path and New Folder row, palette and Widgets searches, inspector text/int edits, Settings number rows, layer rename, style/builder name fields) | `text` |
+| Panel seams (horizontal seams / column edges, including the canvas/timeline seam) | `ns-resize` / `ew-resize` |
+| Clickable chrome (menu, Edit rows, tools, palette cells/tabs/stepper, swatches, layers rows/buttons, widget cards, builder buttons, buttons, scrollbar arrows/thumbs, Settings rows/sections/close, timeline transport/structural buttons, frame numbers, canvas rows, cels, the `▸ frames` affordance) | `pointer` |
+| Text fields (File row name/folder, dialog path and New Folder row, palette and Widgets searches, inspector text/int edits, Settings number rows, layer rename, style/builder name fields, timeline fps / per-frame ms field) | `text` |
 | Everything else (blank chrome, read-only rows, backdrop) | `default` |
 
 - Writes are change-only (one `current` cache); the app always sends an empty
   `OSC 22` on normal exit and through the panic/terminal-restore path, so the
   shell never inherits a custom pointer.
 
-## 15. Open questions / risks (for the manager)
+## 15. Timeline panel
+
+The timeline sits at the bottom of the CANVAS column only, between the side
+columns — it pushes the canvas box up and never overtakes the side panels.
+It is hidden on a one-frame document until opened; a document with more than
+one frame shows it by default. Edit ▸ `Show timeline` / `Hide timeline`,
+Edit ▸ `Add frame` (which opens it on a one-frame doc), and the canvas
+bottom border's `▸ frames` affordance all control it. Visibility is session
+state, never stored in the file.
+
+- Frame: the normal yellow concept frame, title `Timeline`; the resize seam
+  above it is the canvas box's bottom border plus this box's top border and
+  follows the shared seam rules (§3), persisted as `panel_timeline_h`.
+- Inner rows: a **toolbar**, a `├─┤` divider row, the **frame header**, then
+  one row per canvas. The canvas rows use the shared persistent scrollbar in
+  the rightmost inner column (§5); content width is one cell less.
+- Toolbar: `⏮ ◀ ▶/⏸ ▶ ⏭`, `{fps} fps`, `{n}/{N}`, the loop mode
+  (`once`/`loop`/`ping`), then `+ ⧉ ─ ✕` right-aligned. Transport, fps and
+  loop are `foreground` (the play button `accent` while playing, `⏸`); the
+  counter is `dark_foreground`; `✕` is `red` and, while armed, REVERSED with a
+  red spacer (the layer-delete language, same 3 s timeout). Hovered controls
+  tint `accent`. When the row is narrow the right group of structural buttons
+  is reserved first, then `fps`, counter and loop drop out rather than spill.
+- A live fps or per-frame duration field takes over the toolbar row:
+  ` fps {buffer}█` or ` frame 03 ms {buffer}█`, the buffer on a full-bleed
+  `accent` block with `background` ink and a `█` caret (`light_foreground`
+  label).
+- Frame header: one 4-cell column per frame. A frame number is `01`
+  (zero-padded); a frame whose duration differs from `1000/fps` shows
+  `·{ms}` instead. The current frame is a full-bleed `accent` block with
+  `background` ink; a hovered number is `accent`.
+- Canvas rows: every layer topmost first, then each object with an interior
+  (indented two cells per tree depth, capped like the Layers tree). A cell
+  per frame: `●` own content (`foreground`), `○` own-but-empty
+  (`dark_foreground`), `─` hold (`dark_foreground`). The current frame column
+  is a solid accent block with `background` ink on every row; the active
+  canvas row's gutter is a full-bleed accent block (its name in `background`);
+  a hovered cel tints `accent` + BOLD.
+- Horizontal window: frames scroll with Shift+wheel when they do not fit;
+  playback keeps the playhead's column in view. The row list scrolls with
+  the wheel and the bar; the wheel over the `{fps} fps` label (or a live
+  field) steps the rate instead.
+- Canvas border affordance: the canvas bottom border carries
+  `┐▸ frames┌` right-aligned before the closing `╯` (`▾ frames` while the
+  panel is open), 10 cells. It is dropped when the border is too narrow or
+  the `Size:` head would collide, and it wins over the resize seam it sits on.
+- Mouse: a cel press sets the playhead and makes that canvas active (layer,
+  or enters the object); a frame number press sets the playhead; dragging
+  along the header scrubs (no undo, never dirty); Shift+dragging a number
+  reorders that frame (one undo entry); right-clicking a cel toggles
+  own/hold (one entry, copy-on-write); right-clicking a number opens its ms
+  field; the toolbar buttons run their actions. `+` inserts a holding frame
+  after the current one and moves the playhead there, `─` inserts a hold
+  before the current one, `⧉` duplicates the current frame (own copies) after
+  it, `✕` deletes the current frame (never the last one).
+- Playback: while playing the canvas is read-only (a press pauses it), onion
+  ghosts are hidden and the widget live animation is off, so a frame is a
+  pure function of the index. The play button shows `⏸`; the status line
+  carries the frame readout (§10).
+- Every structural edit (insert, duplicate, hold, delete, reorder, one cel's
+  own/hold, fps, loop, per-frame ms) is exactly one undo entry; the playhead
+  and scrubbing push none.
+
+## 16. Open questions / risks (for the manager)
 
 - Narrow terminals clip trailing menu items to zero width (by design, no
   spill) — clipped actions are undiscoverable; consider overflow affordance.

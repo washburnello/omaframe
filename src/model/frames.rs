@@ -8,7 +8,9 @@
 
 use std::sync::OnceLock;
 
+use super::Document;
 use super::Layer;
+use super::history::Owner;
 
 /// Frames per second a document without an explicit rate plays at.
 pub const DEFAULT_FPS: u32 = 12;
@@ -166,4 +168,139 @@ pub(super) fn source_frame(cels: &[Cel], idx: usize) -> Option<usize> {
         .enumerate()
         .rev()
         .find_map(|(i, cel)| cel.as_own().map(|_| i))
+}
+
+/// Insert a cel at `at`, padding a short list with holds so every canvas stays
+/// one cel per frame.
+pub(super) fn insert_cel(cels: &mut Vec<Cel>, at: usize, cel: Cel) {
+    if at > cels.len() {
+        cels.resize_with(at, || Cel::Hold);
+    }
+    cels.insert(at, cel);
+}
+
+/// Drop the cel at `at` (no-op past the end) and return it.
+pub(super) fn remove_cel(cels: &mut Vec<Cel>, at: usize) -> Option<Cel> {
+    (at < cels.len()).then(|| cels.remove(at))
+}
+
+/// Move the cel at `from` to `to`, padding with holds when either is past the
+/// end; a frame-structure edit moves every canvas this way.
+pub(super) fn move_cel(cels: &mut Vec<Cel>, from: usize, to: usize) {
+    let end = from.max(to) + 1;
+    if cels.len() < end {
+        cels.resize_with(end, || Cel::Hold);
+    }
+    let cel = cels.remove(from);
+    cels.insert(to.min(cels.len()), cel);
+}
+
+impl Document {
+    /// Every canvas that keeps one cel per frame: layers, then object
+    /// interiors, in z-order.
+    pub fn canvas_owners(&self) -> Vec<Owner> {
+        let mut out = Vec::with_capacity(self.layers.len() + self.nodes.len());
+        out.extend((0..self.layers.len()).map(Owner::Layer));
+        out.extend(self.nodes.iter().map(|n| Owner::Interior(n.id)));
+        out
+    }
+
+    /// One canvas's cel list, by owner.
+    fn cels_mut(&mut self, owner: Owner) -> Option<&mut Vec<Cel>> {
+        match owner {
+            Owner::Layer(idx) => self.layers.get_mut(idx).map(|nl| &mut nl.cels),
+            Owner::Interior(id) => self
+                .nodes
+                .iter_mut()
+                .find(|n| n.id == id)
+                .map(|n| &mut n.cels),
+        }
+    }
+
+    fn canvas_cels_mut(&mut self) -> Vec<(Owner, &mut Vec<Cel>)> {
+        let mut out: Vec<(Owner, &mut Vec<Cel>)> =
+            Vec::with_capacity(self.layers.len() + self.nodes.len());
+        for (idx, nl) in self.layers.iter_mut().enumerate() {
+            out.push((Owner::Layer(idx), &mut nl.cels));
+        }
+        for node in self.nodes.iter_mut() {
+            out.push((Owner::Interior(node.id), &mut node.cels));
+        }
+        out
+    }
+
+    /// The cel state at `owner`/`at` (`Hold` for a missing entry).
+    pub fn cel_at(&self, owner: Owner, at: usize) -> Cel {
+        let cels = match owner {
+            Owner::Layer(idx) => self.layers.get(idx).map(|nl| nl.cels.as_slice()),
+            Owner::Interior(id) => self.node(id).map(|n| n.cels.as_slice()),
+        };
+        cels.and_then(|c| c.get(at)).cloned().unwrap_or(Cel::Hold)
+    }
+
+    /// Insert a frame and its per-canvas cels. Canvases the list omits get a
+    /// hold, so every canvas stays one cel per frame.
+    pub fn insert_frame(&mut self, at: usize, frame: Frame, cels: &[(Owner, Cel)]) {
+        let at = at.min(self.frames.list.len());
+        self.frames.list.insert(at, frame);
+        for (owner, cel) in cels {
+            if let Some(list) = self.cels_mut(*owner) {
+                insert_cel(list, at, cel.clone());
+            }
+        }
+        let missing: Vec<Owner> = self
+            .canvas_owners()
+            .into_iter()
+            .filter(|owner| !cels.iter().any(|(o, _)| o == owner))
+            .collect();
+        for owner in missing {
+            if let Some(list) = self.cels_mut(owner) {
+                insert_cel(list, at, Cel::Hold);
+            }
+        }
+    }
+
+    /// Remove a frame and capture the cel every canvas dropped there.
+    pub fn remove_frame(&mut self, at: usize) -> Option<(Frame, Vec<(Owner, Cel)>)> {
+        if at >= self.frames.list.len() {
+            return None;
+        }
+        let frame = self.frames.list.remove(at);
+        let mut cels = Vec::with_capacity(self.layers.len() + self.nodes.len());
+        for (owner, list) in self.canvas_cels_mut() {
+            if let Some(cel) = remove_cel(list, at) {
+                cels.push((owner, cel));
+            }
+        }
+        Some((frame, cels))
+    }
+
+    /// Move a frame (and every canvas's cel) between two indices.
+    pub fn move_frame(&mut self, from: usize, to: usize) -> bool {
+        let len = self.frames.list.len();
+        if from >= len || to >= len || from == to {
+            return false;
+        }
+        let frame = self.frames.list.remove(from);
+        self.frames.list.insert(to, frame);
+        for (_, list) in self.canvas_cels_mut() {
+            move_cel(list, from, to);
+        }
+        true
+    }
+
+    /// Replace one canvas's cel, returning what was there.
+    pub fn set_cel(&mut self, owner: Owner, at: usize, cel: Cel) -> Cel {
+        let Some(list) = self.cels_mut(owner) else {
+            return Cel::Hold;
+        };
+        if at > list.len() {
+            list.resize_with(at, || Cel::Hold);
+        }
+        if at == list.len() {
+            list.push(cel);
+            return Cel::Hold;
+        }
+        std::mem::replace(&mut list[at], cel)
+    }
 }

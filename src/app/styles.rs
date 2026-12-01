@@ -347,7 +347,13 @@ impl App {
         }
         if changed {
             self.history
-                .commit_multi(&mut self.doc, &[], self.sel.clone(), Some(before));
+                .commit_multi(
+                    &mut self.doc,
+                    &[],
+                    self.sel.clone(),
+                    Some(before),
+                    self.frame,
+                );
             self.dirty = true;
         }
     }
