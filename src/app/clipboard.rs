@@ -383,14 +383,46 @@ impl App {
     /// Export the selection (or whole doc) as plain text to the clipboard —
     /// the Edit menu export.
     pub fn export_clipboard_text(&mut self) {
-        let txt = match self.selection_bbox() {
-            Some(r) => omaframe::model::export_selection(&self.doc, self.frame, &r),
-            None => omaframe::model::export_txt(&self.doc, self.frame),
+        let Some(txt) = self.export_selection_text() else {
+            self.set_status("nothing to export");
+            return;
         };
         match omaframe::clipboard::copy_text(&txt) {
             Ok(method) => self.set_status(format!("exported ({method})")),
             Err(e) => self.set_error(e),
         }
+    }
+
+    /// Plain text Edit ▸ Export copies: the whole canvas at the playhead with
+    /// no selection; otherwise exactly the selected cells — the canvas's own
+    /// paint for a cell selection, the objects' rendered art for an object
+    /// selection — with the gaps in their bbox blank. `None` when the
+    /// selection resolves to no cells.
+    pub fn export_selection_text(&self) -> Option<String> {
+        if self.sel.is_empty() {
+            return Some(omaframe::model::export_txt(&self.doc, self.frame));
+        }
+        let cells = self.selection_cells();
+        let rect = Self::cells_bbox(&cells)?;
+        Some(omaframe::model::export_cells(&cells, &rect))
+    }
+
+    /// Tight bbox of painted cells; gaps never extend it.
+    fn cells_bbox(cells: &[((i32, i32), Cell)]) -> Option<Rect> {
+        let mut b: Option<Rect> = None;
+        for &(x, y) in cells.iter().map(|(pos, _)| pos) {
+            let p = Rect::new(x, y, 1, 1);
+            b = Some(match b {
+                None => p,
+                Some(prev) => Rect::from_points(
+                    prev.x.min(x),
+                    prev.y.min(y),
+                    prev.right().max(x),
+                    prev.bottom().max(y),
+                ),
+            });
+        }
+        b
     }
 }
 

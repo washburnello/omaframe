@@ -25,10 +25,10 @@ Every drawing tool follows the same protocol:
   Cell moves stay on that canvas too (§7.6). Compose preview always shows
   the full visible stack.
 - Box and Line draw **shape objects** by default and raster patches in
-  `characters` mode (the per-tool rail radio). A shape gesture creates one
-  node and commits it with a `nodes_before` snapshot; a characters gesture
-  commits the cell patch as above. Object moves, resizes and conversions
-  likewise commit with the node snapshot, one entry per gesture.
+  `characters` mode (each tool's own `chars` rail toggle). A shape gesture
+  creates one node and commits it with a `nodes_before` snapshot; a characters
+  gesture commits the cell patch as above. Object moves, resizes and
+  conversions likewise commit with the node snapshot, one entry per gesture.
 - Coordinates are `(i32, i32)` document cells with y growing downward.
   Negative and off-grid coordinates are legal; the viewport clips at render.
   Tools never clamp to `Document.grid`.
@@ -61,17 +61,20 @@ Every drawing tool follows the same protocol:
 - Lower layers show through the deleted cell; erasing only ever touches the
   active layer.
 
-## 3. Box / Oval
+## 3. Box
 
-The Box tool's default `shape` mode creates one `Body::Box` (or
-`Body::Oval` with the `oval` toggle) node on the active layer, or as a child
-of the entered object, named `box 1`, `oval 2`, … The live preview is the
-exact art the node will draw; the style comes from the sharp/round/hollow
-radios (or a cycled heavy/ascii style) and is stored as the node's `style`
-string. A 1×1 drag and an empty rect create nothing. `Shift` or a
-right-button drag constrains it to a square. One node, one undo entry.
+The Box tool's default `shape` mode creates one `Body::Box` node on the
+active layer, or as a child of the entered object, named `box 1`, `box 2`, …
+The live preview is the exact art the node will draw; the style comes from
+the sharp/round/hollow radios (or a cycled heavy/ascii style) and is stored
+as the node's `style` string. A 1×1 drag and an empty rect create nothing.
+`Shift` or a right-button drag constrains it to a square. One node, one undo
+entry. The tool draws rectangles only — the rail has no oval mode, and no
+UI path creates a `Body::Oval` (files can still contain one).
 
-In `characters` mode the tool rasterizes the outline into the layer instead.
+The rail's `chars` toggle switches this tool to `characters` mode; it is off
+by default and remembered per tool (Box and Line each carry their own). In
+that mode the tool rasterizes the outline into the layer instead:
 `draw_box` normalizes the anchor/cursor rect (`left/right/top/bottom`), then:
 
 1. When `w > 1`, fill the top and bottom rows with the horizontal edge
@@ -114,7 +117,8 @@ end that starts or ends on (or one cell outside) a box/oval/widget edge is
 created attached to that side (§7.8); everything else is a free cell. A
 zero-length drag creates nothing. One node, one undo entry.
 
-In `characters` mode the tool rasterizes the run into the layer instead.
+In `characters` mode (the rail's own `chars` toggle, off by default) the
+tool rasterizes the run into the layer instead.
 
 ### 4.1 Geometry
 
@@ -325,6 +329,11 @@ the cells out in their bbox with gaps, so pasting cannot duplicate unselected
 content. Cut is copy plus the exact delete. Delete on a cell selection erases
 those cells on their canvas; on an object selection it removes the objects
 and their descendants. No selection → Delete removes one cell at the cursor.
+
+`Edit ▸ Export to clipboard` writes the same exact selection as plain text:
+a cell selection exports only its cells, an object selection only the
+selected objects' art, and every other position in their bbox is a space.
+With no selection it exports the whole canvas at the playhead.
 
 ### 7.6 Moving cells
 
@@ -597,11 +606,14 @@ everything else — no UI-side special case. Two kinds animate for now:
   caret = `(now_ms / 530) % 2 == 0` while focused) and do nothing when both
   are zero/absent. Intervals are per preset: braille 80 ms, dots/line 100 ms,
   arc 120 ms; the caret half-period is 530 ms.
-- Animation is view-only: the static render is used by `omaframe-export`,
-  clipboard copy, flatten, picks/hover and selection highlights, always from
-  `render`/`styled_overlays`. A spinner export shows its stored `frame` and the
-  caret is always shown, so nothing here can change a file, dirty the document
-  or push an undo entry.
+- Animation is view-only: `omaframe-export` and clipboard copy use the static
+  render from `render`/`styled_overlays` (a spinner shows its stored `frame`,
+  the caret is always shown), so nothing here can change a file, dirty the
+  document or push an undo entry. Flatten and picks/hover read art through the
+  same deterministic frame/time mapping as the canvas: on a multi-frame
+  document the playhead maps through each widget's own timing, a one-frame
+  document reads frame 0. Flatten bakes that art into the layer's frame-0 cel;
+  the CLI's `--flatten` always reads frame 0.
 - The canvas overlay cache adds the animation phase to its key, but only while
   something moves: on an animation the phase is the playhead (the cache key
   already carries the frame), on a single frame `document_animation_step`
@@ -615,9 +627,12 @@ everything else — no UI-side special case. Two kinds animate for now:
 - The switch is the Options row `animate widgets` (default on), persisted as
   `animate_widgets=` in the options file and mirrored by the palette action
   `toggle widget animation`. Off renders every widget statically.
-- The Widgets panel snippets and the browser previews still call
-  `cells_for_style` directly, so they stay static; animating them would need a
-  UI change.
+- The Widgets panel snippets and the browser previews render through the same
+  anim-aware path (`widgets::cells_for_style_anim`) on the wall clock, so a
+  spinner or an animated freeform widget moves there too while `animate
+  widgets` is on and stays static when it is off. The loop only shortens its
+  poll while an animated preview is actually visible: the widgets list's
+  visible window or the browser's visible cards.
 
 ### 11.7 Inspector and Widgets panel
 
@@ -702,7 +717,9 @@ build asks for it (`CellBuf::tracking`), every stored cell also records a
   rect record the fragment that was actually painted);
 - `fg_role` / `bg_role`: the role names that chose the inks (`border`,
   `selected_bg`, …; `None` for literal or instance ink);
-- `was`: the cell's glyph at build time, so text edits can be told apart.
+- `was`: the cell's glyph at build time, so text edits can be told apart;
+- `ramp`: a slot painted one character per cell (`glyph_token`), i.e. a
+  sequence such as sparkline levels or spinner frames.
 
 Glyph helpers (`glyph`, `glyph_run`, `glyph_token`), text helpers (`say`,
 `say_on`) and the fitted-line painter (`line` with `Piece`s) all record
@@ -718,32 +735,40 @@ attributes padding and clipping correctly.
   default (`default_size`) dimensions. Ink roles come from the style, never
   from instance props, so role edits are observable.
 - samples flow left-to-right inside 74 cells, advancing by
-  `max(sample width, kind-name width) + 3`; wrapping (or a new category)
-  starts a new row with two blank rows; groups are Containers, Data,
-  Controls in that order.
+  `max(sample width, kind-name width, ramp-row width) + 3`; wrapping (or a
+  new category) starts a new row with two blank rows; groups are Containers,
+  Data, Controls in that order.
 - the sample's art goes on the `Template` layer (flattened, plain `Cell`),
   the kind name above it on the `Labels` layer in `dark_foreground`; no slot
   hints are painted (the slot panel shows them). The `Template` layer is
   active so drawing tools edit it.
-- the binding (`StyleTemplate`) holds the style name, each sample's origin
-  and size, and its provenance map; it lives in `App::template` and is never
-  serialized.
+- a **ramp slot** (a glyph sequence painted one character per cell) cannot be
+  read from the sample art, so the build lays the whole run out on its own
+  row under the sample: the slot name on the `Labels` layer, two cells, then
+  one `Template` cell per step in the slot's own ink. Each ramp row also gets
+  provenance (marked `ramp`) so the slot panel reports it.
+- the binding (`StyleTemplate`) holds the style name, each sample's origin,
+  size and ramp rows, and its provenance map; it lives in `App::template` and
+  is never serialized.
 
 ### 12.3 Extraction
 
 `widgets::template::extract(template, art, current_style)`:
 
-1. For every provenance cell, read the edited `Template` layer.
+1. For every non-ramp provenance cell, read the edited `Template` layer.
+   Ramp provenance is skipped here: those cells are an editor for the run,
+   not a sample of the art's ink or text.
 2. Glyph slots: group by `(slot, origin)`; each origin is one sample of the
    slot's painted token, read back for the token's char count (an erased
    cell reads as a space). The most common value wins; ties go to the
    built-in glyph, then the lexicographically smallest.
-3. A value whose char count differs from the slot's current glyph is a ramp
-   sample (sparkline levels, spinner frames) and is skipped — a single cell
-   cannot reconstruct a whole ramp. Unchanged ramp cells stay silent; an
-   edited one warns.
-4. Roles: tally the `fg` theme name of cells a role painted (and the `bg`
+3. Roles: tally the `fg` theme name of cells a role painted (and the `bg`
    theme name for a background role). Majority as above.
+4. Ramp slots: read the row under the sample one cell per step, trailing
+   blanks trimmed (an internal blank is a real step, e.g. `spark.blocks`
+   starts on a space). A blank row keeps the current ramp and warns; a read
+   whose step count differs from the current glyph's length is kept and
+   warns (`spinner · spinner.braille: 8 steps, base has 10`).
 5. Apply to a clone of the current style: a value equal to `omarchy`'s
    removes the override, anything else sets the kind's `skin.glyphs` /
    `skin.roles`. Overrides for slots/roles the template did not exercise are
@@ -777,7 +802,9 @@ resolved inside the instance's own `style_set`.
 `FreeformDef { category, size{w,h}, cells, repeat_rows, repeat_cols, slots }`.
 `cells` is `size.h` rows of `size.w` entries (`null` = blank); every cell
 carries a glyph and its theme name inks, so rendering never consults a skin or
-role map. Instances get one Text prop per slot, defaulting to the text drawn
+role map. A space with no `bg` is transparent; a space with a `bg` is a
+coloured blank and renders as one (`.cast` imports keep their filled panels
+this way). Instances get one Text prop per slot, defaulting to the text drawn
 inside that slot's rect (first non-blank row, trimmed).
 
 ### 13.2 Stretch algorithm
@@ -800,11 +827,12 @@ For each axis independently, build target index -> source index:
 
 Cells are copied from the mapped source position. A slot's target rect is
 the contiguous run of target positions whose source lies inside the slot, so a
-slot crossing a repeat line stretches with it. The slot prop is drawn on the
-first target row of that rect (one line, `\n` starts a new line that is
-ignored), clipped by display width, with left/center/right padding; text
-cells keep the ink of the art they cover (blank cells use `foreground`).
-Interior spaces in the prop clear the covered art.
+slot crossing a repeat line stretches with it. The slot prop is drawn across
+the rect's target rows: word-wrapped by display width (long words hard-break),
+a real newline or the literal `\n` escape starts a new line, extra lines are
+clipped, and every line takes the slot's left/center/right padding. Text
+cells keep the ink of the art they cover (blank cells use `foreground`);
+interior spaces in the prop clear the covered art.
 
 ### 13.3 Builder mode
 
@@ -884,8 +912,14 @@ exactly as they were.
   own ms keeps it. New frames take the current nominal.
 - **Structural edits** (insert, duplicate, insert-hold, delete, reorder,
   fps, loop mode, one frame's ms) are each one undo entry. Insert/remove
-  carry the per-canvas cel they added or dropped, so undo restores content.
-  Frame reordering moves every canvas's cel list with the frame list.
+  carry the per-canvas cel and the widget keys they added or dropped, so
+  undo restores content. Frame reordering moves every canvas's cel list and
+  every widget track's keys with the frame list.
+- **Keys are frame-indexed, so they move with the cels.** Inserting at `i`
+  shifts keys at or after `i` by one; duplicating also copies the
+  duplicated frame's key onto the new frame; deleting `i` drops the keys at
+  `i` (carried in the undo op) and shifts later keys down; reordering
+  carries each key with its frame.
 - **Insert semantics.** `+` inserts a hold frame after the current one and
   moves the playhead there; `─` inserts a hold before the current one and
   keeps the current content under the playhead; `⧉` duplicates the current
@@ -953,5 +987,8 @@ value **sampled at the playhead** and holds the last value between keys; an
   key removes it (one entry). Each inspector diamond/toggle/interp change is
   one entry too, from the pre-change node list (`nodes_before`).
 - **Undo** restores the whole node list, so keys, tracks and interp travel
-  with the widget they belong to; frame insertion/removal does not move keys
-  (they stay on their frame index).
+  with the widget they belong to. Frame structure edits move keys exactly
+  like cels: insert shifts them at or after the insert point, duplicate
+  copies the duplicated frame's key, delete drops the keys at the frame
+  (the undo op carries them back) and shifts later ones down, and reorder
+  carries each key with its frame.

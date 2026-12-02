@@ -604,8 +604,10 @@ agent:
 - each role takes the majority theme name from the ink of the cells it
   painted; background roles are extracted too;
 - edits to text content (labels, items) are ignored (one info message);
-- ramp slots (`spark.blocks`, `spark.braille`, `spinner.*`) are skipped —
-  one cell cannot stand for a whole ramp;
+- ramp slots (`spark.blocks`, `spark.braille`, `spinner.*`) are laid out as
+  one labelled row under their sample (one cell per step, trailing blanks
+  trimmed); editing that row changes the ramp, and a step count that differs
+  from the current one warns;
 - only values that differ from `omarchy` are written; overrides for slots the
   template did not exercise are kept;
 - glyph and role edits land in that kind's skin, so editing the `window`
@@ -630,8 +632,8 @@ format Save produces):
    `.oframe` edited by hand should change that embedded copy too (or drop it
    and re-stamp/reload).
 5. Multi-glyph values are allowed (`tree.tee` = `├─`, `toggle.ascii_on` =
-   `ON`, ramps like `spark.blocks` = `" ▁▂▃▄▅▆▇█"`); the template editor
-   leaves ramps alone, so set those here.
+   `ON`, ramps like `spark.blocks` = `" ▁▂▃▄▅▆▇█"`). The template editor
+   shows each ramp as a labelled row of its steps, so both paths work.
 
 ### 7.3 Freeform user widgets
 
@@ -664,7 +666,9 @@ two different widgets. The built-in `omarchy` has none.
 - `cells` is `size.h` rows of `size.w` entries; `null` is a blank cell.
   Cell fields: `ch` (one spacing character), `fg` (theme name, default
   `foreground`), `bg` (theme name, optional), `bold`, `italic`. Colours are
-  taken straight from the drawn cells; there are no roles.
+  taken straight from the drawn cells; there are no roles. A space with no
+  `bg` is transparent; a space with a `bg` is a coloured blank (a `.cast`
+  import keeps its filled panels this way).
 - `repeat_rows` / `repeat_cols` are 0-based lines inside `size` that tile
   when the instance is stretched. A repeat line expands **in place** (content
   after it shifts), extra space is shared evenly across repeat lines, and
@@ -672,9 +676,12 @@ two different widgets. The built-in `omarchy` has none.
   at the drawn size and its instances cannot be resized on that axis. The
   minimum size is the drawn size with every repeat line removed (at least 1×1).
 - `slots` each become a Text field on the instance (same name), defaulting to
-  the text drawn inside the rect. The prop is rendered on the slot's first
-  mapped row, clipped by display width and aligned; the rect stretches when
-  it crosses a repeat line.
+  the text drawn inside the rect. The prop is drawn across the slot's mapped
+  rows: word-wrapped by display width (long words hard-break), a real newline
+  or the literal two-character `\n` escape starts a new line, extra lines are
+  clipped, and each line is aligned left/center/right; the rect stretches when
+  it crosses a repeat line. A Text field is one row of input — type `\n` to
+  break a slot line.
 - Instances are stamped from the Widgets panel/browser under the widget's
   `category`, or written by hand as `"kind": "custom:card"` with
   `"style_set": "<style>"` (the style must be embedded in the document).

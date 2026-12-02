@@ -376,8 +376,15 @@ fn render_list(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) 
             WidgetsRow::Snippet(kind, snip_row) => {
                 let w = app.widget_snippet_w(kind, cw);
                 let h = app.widget_snippet_h(kind) as u32;
-                let mut spans =
-                    snippet_spans(kind, w, h, *snip_row, app.current_style(), t);
+                let mut spans = snippet_spans(
+                    kind,
+                    w,
+                    h,
+                    *snip_row,
+                    app.current_style(),
+                    app.preview_anim(),
+                    t,
+                );
                 if (w as usize) < cw {
                     spans.push(Span::styled(" ".repeat(cw - w as usize), Style::default()));
                 }
@@ -399,21 +406,23 @@ fn render_list(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &theme::Theme) 
     draw_scrollbar(f, list, rows.len(), scroll, &BarInk::panel(t));
 }
 
-/// One snippet row of `kind` rendered at `w × h` in `style`, resolved against
-/// the live theme.
+/// One snippet row of `kind` rendered at `w × h` in `style` on the panel's
+/// preview clock, resolved against the live theme.
+#[allow(clippy::too_many_arguments)]
 fn snippet_spans(
     kind: &str,
     w: u32,
     h: u32,
     row: u16,
     style: &widgets::Style,
+    anim: Option<widgets::Anim>,
     t: &theme::Theme,
 ) -> Vec<Span<'static>> {
     let props = match style.freeform(kind) {
         Some(def) => def.default_props(),
         None => widgets::default_props(kind),
     };
-    let cells = widgets::cells_for_style(kind, w, h, &props, style);
+    let cells = widgets::cells_for_style_anim(kind, w, h, &props, style, anim);
     let mut grid: Vec<Option<Cell>> = vec![None; w as usize];
     for ((x, y), cell) in cells {
         if y == row as i32 && x >= 0 && (x as u32) < w {

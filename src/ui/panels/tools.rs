@@ -17,11 +17,18 @@ use crate::ui::geometry::{
     bar_column, clamp_scroll, contains, hit_bar, outer_of, LayoutAreas, BarHit,
 };
 
-pub fn hit_tool(areas: &LayoutAreas, scroll: usize, col: u16, row: u16) -> Option<PickerRow> {
+pub fn hit_tool(
+    areas: &LayoutAreas,
+    tool: Tool,
+    scroll: usize,
+    col: u16,
+    row: u16,
+) -> Option<PickerRow> {
     if !contains(areas.tools, col, row) {
         return None;
     }
-    let total = PickerRow::ROWS.len();
+    let rows = PickerRow::rows(tool);
+    let total = rows.len();
     let gh = areas.tools.height as usize;
     let scroll = clamp_scroll(scroll, total, gh);
     // The bar owns the rail's last column unconditionally.
@@ -29,7 +36,7 @@ pub fn hit_tool(areas: &LayoutAreas, scroll: usize, col: u16, row: u16) -> Optio
         return None;
     }
     let idx = scroll + (row - areas.tools.y) as usize;
-    match PickerRow::ROWS.get(idx).copied() {
+    match rows.get(idx).copied() {
         Some(PickerRow::Sep) | None => None,
         some => some,
     }
@@ -38,30 +45,41 @@ pub fn hit_tool(areas: &LayoutAreas, scroll: usize, col: u16, row: u16) -> Optio
 /// Tools-rail scrollbar clicks. Overflow only.
 pub fn hit_tools_bar(
     areas: &LayoutAreas,
+    tool: Tool,
     scroll: usize,
     col: u16,
     row: u16,
 ) -> Option<BarHit> {
-    hit_bar(areas.tools, PickerRow::ROWS.len(), scroll, col, row)
+    hit_bar(
+        areas.tools,
+        PickerRow::rows(tool).len(),
+        scroll,
+        col,
+        row,
+    )
 }
 
-/// Shift the tools rail just enough to show the active tool. Called once per
-/// tool change by the event loop, never per frame, so a wheel scroll sticks.
+/// Shift the tools rail just enough to show the active tool and its option
+/// rows. Called once per tool change by the event loop, never per frame, so a
+/// wheel scroll sticks.
 pub fn follow_active_tool(app: &mut App, visible: usize) {
-    let total = PickerRow::ROWS.len();
+    let rows = PickerRow::rows(app.tool);
     let gh = visible.max(1);
-    let max_scroll = total.saturating_sub(gh);
-    let Some(ai) = PickerRow::ROWS
+    let max_scroll = rows.len().saturating_sub(gh);
+    let Some(ai) = rows
         .iter()
         .position(|r| *r == PickerRow::Tool(app.tool))
     else {
         return;
     };
     let scroll = app.tools_scroll.min(max_scroll);
+    // The option block under the tool travels with it; a block taller than
+    // the rail still starts at the tool row.
+    let end = ai + 1 + app.tool.options().len();
     let next = if ai < scroll {
         ai
-    } else if ai >= scroll + gh {
-        ai + 1 - gh
+    } else if end > scroll + gh {
+        (end - gh).max(ai)
     } else {
         scroll
     };
@@ -97,7 +115,8 @@ pub(crate) fn render_tools(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &th
     let mut lines: Vec<Line> = Vec::new();
     // Clamp only: the event loop follows the active tool once per change
     // (`follow_active_tool`), so a wheel scroll sticks.
-    let total = PickerRow::ROWS.len();
+    let rows = PickerRow::rows(app.tool);
+    let total = rows.len();
     let gh = areas.tools.height as usize;
     let scroll = clamp_scroll(app.tools_scroll, total, gh);
     // The scrollbar column is reserved on every row, overflow or not.
@@ -107,7 +126,7 @@ pub(crate) fn render_tools(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &th
     // clear the previous frame.
     let mut seps: Vec<u16> = Vec::new();
     for r in 0..gh {
-        let Some(row) = PickerRow::ROWS.get(scroll + r).copied() else {
+        let Some(row) = rows.get(scroll + r).copied() else {
             lines.push(Line::from(Span::styled(" ".repeat(cw), Style::default())));
             continue;
         };
@@ -163,11 +182,11 @@ pub(crate) fn render_tools(f: &mut Frame, areas: &LayoutAreas, app: &App, t: &th
         used += disp_w(label);
         // Option indicator ahead of the bar (or border when no bar);
         // tool rows without one just pad full-bleed. Shape radios read
-        // as radio buttons (filled dot on, hollow dot off); Bold/Italic
-        // read as square toggle boxes (checked box on, empty box off).
+        // as radio buttons (filled dot on, hollow dot off); the mode and
+        // text toggles read as square checkboxes (checked on, empty off).
         if let Some((tg, on)) = indicator {
             let mark = match tg {
-                Toggle::Bold | Toggle::Italic => {
+                Toggle::Chars | Toggle::Bold | Toggle::Italic => {
                     if on {
                         "\u{F046}"
                     } else {
@@ -215,35 +234,45 @@ mod tests {
 
     #[test]
     fn picker_rows_hit_tools_toggles_and_skip_dividers() {
-        use crate::app::Toggle;
         let a = compute_layout_mode(Rect::new(0, 0, 80, 30), 3, 3, false);
-        // The rail is taller than the panel: scroll so row `i` is visible,
-        // exactly as the wheel would.
+        // The rail can be taller than the panel: scroll so row `i` is
+        // visible, exactly as the wheel would.
         let h = a.tools.height as usize;
-        let total = PickerRow::ROWS.len();
-        let at = |i: usize| {
-            let scroll = i.saturating_sub(h - 1).min(total - h);
+        let at = |tool: Tool, i: usize| {
+            let total = PickerRow::rows(tool).len();
+            let scroll = i.saturating_sub(h - 1).min(total.saturating_sub(h));
             let row = i - scroll;
-            hit_tool(&a, scroll, a.tools.x + 1, a.tools.y + row as u16)
+            hit_tool(&a, tool, scroll, a.tools.x + 1, a.tools.y + row as u16)
         };
-        // pencil, erase, sep, box, box shape/chars/oval, line,
-        // line shape/chars, sharp, round, hollow, sep, color, fill, dropper,
-        // sep, text, bold, italic, sep, select, move, pan.
-        assert_eq!(at(0), Some(PickerRow::Tool(Tool::Pencil)));
-        assert_eq!(at(1), Some(PickerRow::Tool(Tool::Erase)));
-        assert_eq!(at(2), None, "divider is not clickable");
-        assert_eq!(at(3), Some(PickerRow::Tool(Tool::Box)));
-        assert_eq!(at(4), Some(PickerRow::Toggle(Toggle::BoxShape)));
-        assert_eq!(at(6), Some(PickerRow::Toggle(Toggle::Oval)));
-        assert_eq!(at(7), Some(PickerRow::Tool(Tool::Line)));
-        assert_eq!(at(10), Some(PickerRow::Toggle(Toggle::Sharp)));
-        assert_eq!(at(13), None);
-        assert_eq!(at(16), Some(PickerRow::Tool(Tool::Dropper)));
-        assert_eq!(at(19), Some(PickerRow::Toggle(Toggle::Bold)));
-        assert_eq!(at(20), Some(PickerRow::Toggle(Toggle::Italic)));
-        assert_eq!(at(23), Some(PickerRow::Tool(Tool::Move)));
-        assert_eq!(at(24), Some(PickerRow::Tool(Tool::Pan)));
-        assert_eq!(at(25), None, "past the last row");
-        assert_eq!(hit_tool(&a, 0, 60, 20), None, "outside the rail");
+        // Pencil: tool rows and dividers only — erase, sep, box, line, sep,
+        // color, fill, dropper, sep, text, sep, select, move, pan.
+        assert_eq!(at(Tool::Pencil, 0), Some(PickerRow::Tool(Tool::Pencil)));
+        assert_eq!(at(Tool::Pencil, 1), Some(PickerRow::Tool(Tool::Erase)));
+        assert_eq!(at(Tool::Pencil, 2), None, "divider is not clickable");
+        assert_eq!(at(Tool::Pencil, 3), Some(PickerRow::Tool(Tool::Box)));
+        assert_eq!(at(Tool::Pencil, 4), Some(PickerRow::Tool(Tool::Line)));
+        assert_eq!(at(Tool::Pencil, 12), Some(PickerRow::Tool(Tool::Select)));
+        assert_eq!(at(Tool::Pencil, 14), Some(PickerRow::Tool(Tool::Pan)));
+        assert_eq!(at(Tool::Pencil, 15), None, "past the last row");
+        // Box: its option rows open directly under the tool row.
+        assert_eq!(at(Tool::Box, 4), Some(PickerRow::Toggle(Toggle::Chars)));
+        assert_eq!(at(Tool::Box, 6), Some(PickerRow::Toggle(Toggle::Round)));
+        assert_eq!(at(Tool::Box, 7), Some(PickerRow::Toggle(Toggle::Hollow)));
+        assert_eq!(at(Tool::Box, 8), Some(PickerRow::Tool(Tool::Line)));
+        assert_eq!(at(Tool::Box, 17), Some(PickerRow::Tool(Tool::Move)));
+        // Line carries the same four option rows of its own.
+        assert_eq!(at(Tool::Line, 5), Some(PickerRow::Toggle(Toggle::Chars)));
+        assert_eq!(at(Tool::Line, 8), Some(PickerRow::Toggle(Toggle::Hollow)));
+        assert_eq!(at(Tool::Line, 9), None, "divider after the options");
+        // Text: bold/italic sit under it, then the divider before Select.
+        assert_eq!(at(Tool::Text, 11), Some(PickerRow::Toggle(Toggle::Bold)));
+        assert_eq!(at(Tool::Text, 12), Some(PickerRow::Toggle(Toggle::Italic)));
+        assert_eq!(at(Tool::Text, 13), None);
+        assert_eq!(at(Tool::Text, 14), Some(PickerRow::Tool(Tool::Select)));
+        // No option-bearing tool active: no toggle rows exist at all.
+        assert!(PickerRow::rows(Tool::Pencil)
+            .iter()
+            .all(|r| !matches!(r, PickerRow::Toggle(_))));
+        assert_eq!(hit_tool(&a, Tool::Pencil, 0, 60, 20), None, "outside the rail");
     }
 }

@@ -35,10 +35,10 @@ mod node;
 pub use anim_export::{ansi_play, cast, frame_ms, frame_sequence, union_rect};
 pub use export::{
     EXPORT_MAX_CELLS, content_bounds, ensure_export_area, export_ansi, export_ansi_in_rect,
-    export_frame, export_md, export_selection, export_txt, push_cell_escape,
+    export_cells, export_frame, export_md, export_selection, export_txt, push_cell_escape,
 };
 pub use frames::{Cel, DEFAULT_FPS, Frame, Frames, LoopMode};
-pub use history::{CanvasId, FramesOp, History, HistoryEntry, Owner};
+pub use history::{CanvasId, FramesOp, History, HistoryEntry, Owner, TrackKeys};
 pub use io::{
     load_file, load_file_with_warnings, load_json, load_json_with_warnings, save_file, save_json,
 };
@@ -178,10 +178,10 @@ impl PaintColor {
 /// One painted cell.
 ///
 /// `ch` holds a single grapheme: one `char`, a wide char, or a base char
-/// plus one combining mark. Empty / `" "` / `"\0"` mean transparent (see
-/// [`Cell::is_transparent`]). `bg` is `None` when transparent. `bold` /
-/// `italic` are text attributes that ride along through compose, undo,
-/// save/load and ANSI export.
+/// plus one combining mark. Empty / `" "` / `"\0"` mean transparent unless a
+/// `bg` is set, which paints a coloured blank (see
+/// [`Cell::is_transparent`]). `bold` / `italic` are text attributes that ride
+/// along through compose, undo, save/load and ANSI export.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Cell {
     pub ch: String,
@@ -233,10 +233,11 @@ impl Cell {
         }
     }
 
-    /// Transparent iff `ch` is empty, a space, or NUL. Space-filled and
-    /// erased tails therefore export identically.
+    /// Transparent iff the glyph is zero-width, or `ch` is empty, a space or
+    /// NUL with no background painted. A space with a `bg` is a coloured
+    /// blank, not a hole.
     pub fn is_transparent(&self) -> bool {
-        is_transparent_ch(&self.ch)
+        width_of(&self.ch) == 0 || (is_transparent_ch(&self.ch) && self.bg.is_none())
     }
 
     /// Display width in terminal cells (0, 1 or 2 for well-formed cells).

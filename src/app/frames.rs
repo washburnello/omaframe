@@ -444,12 +444,21 @@ impl App {
             })
             .collect();
         self.doc.insert_frame(at, frame.clone(), &cels);
-        // The stored op is the inverse: drop the frame and the cels it gained.
+        // Keys are frame-indexed: shift them with the cels; a duplicate also
+        // copies the source frame's keys onto the new one.
+        self.doc.shift_track_keys(at as u32, 1);
+        if copy {
+            self.doc.copy_track_keys(self.frame, at as u32);
+        }
+        let keys = self.doc.track_keys_at(at as u32);
+        // The stored op is the inverse: drop the frame and the cels/keys it
+        // gained.
         self.history.commit_frames(
             FramesOp::Remove {
                 at,
                 frame,
                 cels,
+                keys,
             },
             self.sel.clone(),
         );
@@ -482,12 +491,17 @@ impl App {
         let Some((frame, cels)) = self.doc.remove_frame(idx) else {
             return false;
         };
-        // The stored op is the inverse: put the frame and its cels back.
+        // Keys are frame-indexed: the deleted frame's keys go with it and the
+        // later ones shift down, exactly like the cels.
+        let keys = self.doc.take_track_keys(idx as u32);
+        self.doc.shift_track_keys(idx as u32, -1);
+        // The stored op is the inverse: put the frame and its cels/keys back.
         self.history.commit_frames(
             FramesOp::Insert {
                 at: idx,
                 frame,
                 cels,
+                keys,
             },
             self.sel.clone(),
         );

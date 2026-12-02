@@ -9,9 +9,9 @@
 //!
 //! Colours become live theme names: the 16 ANSI slots map through
 //! [`crate::theme::name_for_slot`]; 256-colour and truecolor cells are matched
-//! to the nearest slot of the built-in palette. Spaces are transparent in a
-//! freeform widget, so background-only cells carry no art and are cropped
-//! away.
+//! to the nearest slot of the built-in palette. A space with no background is
+//! transparent and cropped away; a space carrying one is kept as a coloured
+//! blank, so a recording's filled panels survive.
 
 use avt::{Color, Terminal};
 

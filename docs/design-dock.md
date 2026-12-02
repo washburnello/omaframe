@@ -83,10 +83,14 @@ Notes:
 - Left rail defaults to 17 outer = 15 inner (`LEFT_W_DEFAULT`), matching both
   concept pickers; it can be dragged to 15–40 outer. Tool rows use 4
   pre-label cells (`␣<icon>␣␣`; the two-cell `Tt` Text icon takes one gap
-  cell, so the label still starts at offset 4). Box and Line each own a
-  `shape`/`chars` radio pair under their row, with the `oval` toggle after
-  the Box pair; that makes 25 rows, so the rail scrolls on short terminals
-  (the active row follows the tool).
+  cell, so the label still starts at offset 4). Every tool row is always
+  listed; a tool's option rows appear indented under it only while that tool
+  is active: Box and Line → `chars` (shape objects off, raster characters
+  on) then `sharp`/`round`/`hollow`; Text → `bold`/`italic`. Dividers keep
+  the tool groups apart (pencil+erase | box+line | color+fill+dropper | text |
+  select+move+pan). That is 15 rows with a plain tool active and 19 at most
+  (Box or Line), so the default 20-row rail never scrolls; a tool change
+  still scrolls its tool and option block into view, the wheel still scrolls.
 - Toggle state indicator sits two cells before the scrollbar column (inner
   offset 13 at the 17-wide default) with one trailing space.
 - Colors rows: radio at x1, then the swatch fills the rest of the content
@@ -240,13 +244,14 @@ Notes:
 - Tools: pencil `F040`, erase `F12D`, box `F096`, line `EF0F`,
   color `EE72`, fill `EE3F`, dropper `F1FB`, text literal `Tt` (not a
   glyph), select `EFA5`, move `F047`, pan `F256`.
-- Tool mode rows (radio pairs under Box and Line): shape `F096` / draw
-  `F040` for the Box tool, `EF0F` / `F040` for the Line tool; the oval row
-  uses the literal `O`. Labels name the tool so the pair reads without the
-  glyphs (`box shape`, `box chars`, `line shape`, `line chars`, `oval`).
+- Tool option rows appear only under their active tool, indented like any
+  row: `chars` `F040`, and the outline radios (`sharp` / `round` /
+  `hollow`) under both Box and Line. Labels name the option so the row reads
+  without its glyph (`chars`, `sharp`, `round`, `hollow`, `bold`, `italic`).
 - Toggles: round `F1DB`, bold `F49D`, italic `F49F`; state `F49E` on /
-  `F10C` off. The shape/characters pairs read as radios (`F192` / `F10C`),
-  the oval row as an independent toggle.
+  `F10C` off. The shape/characters `chars` row and the text toggles read as
+  square checkboxes (`F046` on / `F096` off), the outline radios as radio
+  buttons (`F192` / `F10C`).
 - Layers: eye `F06E` / eye-off `F070`; delete `F52F` (red on accent,
   REVERSED + red spacer block while armed); onion skin `F24D` (clone/ghost
   copy) in the title bar, `accent` while on and `dark_foreground` while off;
@@ -579,7 +584,10 @@ Style-template mode replaces this list with the slot panel (§11.4).
     that fill their box; leaf controls (button, checkbox, radio, toggle,
     dropdown, spinner, scrollbar) and freeform widgets without repeat columns
     keep their catalog/drawn width, left-aligned and clipped to the panel.
-    Snippet cells keep their resolved live theme colours.
+    Snippet cells keep their resolved live theme colours. A spinner or an
+    animated freeform widget animates here on the wall clock while `animate
+    widgets` is on (static when it is off), and the loop only ticks while an
+    animated snippet is in the visible window.
 - Entry dividers: a `├─…─│` row (yellow `├`, `selection` run) spanning the
   list content and stopping at the scrollbar column, which keeps the bar;
   the right end is the plain side border. A category header sits between
@@ -654,7 +662,10 @@ Style-template mode replaces this list with the slot panel (§11.4).
   previews live; `Enter`/blur commits **one** undo entry, `Esc` restores
   the pre-edit snapshot. Int fields show their current value and the first
   typed digit replaces it; `Left`/`Right` or the wheel step within
-  `min..max`.
+  `min..max`. The field is always one row: a freeform slot's text wraps
+  across the slot's rows on the canvas, and typing the two characters `\n`
+  starts a new line there (the buffer shows the literal `\n`, never a
+  break).
 - Bool clicks toggle; Enum left-click cycles forward, right-click
   backwards. Each is one entry. Every value passes through
   `normalize_props` before it is committed.
@@ -674,10 +685,15 @@ the style's editor and the Widgets box into the slot panel. The built-in
 
 - Canvas: every kit kind is laid out at its standard (default) size as plain
   paint on the `Template` layer, with the kind's name above each sample on
-  the `Labels` layer (`dark_foreground` text, nothing else). Samples flow
-  left-to-right inside ~74 cells in registry order, grouped Containers /
-  Data / Controls with a blank row between groups. The drawing tools,
-  palette, colors, layers and the rest of the chrome are unchanged.
+  the `Labels` layer (`dark_foreground` text). A **ramp slot** — a glyph
+  sequence painted one character per cell (`spark.blocks`,
+  `spinner.braille`, …) — gets one extra row directly under its sample: the
+  slot name on the `Labels` layer, two cells, then the run on the `Template`
+  layer, one cell per step in the slot's own ink. Samples flow left-to-right
+  inside ~74 cells in registry order (a sample's column is wide enough for
+  the name, the art and its ramp rows), grouped Containers / Data / Controls
+  with a blank row between groups. The drawing tools, palette, colors, layers
+  and the rest of the chrome are unchanged.
 - File row: `Style: {name} (template){*}`; the dirty `*` marks edits, and
   clicking the row edits the style name (rendered in the File row itself).
   Menu `Save` writes the style file instead of an `.oframe`; menu `SaveAs`
@@ -696,8 +712,10 @@ the style's editor and the Widgets box into the slot panel. The built-in
     `NORMAL on mode bg`).
   - rows 3+: the sample's slots, one per row: ` {glyph} {slot}` with the
     `border.` prefix dropped (` ╭ rounded.tl`); the hovered slot is
-    `accent`. The wheel and the shared persistent bar over the list
-    sub-rect (below the readouts) scroll this list (§5).
+    `accent`. A ramp slot's glyph is its whole run (` ⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏
+    spinner.braille`); edit that row on the canvas, one cell per step. The
+    wheel and the shared persistent bar over the list sub-rect (below the
+    readouts) scroll this list (§5).
   - No style picker, search row or kind rows; header/readout clicks do
     nothing, and the panel never reports text edits (only slots and role
     inks are extractable).

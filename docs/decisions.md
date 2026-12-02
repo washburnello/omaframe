@@ -5,7 +5,7 @@ Current product decisions, grouped by topic. Each is enforced by the code.
 ## Canvas and model
 
 - The canvas is infinite: coordinates are unbounded and may be negative. `Document.grid` is only the new-file hint and the minimum export frame, which expands to fit content around it.
-- Layers are sparse and compose top-wins. A cell is transparent when it is absent or its `ch` is empty, space or NUL; there are no blend modes.
+- Layers are sparse and compose top-wins. A cell is transparent when it is absent, its glyph is zero-width, or its `ch` is empty, space or NUL with no `bg`; a space carrying a `bg` is a coloured blank and composes normally. There are no blend modes.
 - Painting, erasing and snapping act on the active layer only. A selection move may touch several layers; it is still one undo entry with a per-layer inverse diff.
 - A wide glyph lives at its anchor with a derived continuation guard; painting on the guard clears the anchor, so no orphan half-glyph survives.
 - Undo is one diff-stack entry per gesture, capped at 50. A new commit clears redo, even when it changed nothing.

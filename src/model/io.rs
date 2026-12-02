@@ -328,8 +328,9 @@ fn file_cell_to_validated(fc: &FileCell) -> Result<Option<super::Cell>, ModelErr
     };
     validate_cell_shape(&fc.ch)?;
     // Transparent and zero-width entries compose identically to absent, so
-    // the sparse layer simply omits them.
-    if super::is_transparent_ch(&fc.ch) || super::width_of(&fc.ch) == 0 {
+    // the sparse layer simply omits them — unless a background paints a
+    // coloured blank.
+    if super::width_of(&fc.ch) == 0 || (super::is_transparent_ch(&fc.ch) && bg.is_none()) {
         return Ok(None);
     }
     Ok(Some(super::Cell {

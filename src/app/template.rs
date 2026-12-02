@@ -255,8 +255,8 @@ impl App {
         self.template.as_ref()?.samples.iter().find(|sample| {
             x >= sample.origin.0
                 && y >= sample.origin.1
-                && x < sample.origin.0 + sample.w as i32
-                && y < sample.origin.1 + sample.h as i32
+                && x < sample.origin.0 + sample.total_w()
+                && y < sample.origin.1 + sample.total_h()
         })
     }
 

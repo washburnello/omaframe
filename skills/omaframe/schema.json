@@ -99,7 +99,7 @@
         "y": {"type": "integer"},
         "ch": {
           "type": "string",
-          "description": "One spacing character, or a base char plus one combining mark (at most two chars, and two only when the pair still occupies one cell). Empty, space and NUL are transparent spellings: accepted on load, dropped, never written. Control characters are rejected."
+          "description": "One spacing character, or a base char plus one combining mark (at most two chars, and two only when the pair still occupies one cell). Empty, space and NUL are transparent spellings: accepted on load, dropped, never written — unless `bg` is set, where a space is a coloured blank and round-trips. Control characters are rejected."
         },
         "fg": {
           "type": "string",

@@ -1,5 +1,6 @@
 //! Export: the character view of compose, in text, markdown and ANSI.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use super::{Cell, Document, PaintColor, Rect, sanitize_doc_name};
@@ -171,6 +172,41 @@ pub fn export_txt(doc: &Document, frame: u32) -> String {
 /// grid clip); same row rules as [`export_txt`].
 pub fn export_selection(doc: &Document, frame: u32, rect: &Rect) -> String {
     join_lines(export_rows(doc, frame, rect.x, rect.y, rect.w, rect.h))
+}
+
+/// Plain-text export of exactly `cells`, laid out in `rect`: every other
+/// position is a space, so unselected content inside the bbox never leaks
+/// into the result. Wide glyphs skip their continuation column; row rules
+/// match [`export_txt`].
+pub fn export_cells(cells: &[((i32, i32), Cell)], rect: &Rect) -> String {
+    let mut lookup: HashMap<(i32, i32), &Cell> = HashMap::new();
+    for (pos, cell) in cells {
+        lookup.entry(*pos).or_insert(cell);
+    }
+    let (x_end, y_end) = export_extent(rect.x, rect.y, rect.w, rect.h);
+    let mut lines = Vec::new();
+    for y in rect.y..y_end {
+        let mut line = String::new();
+        let mut skip = false;
+        for x in rect.x..x_end {
+            if skip {
+                skip = false;
+                continue;
+            }
+            match lookup.get(&(x, y)) {
+                Some(cell) => {
+                    line.push_str(&cell.ch);
+                    skip = cell.width() > 1;
+                }
+                None => line.push(' '),
+            }
+        }
+        let keep = line.trim_end_matches(' ').len();
+        line.truncate(keep);
+        lines.push(line);
+    }
+    trim_empty_rows(&mut lines);
+    join_lines(lines)
 }
 
 /// Append `38;2;r;g;b` to `buf` without an intermediate `String`.

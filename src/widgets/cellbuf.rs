@@ -17,7 +17,9 @@ use super::RenderCtx;
 /// glyph (absent for text content) and the role names that picked its ink.
 /// `token` is the exact text painted with that slot, `origin` the cell it
 /// started at — a multi-cell slot glyph (`tree.tee` = `├─`) is read back as a
-/// whole from its origin.
+/// whole from its origin. `ramp` marks a slot painted one glyph per cell
+/// (sparkline levels, spinner frames): such a slot's glyph is a sequence, so
+/// the template lays the whole run out in its own row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prov {
     pub slot: Option<String>,
@@ -27,6 +29,7 @@ pub struct Prov {
     pub bg_role: Option<String>,
     /// The cell's glyph at paint time, so text edits can be told apart.
     pub was: String,
+    pub ramp: bool,
 }
 
 /// Sparse cell output: `(x, y) -> cell`, the shape every renderer returns.
@@ -141,6 +144,7 @@ impl CellBuf {
             fg_role: None,
             bg_role: None,
             was: ch.to_string(),
+            ramp: false,
         });
         self.write(x, y, ch, fg, bg, prov);
     }
@@ -187,7 +191,7 @@ impl CellBuf {
         fg: PaintColor,
         bg: Option<PaintColor>,
     ) -> usize {
-        self.run(x, y, max, s, fg, bg, None, None, None)
+        self.run(x, y, max, s, fg, bg, None, None, None, false)
     }
 
     /// Fill `w` cells with one glyph. Returns the cells consumed.
@@ -200,11 +204,12 @@ impl CellBuf {
         fg: PaintColor,
         bg: Option<PaintColor>,
     ) -> usize {
-        self.run(x, y, w, ch, fg, bg, None, None, None)
+        self.run(x, y, w, ch, fg, bg, None, None, None, false)
     }
 
     /// Core run painter: `s` clipped to `max` display cells, every stored
-    /// cell carrying `slot`/`fg_role`/`bg_role` provenance.
+    /// cell carrying `slot`/`fg_role`/`bg_role` provenance. `ramp` marks a
+    /// glyph painted one character per cell (a ramp slot).
     #[allow(clippy::too_many_arguments)]
     fn run(
         &mut self,
@@ -217,6 +222,7 @@ impl CellBuf {
         slot: Option<&str>,
         fg_role: Option<&str>,
         bg_role: Option<&str>,
+        ramp: bool,
     ) -> usize {
         let tracking = self.prov.is_some();
         let mut used = 0;
@@ -236,6 +242,7 @@ impl CellBuf {
                 fg_role: fg_role.map(str::to_string),
                 bg_role: bg_role.map(str::to_string),
                 was: ch.to_string(),
+                ramp,
             });
             let one = ch.to_string();
             self.write(x + used as i32, y, &one, fg.clone(), bg.clone(), prov);
@@ -275,6 +282,7 @@ impl CellBuf {
             Some(slot),
             Some(fg_role),
             bg_role,
+            false,
         )
     }
 
@@ -303,6 +311,7 @@ impl CellBuf {
                 Some(slot),
                 Some(role),
                 None,
+                false,
             );
             i += cw;
         }
@@ -322,13 +331,13 @@ impl CellBuf {
     ) -> usize {
         let (fg, bg) = ctx.paint(role);
         let w = width_of(token).max(1);
-        self.run(x, y, w, token, fg, bg, Some(slot), Some(role), None)
+        self.run(x, y, w, token, fg, bg, Some(slot), Some(role), None, true)
     }
 
     /// Paint text content (labels, items): no glyph slot, one role.
     pub fn say(&mut self, x: i32, y: i32, max: usize, s: &str, ctx: &RenderCtx, role: &str) -> usize {
         let (fg, bg) = ctx.paint(role);
-        self.run(x, y, max, s, fg, bg, None, Some(role), None)
+        self.run(x, y, max, s, fg, bg, None, Some(role), None, false)
     }
 
     /// [`CellBuf::say`] with an explicit background role.
@@ -344,7 +353,7 @@ impl CellBuf {
         bg_role: &str,
     ) -> usize {
         let (fg, bg) = ctx.paint_on(fg_role, bg_role);
-        self.run(x, y, max, s, fg, bg, None, Some(fg_role), Some(bg_role))
+        self.run(x, y, max, s, fg, bg, None, Some(fg_role), Some(bg_role), false)
     }
 
     /// Paint a full-width background block (selection bars, status rows).
@@ -367,6 +376,7 @@ impl CellBuf {
                 fg_role: Some(fg_role.to_string()),
                 bg_role: Some(bg_role.to_string()),
                 was: " ".to_string(),
+                ramp: false,
             });
             self.write(
                 x + i as i32,
@@ -442,6 +452,7 @@ impl CellBuf {
                 fg_role: Some(piece.role.to_string()),
                 bg_role: piece.bg.map(str::to_string),
                 was: ch.to_string(),
+                ramp: false,
             });
             let one = ch.to_string();
             self.write(cell_x, y, &one, fg, bg, prov);

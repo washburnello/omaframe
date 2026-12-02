@@ -295,6 +295,71 @@ impl Track {
         true
     }
 
+    /// Shift every key at or after `at` by `delta` frames (a frame inserted
+    /// or deleted under the timeline).
+    pub fn shift_keys(&mut self, at: u32, delta: i32) {
+        if delta == 0 {
+            return;
+        }
+        for key in &mut self.keys {
+            if key.frame >= at {
+                key.frame =
+                    (key.frame as i64 + delta as i64).clamp(0, u32::MAX as i64) as u32;
+            }
+        }
+        self.keys.sort_by_key(|k| k.frame);
+    }
+
+    /// Remove and return the keys at `at` (a deleted frame's keys, kept for
+    /// undo).
+    pub fn take_keys_at(&mut self, at: u32) -> Vec<Keyframe> {
+        let mut out = Vec::new();
+        self.keys.retain(|key| {
+            let keep = key.frame != at;
+            if !keep {
+                out.push(key.clone());
+            }
+            keep
+        });
+        out
+    }
+
+    /// Put captured keys back, replacing any key already at their frames.
+    pub fn restore_keys(&mut self, keys: &[Keyframe]) {
+        for key in keys {
+            self.set_key(key.frame, key.value.clone());
+        }
+    }
+
+    /// Copy the key at `from` onto `to` (a duplicated frame).
+    pub fn copy_key(&mut self, from: u32, to: u32) {
+        let Some(idx) = self.key_index(from) else {
+            return;
+        };
+        let value = self.keys[idx].value.clone();
+        self.set_key(to, value);
+    }
+
+    /// Remap every key for a frame reorder: the key at `from` lands on `to`
+    /// and keys between the two shift one step toward the vacated slot.
+    pub fn reorder_keys(&mut self, from: u32, to: u32) {
+        if from == to {
+            return;
+        }
+        for key in &mut self.keys {
+            key.frame = if key.frame == from {
+                to
+            } else if from < to && key.frame > from && key.frame <= to {
+                key.frame - 1
+            } else if to < from && key.frame >= to && key.frame < from {
+                key.frame + 1
+            } else {
+                key.frame
+            };
+        }
+        self.keys.sort_by_key(|k| k.frame);
+    }
+
     /// Flip hold/linear.
     pub fn cycle_interp(&mut self) -> Interp {
         self.interp = match self.interp {

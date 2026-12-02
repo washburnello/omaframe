@@ -11,10 +11,11 @@ nodes, undo, unicode width, the `.oframe` schema and text export.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Cell {
     // One grapheme: a single char, a wide char, or a base char plus one
-    // combining mark. `""` / `" "` / `"\0"` mean transparent.
+    // combining mark. `""` / `" "` / `"\0"` are transparent unless `bg` is
+    // set, which paints a coloured blank.
     pub ch: String,
     pub fg: PaintColor,
-    pub bg: Option<PaintColor>, // None = transparent
+    pub bg: Option<PaintColor>, // Some + a space = coloured blank
     pub bold: bool,
     pub italic: bool,
 }
@@ -76,8 +77,10 @@ impl NamedLayer {
 ```
 
 One frame index drives every read: `App.frame` (the playhead — the frame the
-tools paint into) is passed to compose, the node render walk, exports, picks
-and the clipboard. A hold at index 0 resolves to an empty canvas. The timeline
+tools paint into) is passed to compose, the node render walk, exports, picks,
+flatten and the clipboard. Picks and flatten resolve freeform art through the
+same frame/time mapping as the canvas (the playhead's document time), never
+the wall clock. A hold at index 0 resolves to an empty canvas. The timeline
 panel (§5.1) moves the playhead; playback moves it on a clock.
 
 Validation: `fg` is a theme variable name (`[a-z][a-z0-9_]*`); `bg` is the
@@ -116,13 +119,17 @@ undo entry is pushed. Patch entries are applied in `(y, x)` order.
 
 ## 3. Transparency
 
-A composed cell is transparent iff the key is absent or `ch` is empty, space
-or NUL. Consequences:
+A composed cell is transparent iff the key is absent, its glyph is
+zero-width, or `ch` is empty, space or NUL with no `bg`. A space carrying a
+`bg` is a **coloured blank** (a filled panel from a `.cast` import, or a
+widget's accent block): it composes, exports and renders like any other cell.
+Consequences:
 
-- Eraser writes `Cell::erased()` (key removal).
+- Eraser writes `Cell::erased()` (key removal); a space with `bg` is not an
+  erasure.
 - Text backspace and delete write `Cell::erased()`.
 - Export trims trailing transparent cells per row, so space-filled and
-  erased tails export identically.
+  erased tails export identically; a trailing coloured blank keeps its cells.
 
 ## 4. Compose — top-wins
 
@@ -167,8 +174,17 @@ pub struct CanvasId { pub owner: Owner, pub frame: u32 }
 
 pub enum FramesOp {
     Timeline { frames: Frames },            // restore this state (self-inverse)
-    Insert { at: usize, frame: Frame },
-    Remove { at: usize, frame: Frame },
+    Insert { at: usize, frame: Frame,
+             cels: Vec<(Owner, Cel)>, keys: Vec<TrackKeys> },
+    Remove { at: usize, frame: Frame,
+             cels: Vec<(Owner, Cel)>, keys: Vec<TrackKeys> },
+    Move { from: usize, to: usize },        // self-inverse
+    Cels { entries: Vec<(Owner, usize, Cel)> },
+}
+
+// One track's keys dropped at a frame, with its interp for exact undo.
+pub struct TrackKeys {
+    pub id: u32, pub prop: String, pub interp: Interp, pub keys: Vec<Keyframe>,
 }
 
 pub struct HistoryEntry {
@@ -248,12 +264,18 @@ pub struct Frames { pub list: Vec<Frame>, pub fps: u32, pub loop_mode: LoopMode 
 cel holds (reuses the nearest earlier `Own` cel); a hold at frame 0 resolves
 to an empty canvas. A document with more than one frame is an animation.
 
-Structural timeline edits move every canvas's cel list in step, so each op
-carries the cels it inserted or dropped and undo restores content, not just
-timing. `Document::insert_frame` / `remove_frame` / `move_frame` /
-`set_cel` are the shared primitives; missing canvases get holds so every
-canvas stays one cel per frame. The playhead (`App.frame`) and playback are
-view state: they never push an undo entry and never dirty the document. The loader pads a short `cels` list with holds and
+Structural timeline edits move every canvas's cel list and every widget
+track's keys in step, so each op carries the cels and keys it inserted or
+dropped and undo restores content, not just timing. `Document::insert_frame`
+/ `remove_frame` / `move_frame` / `set_cel` are the shared primitives, with
+`shift_track_keys` / `copy_track_keys` / `move_track_keys` /
+`take_track_keys` / `restore_track_keys` moving keys the same way; missing
+canvases get holds so every canvas stays one cel per frame. Inserting at `i`
+shifts keys at or after `i`; duplicating copies the source frame's key onto
+the new frame; deleting `i` drops the keys at `i` and shifts later ones
+down; reordering carries each key with its frame. The playhead (`App.frame`)
+and playback are view state: they never push an undo entry and never dirty
+the document. The loader pads a short `cels` list with holds and
 truncates a long one, reporting it as a load warning rather than failing.
 `load_json` / `load_file` discard warnings; `load_json_with_warnings` /
 `load_file_with_warnings` return them (the CLI prints them to stderr).
@@ -381,9 +403,11 @@ registry in `src/widgets/` and is never written into cels.
   re-renders; children keep absolute rects). Single-row kinds resize
   horizontally only.
 - Deleting or flattening a parent takes its whole family with it.
-- `widgets::flatten_patches` bakes art into the layer's frame-0 cel; the
-  editor commits those patches and the object-list snapshot as one entry, so
-  undo restores both. The CLI exposes the same operation as `--flatten`.
+- `widgets::flatten_patches` reads art at the frame passed in (the editor
+  passes the playhead; the CLI passes 0) and bakes it into the layer's frame-0
+  cel; the editor commits those patches and the object-list snapshot as one
+  entry, so undo restores both. The CLI exposes the same operation as
+  `--flatten`.
 - The eraser only deletes layer cells; widget art survives and the status line
   suggests selecting and deleting or flattening.
 - `Ent::Widget { id, rect }` references the stable id, so undo/redo and
@@ -479,6 +503,11 @@ impl Track {
     pub fn set_key(&mut self, frame: u32, value: PropValue);
     pub fn remove_key(&mut self, frame: u32) -> bool;
     pub fn move_key(&mut self, from: u32, to: u32) -> bool;      // refused on a key
+    pub fn shift_keys(&mut self, at: u32, delta: i32);           // frame insert/delete
+    pub fn take_keys_at(&mut self, at: u32) -> Vec<Keyframe>;    // deleted frame
+    pub fn restore_keys(&mut self, keys: &[Keyframe]);           // undo of a delete
+    pub fn copy_key(&mut self, from: u32, to: u32);              // frame duplicate
+    pub fn reorder_keys(&mut self, from: u32, to: u32);          // frame reorder
     pub fn cycle_interp(&mut self) -> Interp;
 }
 
@@ -512,8 +541,11 @@ Sampling rules, shared by the render walk, the inspector and the timeline:
 
 A key is the unit of edit: the inspector's diamond keys or unkeys the current
 frame, and editing a tracked property writes its key at the playhead instead
-of the base prop. Frame structure edits (`insert_frame` / `remove_frame`) move
-cels but not keys, so a key stays on its frame index.
+of the base prop. Frame structure edits (`insert_frame` / `remove_frame` /
+`move_frame`) move cels and keys together, so a key stays on its content: a
+key at or after an inserted frame shifts right (a duplicate also copies the
+source frame's key), a deleted frame's keys are dropped and carried in the
+undo op, and a reorder carries each key with its frame.
 
 ## 7. Unicode width
 
@@ -654,8 +686,17 @@ Every exporter takes the frame index it reads:
   fall back to OSC52.
 - `export_selection(doc, frame, rect)` uses the same row rules and does not
   clip to the grid.
+- `export_cells(cells, rect)` writes exactly `cells`, with every other
+  position in `rect` a space; Edit ▸ Export to clipboard uses it so a
+  selection never picks up unselected content inside its bbox.
 - `content_bounds(doc, frame)` and `export_frame(doc, frame)` walk the same
   frame.
+
+Edit ▸ Export to clipboard exports the whole canvas at the playhead when
+nothing is selected. With a selection it exports exactly the selection: the
+canvas's own cells for a cell selection, the selected objects' rendered art
+(interiors and children included) for an object selection, laid out in their
+bbox with the gaps blank — the same cells `Copy` puts on the clipboard.
 
 The CLI exports frame 0 by default; `--frame N` (0-based, matching the file
 format) picks another and is an error at or past the frame count. The app's

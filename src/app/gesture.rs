@@ -1205,11 +1205,7 @@ impl App {
             cur
         };
         let r = Rect::from_points(anchor.0, anchor.1, c.0, c.1);
-        if self.oval {
-            draw::draw_ellipse(r)
-        } else {
-            draw::draw_box(r, self.box_style)
-        }
+        draw::draw_box(r, self.box_style)
     }
 
     fn shape_line_preview(&self, anchor: (i32, i32), cur: (i32, i32), shift: bool) -> Layer {
@@ -2186,7 +2182,7 @@ impl App {
         self.refresh_hover();
     }
 
-    /// Finish a Box/oval shape drag: one node, one undo entry.
+    /// Finish a Box shape drag: one node, one undo entry.
     fn commit_shape_box(&mut self) {
         let Some(a) = self.anchor else {
             self.drawing = false;
@@ -2207,19 +2203,11 @@ impl App {
             self.set_status("shape · drag a larger rect");
             return;
         }
-        let body = if self.oval {
-            Body::Oval {
-                rect: r,
-                style: style_name(self.box_style).to_string(),
-            }
-        } else {
-            Body::Box {
-                rect: r,
-                style: style_name(self.box_style).to_string(),
-            }
+        let body = Body::Box {
+            rect: r,
+            style: style_name(self.box_style).to_string(),
         };
-        let label = if self.oval { "oval" } else { "box" };
-        self.push_shape(body, label, format!("{label} {}x{} · created", r.w, r.h));
+        self.push_shape(body, "box", format!("box {}x{} · created", r.w, r.h));
     }
 
     /// Finish a Line shape drag: one line node, ends attached where the
@@ -2293,9 +2281,7 @@ impl App {
             .filter(|node| {
                 matches!(
                     (&node.body, kind),
-                    (Body::Box { .. }, "box")
-                        | (Body::Oval { .. }, "oval")
-                        | (Body::Line { .. }, "line")
+                    (Body::Box { .. }, "box") | (Body::Line { .. }, "line")
                 )
             })
             .count();
@@ -2517,17 +2503,6 @@ mod tests {
             Some("┌".to_string())
         );
         assert_eq!(app.history.undo_len(), 1);
-    }
-
-    #[test]
-    fn oval_toggle_draws_an_oval_node() {
-        let mut app = App::new(test_doc(), None);
-        app.toggle_option(Toggle::Oval);
-        assert!(app.oval && app.box_shapes);
-        app.start_stroke(0, 0, false);
-        app.update_stroke(8, 4, false);
-        app.end_stroke();
-        assert!(matches!(app.doc.nodes[0].body, Body::Oval { .. }));
     }
 
     #[test]

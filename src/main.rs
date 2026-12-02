@@ -152,6 +152,7 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
             ui::render(f, &app, &theme);
         })?;
         (tw, th) = cur;
+        app.term = (tw, th);
         if app.should_quit {
             break;
         }

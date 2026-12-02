@@ -779,6 +779,35 @@ pub fn cells_for_style_clock(
     cells_with_prov(kind, w, h, props, style).0
 }
 
+/// [`cells_for_style`] on the live preview clock: spinners and animated
+/// freeform widgets move, every other kind renders exactly as the static
+/// path. Panel and browser previews use this; `None` is static.
+pub fn cells_for_style_anim(
+    kind: &str,
+    w: u32,
+    h: u32,
+    props: &BTreeMap<String, PropValue>,
+    style: &Style,
+    anim: Option<Anim>,
+) -> Vec<((i32, i32), Cell)> {
+    if let Some(def) = style.freeform(kind) {
+        let frame = anim.map_or(0, |a| def.frame_at(a.now_ms));
+        return freeform::render_at(def, props, w, h, frame);
+    }
+    cells_with_prov_anim(kind, w, h, props, style, anim).0
+}
+
+/// Live preview interval of a kind under `style`, if its snippet or browser
+/// preview moves on its own: an animated freeform widget's shortest frame, or
+/// a spinner's glyph step.
+pub fn preview_step_ms(kind: &str, style: &Style) -> Option<u64> {
+    if let Some(def) = style.freeform(kind) {
+        return def.is_animated().then(|| def.min_frame_ms());
+    }
+    // Panel snippets render the schema default preset (braille).
+    (kind == "spinner").then(|| spinner_interval_ms("braille"))
+}
+
 /// One render plus, for every stored cell, the skin glyph slot and role names
 /// that produced it. This is the pre-change cell output with provenance
 /// switched on; style-template builds use it to remember what each sample
@@ -789,6 +818,19 @@ pub fn cells_with_prov(
     h: u32,
     props: &BTreeMap<String, PropValue>,
     style: &Style,
+) -> (Cells, ProvMap) {
+    cells_with_prov_anim(kind, w, h, props, style, None)
+}
+
+/// [`cells_with_prov`] on a live clock: spinners and focus carets move;
+/// every other kind paints exactly what the static path paints.
+pub fn cells_with_prov_anim(
+    kind: &str,
+    w: u32,
+    h: u32,
+    props: &BTreeMap<String, PropValue>,
+    style: &Style,
+    anim: Option<Anim>,
 ) -> (Cells, ProvMap) {
     let Some(entry) = kind_for(kind) else {
         return (Vec::new(), BTreeMap::new());
@@ -801,7 +843,7 @@ pub fn cells_with_prov(
         kind: entry.key,
         w: w.clamp(1, MAX_BAKE_DIM) as usize,
         h: h.clamp(1, MAX_BAKE_DIM) as usize,
-        anim: None,
+        anim,
         props: &props,
         roles: &BTreeMap::new(),
         skin,
@@ -901,10 +943,11 @@ pub(crate) fn widget_cells_styled_clock(
         .collect()
 }
 
-/// Topmost widget whose rendered art covers `(x, y)`, optionally restricted
-/// to one layer.
+/// Topmost widget whose rendered art covers `(x, y)` on `frame`, optionally
+/// restricted to one layer.
 pub fn widget_art_at(
     doc: &Document,
+    frame: u32,
     x: i32,
     y: i32,
     layer: Option<usize>,
@@ -915,38 +958,41 @@ pub fn widget_art_at(
             embedded: &doc.styles,
             library: None,
         },
+        frame,
         x,
         y,
         layer,
     )
 }
 
-/// [`widget_art_at`] resolved through a style source.
+/// [`widget_art_at`] resolved through a style source. Art is read at the same
+/// deterministic frame/time the canvas uses: a multi-frame document maps the
+/// playhead through each widget's own timing, a one-frame document reads
+/// frame 0 (the static render).
 pub fn widget_art_at_with<'a>(
     doc: &'a Document,
     source: StyleSource<'_>,
+    frame: u32,
     x: i32,
     y: i32,
     layer: Option<usize>,
 ) -> Option<&'a Node> {
+    let freeform_ms = (doc.frames.len() > 1).then(|| doc.frames.time_at(frame as usize));
     doc.nodes.iter().rev().find(|w| {
-        let Some(body) = w.widget_body() else {
+        if w.widget_body().is_none() {
             return false;
-        };
-        let rect = body.rect;
+        }
         w.visible
             && layer.is_none_or(|l| l == w.layer)
-            && cells_for_style(&body.kind, rect.w, rect.h, &body.props, source.for_widget(w))
+            && widget_cells_styled_clock(w, source.for_widget(w), None, freeform_ms)
                 .iter()
-                .any(|((dx, dy), _)| {
-                    rect.x.saturating_add(*dx) == x && rect.y.saturating_add(*dy) == y
-                })
+                .any(|((cx, cy), _)| *cx == x && *cy == y)
     })
 }
 
 /// One patch per touched layer that bakes `ids` (and every descendant) into
-/// plain paint. The instance list is untouched.
-pub fn flatten_patches(doc: &Document, ids: &[u32]) -> Vec<(usize, Layer)> {
+/// plain paint on `frame`. The instance list is untouched.
+pub fn flatten_patches(doc: &Document, ids: &[u32], frame: u32) -> Vec<(usize, Layer)> {
     flatten_patches_with(
         doc,
         ids,
@@ -954,15 +1000,21 @@ pub fn flatten_patches(doc: &Document, ids: &[u32]) -> Vec<(usize, Layer)> {
             embedded: &doc.styles,
             library: None,
         },
+        frame,
     )
 }
 
-/// [`flatten_patches`] resolved through a style source.
+/// [`flatten_patches`] resolved through a style source. Art is read at the
+/// same deterministic frame/time the canvas uses, then baked into the layer's
+/// frame-0 cel: a widget is one object across every frame, so the playhead's
+/// look is what becomes paint. A one-frame document reads frame 0.
 pub fn flatten_patches_with(
     doc: &Document,
     ids: &[u32],
     source: StyleSource<'_>,
+    frame: u32,
 ) -> Vec<(usize, Layer)> {
+    let freeform_ms = (doc.frames.len() > 1).then(|| doc.frames.time_at(frame as usize));
     let mut wanted: HashSet<u32> = HashSet::new();
     for id in ids {
         for family in doc.node_family(*id) {
@@ -979,7 +1031,9 @@ pub fn flatten_patches_with(
             }
         };
         let own = doc.layers.get(widget.layer).map(|nl| nl.cel(0));
-        for ((x, y), cell) in widget_cells_styled(widget, source.for_widget(widget)) {
+        for ((x, y), cell) in
+            widget_cells_styled_clock(widget, source.for_widget(widget), None, freeform_ms)
+        {
             // Paint wins over widget art on screen, so flattening keeps it.
             if own.and_then(|l| l.get(x, y)).is_some() {
                 continue;
@@ -1007,6 +1061,8 @@ pub fn flatten_patches_with(
 }
 
 /// Flatten every widget in `doc` into its layer and drop the widget nodes.
+/// Reads frame 0: the CLI's flatten is deterministic and `.oframe` files are
+/// not playhead-bound.
 pub fn flatten_doc(doc: &mut Document) -> bool {
     let ids: Vec<u32> = doc
         .nodes
@@ -1017,7 +1073,7 @@ pub fn flatten_doc(doc: &mut Document) -> bool {
     if ids.is_empty() {
         return false;
     }
-    for (layer, patch) in flatten_patches(doc, &ids) {
+    for (layer, patch) in flatten_patches(doc, &ids, 0) {
         if let Some(nl) = doc.layers.get_mut(layer) {
             nl.cel_mut(0).apply(&patch);
         }

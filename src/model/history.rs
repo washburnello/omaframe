@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Cel, Document, Frame, Frames, Layer, NamedLayer, Node, Sel, Style};
+use super::{Cel, Document, Frame, Frames, Interp, Keyframe, Layer, NamedLayer, Node, Sel, Style};
 
 /// Which canvas a diff applies to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -16,6 +16,21 @@ pub enum Owner {
     Layer(usize),
     /// Object id whose interior canvas holds the cells.
     Interior(u32),
+}
+
+/// One widget track's keys dropped at a frame, with the track's
+/// interpolation so undo can rebuild a track that lost its last key. Carried
+/// by a [`FramesOp`] so undo restores keyframes along with the frame's cels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrackKeys {
+    /// Object id of the widget that owns the track.
+    pub id: u32,
+    /// Property name.
+    pub prop: String,
+    /// The track's interpolation, which survives only if the track does.
+    pub interp: Interp,
+    /// The dropped keys, in frame order.
+    pub keys: Vec<Keyframe>,
 }
 
 /// A canvas and the frame it was edited on.
@@ -75,21 +90,25 @@ impl CanvasId {
 }
 
 /// A timeline change, with the state undo needs. Frame-structure edits move
-/// every canvas's cels, so each op carries the cels it inserted or dropped
-/// alongside the frame list; undo restores content, not just timing.
+/// every canvas's cels and every widget track's keys, so each op carries the
+/// cels and keys it inserted or dropped alongside the frame list; undo
+/// restores content, not just timing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FramesOp {
-    /// One frame inserted at `at`, with the cel each canvas gained there.
+    /// One frame inserted at `at`, with the cel each canvas gained there and
+    /// the keys its tracks gained.
     Insert {
         at: usize,
         frame: Frame,
         cels: Vec<(Owner, Cel)>,
+        keys: Vec<TrackKeys>,
     },
-    /// One frame removed at `at`, with the cel each canvas lost there.
+    /// One frame removed at `at`, with the cel and keys each track lost there.
     Remove {
         at: usize,
         frame: Frame,
         cels: Vec<(Owner, Cel)>,
+        keys: Vec<TrackKeys>,
     },
     /// One frame moved; undo moves it back.
     Move { from: usize, to: usize },
@@ -108,9 +127,16 @@ impl FramesOp {
             Self::Timeline { frames: restore } => Self::Timeline {
                 frames: std::mem::replace(&mut doc.frames, restore.clone()),
             },
-            Self::Insert { at, frame, cels } => {
+            Self::Insert {
+                at,
+                frame,
+                cels,
+                keys,
+            } => {
                 let at = (*at).min(doc.frames.list.len());
                 doc.insert_frame(at, frame.clone(), cels);
+                doc.shift_track_keys(at as u32, 1);
+                doc.restore_track_keys(keys);
                 let placed: Vec<(Owner, Cel)> = doc
                     .canvas_owners()
                     .into_iter()
@@ -120,17 +146,29 @@ impl FramesOp {
                     at,
                     frame: frame.clone(),
                     cels: placed,
+                    keys: keys.clone(),
                 }
             }
-            Self::Remove { at, frame, cels } => {
+            Self::Remove {
+                at,
+                frame,
+                cels,
+                keys,
+            } => {
                 let dropped = doc
                     .remove_frame(*at)
                     .map(|(_, cels)| cels)
                     .unwrap_or_else(|| cels.clone());
+                let mut dropped_keys = doc.take_track_keys(*at as u32);
+                if dropped_keys.is_empty() {
+                    dropped_keys = keys.clone();
+                }
+                doc.shift_track_keys(*at as u32, -1);
                 Self::Insert {
                     at: *at,
                     frame: frame.clone(),
                     cels: dropped,
+                    keys: dropped_keys,
                 }
             }
             Self::Move { from, to } => {

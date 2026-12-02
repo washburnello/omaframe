@@ -462,7 +462,7 @@ fn chrome_shape(app: &App, areas: &LayoutAreas, col: u16, row: u16) -> Shape {
     if widgets_bar(app, areas, col, row) {
         return Shape::Pointer;
     }
-    if ui::hit_tool(areas, app.tools_scroll, col, row).is_some()
+    if ui::hit_tool(areas, app.tool, app.tools_scroll, col, row).is_some()
         || ui::hit_colors(areas, app, col, row).is_some()
     {
         return Shape::Pointer;

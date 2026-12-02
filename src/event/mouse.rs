@@ -745,9 +745,9 @@ fn handle_colors_click(
 }
 
 fn handle_tools_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) -> bool {
-    let total = PickerRow::ROWS.len();
+    let total = PickerRow::rows(app.tool).len();
     let visible = areas.tools.height as usize;
-    if let Some(bar) = ui::hit_tools_bar(areas, app.tools_scroll, col, row) {
+    if let Some(bar) = ui::hit_tools_bar(areas, app.tool, app.tools_scroll, col, row) {
         match bar {
             ui::BarHit::Up => app.scroll_tools(-1, total, visible),
             ui::BarHit::Down => app.scroll_tools(1, total, visible),
@@ -757,7 +757,7 @@ fn handle_tools_click(app: &mut App, areas: &LayoutAreas, col: u16, row: u16) ->
         }
         return true;
     }
-    if let Some(hit) = ui::hit_tool(areas, app.tools_scroll, col, row) {
+    if let Some(hit) = ui::hit_tool(areas, app.tool, app.tools_scroll, col, row) {
         match hit {
             PickerRow::Tool(t) => app.set_tool(t),
             PickerRow::Toggle(tg) => app.toggle_option(tg),
@@ -1306,7 +1306,7 @@ fn handle_wheel(
     } else if ui::over_tools(areas, col, row) {
         app.scroll_tools(
             dir,
-            PickerRow::ROWS.len(),
+            PickerRow::rows(app.tool).len(),
             areas.tools.height as usize,
         );
     } else if ui::over_layers(areas, col, row) {

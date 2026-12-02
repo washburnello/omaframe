@@ -35,7 +35,8 @@ pub fn is_custom(kind: &str) -> bool {
     name_of(kind).is_some()
 }
 
-/// One drawn cell. `ch` empty/space means transparent (no art there).
+/// One drawn cell. `ch` empty/space means transparent (no art there) unless
+/// `bg` is set: a space with a background paints a coloured blank.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FreeformCell {
     #[serde(default)]
@@ -73,15 +74,19 @@ impl FreeformCell {
         }
     }
 
-    /// Painted cell, or `None` for a transparent/blank entry. Unknown theme
-    /// names fall back to `foreground`, so a hand-edited style never renders
-    /// an invisible widget.
+    /// Painted cell, or `None` for a transparent/blank entry. A space with a
+    /// background is a coloured blank (cast recordings ship fills this way).
+    /// Unknown theme names fall back to `foreground`, so a hand-edited style
+    /// never renders an invisible widget.
     pub fn to_cell(&self) -> Option<Cell> {
+        let fg = theme_name(&self.fg);
+        let bg = self.bg.as_deref().map(theme_name);
+        if self.ch == " " {
+            return bg.map(|bg| Cell::styled(" ", fg, Some(bg), self.bold, self.italic));
+        }
         if model::is_transparent_ch(&self.ch) || model::width_of(&self.ch) == 0 {
             return None;
         }
-        let fg = theme_name(&self.fg);
-        let bg = self.bg.as_deref().map(theme_name);
         Some(Cell::styled(self.ch.clone(), fg, bg, self.bold, self.italic))
     }
 }
@@ -519,8 +524,42 @@ fn span(indices: &[usize], start: u32, len: u32) -> Option<(usize, usize)> {
     first.map(|f| (f, last))
 }
 
-/// Paint one slot's prop text into its mapped rect, keeping the ink of the
-/// cells it covers. Interior spaces clear the covered art.
+/// One slot's prop text as the lines it draws: a real newline or the literal
+/// `\n` escape starts a new line, and every logical line word-wraps to `w`
+/// display cells (long words hard-break). Blank lines survive as empty rows.
+fn slot_lines(text: &str, w: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut logical = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\n' => {
+                wrap_into(&mut out, &logical, w);
+                logical.clear();
+            }
+            '\\' if chars.peek() == Some(&'n') => {
+                chars.next();
+                wrap_into(&mut out, &logical, w);
+                logical.clear();
+            }
+            _ => logical.push(ch),
+        }
+    }
+    wrap_into(&mut out, &logical, w);
+    out
+}
+
+fn wrap_into(out: &mut Vec<String>, logical: &str, w: usize) {
+    let mut lines = super::cellbuf::wrap(logical, w);
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    out.extend(lines);
+}
+
+/// Paint one slot's prop text across its mapped rows, keeping the ink of the
+/// cells it covers. Spaces in the text clear the covered art; lines that do
+/// not fit the rect are clipped.
 fn draw_slot(
     slot: &FreeformSlot,
     props: &BTreeMap<String, PropValue>,
@@ -532,47 +571,44 @@ fn draw_slot(
         .get(&slot.name)
         .and_then(PropValue::as_str)
         .unwrap_or("");
-    let text = text.lines().next().unwrap_or("").trim_end();
-    if text.is_empty() {
-        return;
-    }
     let Some((x0, x1)) = span(cols, slot.x, slot.w) else {
         return;
     };
-    let Some((y0, _)) = span(rows, slot.y, slot.h) else {
+    let Some((y0, y1)) = span(rows, slot.y, slot.h) else {
         return;
     };
     let width = x1 - x0 + 1;
-    let used = model::width_of(text);
-    let pad = width.saturating_sub(used);
-    let offset = match slot.align {
-        SlotAlign::Left => 0,
-        SlotAlign::Center => pad / 2,
-        SlotAlign::Right => pad,
-    };
-    let mut cursor = x0 + offset;
-    for ch in text.chars() {
-        let cw = model::width_of(&ch.to_string()).max(1);
-        if cursor + cw > x1 + 1 || cursor >= cols.len() {
-            break;
-        }
-        let Some(line) = grid.get_mut(y0) else { return };
-        let Some(cell) = line.get_mut(cursor) else { break };
-        if ch == ' ' {
-            *cell = None;
-        } else {
-            let ch = ch.to_string();
-            match cell {
-                Some(existing) => existing.ch = ch,
-                None => {
-                    *cell = Some(Cell::new(
-                        ch,
-                        PaintColor::theme("foreground"),
-                        None,
-                    ))
+    for (row, text) in slot_lines(text, width).iter().take(y1 - y0 + 1).enumerate() {
+        let pad = width.saturating_sub(model::width_of(text));
+        let offset = match slot.align {
+            SlotAlign::Left => 0,
+            SlotAlign::Center => pad / 2,
+            SlotAlign::Right => pad,
+        };
+        let mut cursor = x0 + offset;
+        for ch in text.chars() {
+            let cw = model::width_of(&ch.to_string()).max(1);
+            if cursor + cw > x1 + 1 || cursor >= cols.len() {
+                break;
+            }
+            let Some(line) = grid.get_mut(y0 + row) else { return };
+            let Some(cell) = line.get_mut(cursor) else { break };
+            if ch == ' ' {
+                *cell = None;
+            } else {
+                let ch = ch.to_string();
+                match cell {
+                    Some(existing) => existing.ch = ch,
+                    None => {
+                        *cell = Some(Cell::new(
+                            ch,
+                            PaintColor::theme("foreground"),
+                            None,
+                        ))
+                    }
                 }
             }
+            cursor += cw;
         }
-        cursor += cw;
     }
 }

@@ -473,7 +473,8 @@ impl App {
             self.set_status("flatten · no widget selected");
             return;
         }
-        let patches = widgets::flatten_patches_with(&self.doc, &ids, self.style_source());
+        let patches =
+            widgets::flatten_patches_with(&self.doc, &ids, self.style_source(), self.frame);
         let mut remove = std::collections::HashSet::new();
         for id in &ids {
             for member in self.doc.node_family(*id) {
@@ -484,8 +485,8 @@ impl App {
         let nodes_before = Some(self.doc.nodes.clone());
         self.doc.nodes.retain(|w| !remove.contains(&w.id));
         let selection = self.sel.clone();
-        // Flatten bakes widget art (computed at frame 0) into frame 0: a
-        // widget node is one object across every frame.
+        // Flatten bakes the playhead's art into frame 0: a widget node is one
+        // object across every frame.
         if self
             .history
             .commit_multi(&mut self.doc, &patches, selection, nodes_before, 0)

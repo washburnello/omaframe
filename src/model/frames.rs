@@ -10,7 +10,8 @@ use std::sync::OnceLock;
 
 use super::Document;
 use super::Layer;
-use super::history::Owner;
+use super::history::{Owner, TrackKeys};
+use super::node::{Keyframe, Tracks};
 
 /// Frames per second a document without an explicit rate plays at.
 pub const DEFAULT_FPS: u32 = 12;
@@ -302,7 +303,117 @@ impl Document {
         for (_, list) in self.canvas_cels_mut() {
             move_cel(list, from, to);
         }
+        self.move_track_keys(from as u32, to as u32);
         true
+    }
+
+    /// Every widget's property tracks, wherever the widget sits in the tree.
+    fn widget_tracks_mut(&mut self) -> impl Iterator<Item = &mut Tracks> {
+        self.nodes
+            .iter_mut()
+            .filter_map(|node| node.widget_body_mut())
+            .map(|body| &mut body.anim)
+    }
+
+    /// Shift every widget track's keys at or after `at` by `delta` frames, so
+    /// keyframes stay on the content they belong to when a frame is inserted
+    /// or deleted.
+    pub fn shift_track_keys(&mut self, at: u32, delta: i32) {
+        for tracks in self.widget_tracks_mut() {
+            for track in tracks.props.values_mut() {
+                track.shift_keys(at, delta);
+            }
+        }
+    }
+
+    /// Copy every widget track's key at `from` onto `to` (a duplicated frame).
+    pub fn copy_track_keys(&mut self, from: u32, to: u32) {
+        for tracks in self.widget_tracks_mut() {
+            for track in tracks.props.values_mut() {
+                track.copy_key(from, to);
+            }
+        }
+    }
+
+    /// Move every widget track's keys with a frame reorder.
+    pub fn move_track_keys(&mut self, from: u32, to: u32) {
+        for tracks in self.widget_tracks_mut() {
+            for track in tracks.props.values_mut() {
+                track.reorder_keys(from, to);
+            }
+        }
+    }
+
+    /// The keys every widget track holds at `at`, captured without removing
+    /// them (the undo side of an insert).
+    pub fn track_keys_at(&self, at: u32) -> Vec<TrackKeys> {
+        let mut out = Vec::new();
+        for node in &self.nodes {
+            let Some(body) = node.widget_body() else {
+                continue;
+            };
+            for (prop, track) in &body.anim.props {
+                let keys: Vec<Keyframe> = track
+                    .keys
+                    .iter()
+                    .filter(|key| key.frame == at)
+                    .cloned()
+                    .collect();
+                if !keys.is_empty() {
+                    out.push(TrackKeys {
+                        id: node.id,
+                        prop: prop.clone(),
+                        interp: track.interp,
+                        keys,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// Remove the keys every widget track holds at `at`, returning them for
+    /// undo (a deleted frame's keys).
+    pub fn take_track_keys(&mut self, at: u32) -> Vec<TrackKeys> {
+        let mut out = Vec::new();
+        for node in &mut self.nodes {
+            let id = node.id;
+            let Some(body) = node.widget_body_mut() else {
+                continue;
+            };
+            for (prop, track) in &mut body.anim.props {
+                let keys = track.take_keys_at(at);
+                if !keys.is_empty() {
+                    out.push(TrackKeys {
+                        id,
+                        prop: prop.clone(),
+                        interp: track.interp,
+                        keys,
+                    });
+                }
+            }
+            body.anim.props.retain(|_, track| !track.keys.is_empty());
+        }
+        out
+    }
+
+    /// Put captured keys back on their tracks (undo of a frame delete).
+    pub fn restore_track_keys(&mut self, keys: &[TrackKeys]) {
+        for captured in keys {
+            let Some(body) = self
+                .node_mut(captured.id)
+                .and_then(|node| node.widget_body_mut())
+            else {
+                continue;
+            };
+            for key in &captured.keys {
+                body.anim
+                    .set_key(&captured.prop, key.frame, key.value.clone());
+            }
+            if let Some(track) = body.anim.props.get_mut(&captured.prop) {
+                track.interp = captured.interp;
+            }
+        }
     }
 
     /// Replace one canvas's cel, returning what was there.

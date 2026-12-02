@@ -189,8 +189,6 @@ pub struct App {
     pub box_style: draw::BoxStyle,
     /// Box tool draws shape objects (true, default) or raster characters.
     pub box_shapes: bool,
-    /// The Box tool creates ovals instead of rectangles while set.
-    pub oval: bool,
     /// Line tool draws shape objects (true, default) or raster characters.
     pub line_shapes: bool,
     /// Square lock of the live shape drag (right-button or Shift press).
@@ -201,6 +199,8 @@ pub struct App {
     /// Last rendered canvas size in cells (refreshed every frame by
     /// [`App::ensure_cursor_visible`]): the fill bucket's screen clamp.
     pub visible: (i32, i32),
+    /// Terminal size the last event/layout saw, for the preview poll cadence.
+    pub term: (u16, u16),
     /// Frame index the canvas, exports and picks read; the edited frame. The
     /// timeline's playhead moves it.
     pub frame: u32,
@@ -299,7 +299,7 @@ pub struct App {
     pub last_tree_click: Option<(TreeHit, Instant)>,
     /// Scroll offset of the layers list (the add row is content row 0).
     pub layers_scroll: usize,
-    /// Scroll offset of the tools rail (a window over [`PickerRow::ROWS`]).
+    /// Scroll offset of the tools rail (a window over [`PickerRow::rows`]).
     pub tools_scroll: usize,
     pub widgets_scroll: usize,
     /// Widgets-panel search (kind list view only).
@@ -466,13 +466,13 @@ impl App {
             copy_flash_until: None,
             box_style: draw::BoxStyle::Light,
             box_shapes: true,
-            oval: false,
             line_shapes: true,
             shape_square: false,
             arrow: false,
             cursor: (0, 0),
             viewport: (0, 0),
             visible: (80, 24),
+            term: (80, 24),
             frame: 0,
             timeline_shown: None,
             playback: Playback::default(),
@@ -731,6 +731,75 @@ impl App {
         Some((now_ms / step, anim, Some(step)))
     }
 
+    /// Live clock for panel previews (widgets list, browser): the wall clock
+    /// while `animate widgets` is on, `None` for a static preview. Preview art
+    /// is view-only and never reaches the document.
+    pub fn preview_anim(&self) -> Option<Anim> {
+        self.options.animate_widgets.then(|| Anim {
+            now_ms: self.anim_start.elapsed().as_millis() as u64,
+            frame: 0,
+        })
+    }
+
+    /// Fastest animated preview on screen (widgets list or the browser), so
+    /// the loop only ticks while one is actually visible.
+    fn panel_preview_poll_ms(&self) -> Option<u64> {
+        self.preview_anim()?;
+        if self.browser.is_some() {
+            return self.browser_preview_poll_ms();
+        }
+        if self.builder.is_some()
+            || self.template.is_some()
+            || self.inspected_widget_id().is_some()
+        {
+            return None;
+        }
+        let visible = self.widgets_visible.max(1);
+        let window = self.widgets_window(visible);
+        let style = self.current_style();
+        let mut best: Option<u64> = None;
+        for row in window.rows.iter().skip(window.start).take(visible) {
+            let kind = match row {
+                WidgetsRow::Kind(kind) | WidgetsRow::Snippet(kind, _) => kind,
+                _ => continue,
+            };
+            if let Some(ms) = omaframe::widgets::preview_step_ms(kind, style) {
+                best = Some(best.map_or(ms, |b: u64| b.min(ms)));
+            }
+        }
+        best.map(|ms| ms.clamp(16, 120))
+    }
+
+    /// Poll cadence for the browser's visible preview cards.
+    fn browser_preview_poll_ms(&self) -> Option<u64> {
+        let browser = self.browser.as_ref()?;
+        let layout = crate::ui::browser_layout(ratatui::layout::Rect::new(
+            0,
+            0,
+            self.term.0,
+            self.term.1,
+        ))?;
+        let height = layout.widgets.height as usize;
+        if height == 0 {
+            return None;
+        }
+        let lines = browser_lines(&browser.items, layout.widgets.width as usize);
+        let start = browser_scroll(browser.kind_sel, &lines, height);
+        let style = self.style_for_name(self.browser_style_name().unwrap_or(""));
+        let mut best: Option<u64> = None;
+        for line in lines.iter().skip(start).take(height) {
+            for cell in &line.cells {
+                let Some(item) = cell.item.and_then(|idx| browser.items.get(idx)) else {
+                    continue;
+                };
+                if let Some(ms) = omaframe::widgets::preview_step_ms(&item.kind, style) {
+                    best = Some(best.map_or(ms, |b: u64| b.min(ms)));
+                }
+            }
+        }
+        best.map(|ms| ms.clamp(16, 120))
+    }
+
     /// Event-loop poll timeout while the canvas animates, `None` for the idle
     /// 250 ms poll. It tracks the fastest moving kind's step (capped so a slow
     /// caret blink still flips soon after its boundary), and only moving
@@ -740,10 +809,14 @@ impl App {
             .animation_clock()
             .and_then(|(_, _, step)| step)
             .map(|step| step.clamp(16, 120));
-        match (canvas, self.builder_preview_poll_ms()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(ms), None) | (None, Some(ms)) => Some(ms),
-            (None, None) => None,
+        match (canvas, self.builder_preview_poll_ms(), self.panel_preview_poll_ms()) {
+            (Some(a), Some(b), Some(c)) => Some(a.min(b).min(c)),
+            (Some(a), Some(b), None) | (Some(a), None, Some(b)) => Some(a.min(b)),
+            (None, Some(a), Some(b)) => Some(a.min(b)),
+            (Some(ms), None, None) | (None, Some(ms), None) | (None, None, Some(ms)) => {
+                Some(ms)
+            }
+            (None, None, None) => None,
         }
     }
 

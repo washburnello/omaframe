@@ -241,6 +241,7 @@ fn render_widgets(f: &mut Frame, layout: &BrowserLayout, app: &App, t: &theme::T
     let height = layout.widgets.height as usize;
     let style_name = app.browser_style_name().unwrap_or(widgets::BUILTIN_STYLE);
     let style = app.style_for_name(style_name);
+    let anim = app.preview_anim();
     let mut out: Vec<Line> = Vec::with_capacity(height);
     for r in 0..height {
         let Some(line) = lines.get(scroll + r) else {
@@ -253,6 +254,7 @@ fn render_widgets(f: &mut Frame, layout: &BrowserLayout, app: &App, t: &theme::T
             browser.kind_sel,
             &browser.items,
             style,
+            anim,
             t,
         ));
     }
@@ -260,12 +262,14 @@ fn render_widgets(f: &mut Frame, layout: &BrowserLayout, app: &App, t: &theme::T
     draw_scrollbar(f, layout.widgets, lines.len(), scroll, &BarInk::modal(t));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_widget_line(
     line: &BrowserLine,
     width: usize,
     selected: usize,
     items: &[BrowserItem],
     style: &widgets::Style,
+    anim: Option<widgets::Anim>,
     t: &theme::Theme,
 ) -> Line<'static> {
     if line.header {
@@ -307,7 +311,7 @@ fn render_widget_line(
                         used += cell.w;
                     }
                     Some(row) => {
-                        let preview = preview_line(entry, style, cell.w, row, t);
+                        let preview = preview_line(entry, style, cell.w, row, anim, t);
                         used += cell.w;
                         spans.extend(preview);
                     }
@@ -322,11 +326,13 @@ fn render_widget_line(
 }
 
 /// One row of a widget's default-size preview, clipped to `w`.
+#[allow(clippy::too_many_arguments)]
 fn preview_line(
     item: &BrowserItem,
     style: &widgets::Style,
     w: usize,
     row: usize,
+    anim: Option<widgets::Anim>,
     t: &theme::Theme,
 ) -> Vec<Span<'static>> {
     let h = item.size.1;
@@ -334,7 +340,7 @@ fn preview_line(
         Some(def) => def.default_props(),
         None => widgets::default_props(&item.kind),
     };
-    let cells = widgets::cells_for_style(&item.kind, w as u32, h, &props, style);
+    let cells = widgets::cells_for_style_anim(&item.kind, w as u32, h, &props, style, anim);
     let mut grid: Vec<Option<Cell>> = vec![None; w];
     for ((x, y), cell) in cells {
         if y == row as i32 && x >= 0 && (x as usize) < w {
