@@ -56,7 +56,7 @@ src/                   # Rust TUI (primary code)
                        # layers, widgets), each with its render + hit-tests
   options.rs           # persisted user options (Settings overlay)
   entity.rs            # entity detection for select/move (words, boxes, lines)
-  draw.rs              # rasterization: boxes, lines, ellipses, snap/junction
+  draw.rs              # rasterization: boxes, lines, snap/junction
   widgets/             # widget kit: registry/API, field schema, skins,
                        # kind renderers (containers/data/controls), migration
   chars.rs             # palette character sets

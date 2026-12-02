@@ -15,9 +15,8 @@ Current product decisions, grouped by topic. Each is enforced by the code.
 
 - Auto-junctioning is light-glyph only (`─ │ ┌ ┐ └ ┘ ├ ┤ ┬ ┴ ┼`). Heavy, double, rounded and ASCII boxes draw their own corners but never junction with neighbours.
 - No 45° diagonals: lines are axis-aligned or a single-bend polyline. `╱ ╲ ╳` are palette characters only.
-- The oval rasterizer picks `─` / `│` by local slope; it emits no corner glyphs and does not snap.
 - Snap normalization is local: two passes over the patch and its one-ring neighbours, so a junction chain further away settles on a later stroke.
-- Shape nodes (box, oval, line) meet the same way, but their junctions are derived by the render walk, never stored: line ends bind to whatever light perimeter they touch, crossing lines draw `┼`, and light borders that abut merge. Widget art and painted cels never take part.
+- Shape nodes (box, line) meet the same way, but their junctions are derived by the render walk, never stored: line ends bind to whatever light perimeter they touch, crossing lines draw `┼`, and light borders that abut merge. Widget art and painted cels never take part.
 
 ## Tools
 

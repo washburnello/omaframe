@@ -4,7 +4,7 @@ How the shipped tools rasterize, snap and commit. The tool list is
 `Tool` in `src/app/tools.rs`; rasterizers live in `src/draw.rs`, entity
 detection in `src/entity.rs`, and per-tool gesture state in
 `src/app/gesture.rs`. Shape nodes draw through the same rasterizers in
-`src/render.rs` (§9.1): a file can carry boxes, ovals and lines before any
+`src/render.rs` (§9.1): a file can carry boxes and lines before any
 tool creates them.
 
 ## 0. Cross-tool contract
@@ -69,8 +69,7 @@ The live preview is the exact art the node will draw; the style comes from
 the sharp/round/hollow radios (or a cycled heavy/ascii style) and is stored
 as the node's `style` string. A 1×1 drag and an empty rect create nothing.
 `Shift` or a right-button drag constrains it to a square. One node, one undo
-entry. The tool draws rectangles only — the rail has no oval mode, and no
-UI path creates a `Body::Oval` (files can still contain one).
+entry. The tool draws rectangles only.
 
 The rail's `chars` toggle switches this tool to `characters` mode; it is off
 by default and remembered per tool (Box and Line each carry their own). In
@@ -113,7 +112,7 @@ After rasterizing, the patch is tinted with the pots and snapped (§9).
 The Line tool's default `shape` mode creates one `Body::Line` node with two
 ends, the arrowheads state (Edit ▸ Toggle arrowheads), the current outline
 style and an `Auto` route (Shift / right-button sets `HorizontalFirst`). An
-end that starts or ends on (or one cell outside) a box/oval/widget edge is
+end that starts or ends on (or one cell outside) a box/widget edge is
 created attached to that side (§7.8); everything else is a free cell. A
 zero-length drag creates nothing. One node, one undo entry.
 
@@ -256,12 +255,12 @@ only: the active layer, or the entered object's interior.
 
 ### 7.2 Move (objects)
 
-Move is exclusively about objects — boxes, ovals, lines, widgets and a
+Move is exclusively about objects — boxes, lines, widgets and a
 folder's contents. Folders carry no art and are never picked; a child answers
 for itself.
 
 1. **Pick** = the deepest visible node under the pointer on a visible layer,
-   topmost in z-order on a tie. A box/oval/widget answers anywhere inside its
+   topmost in z-order on a tie. A box/widget answers anywhere inside its
    rect (art or interior area); a line answers on its drawn cells. Inside an
    entered interior only that object's descendants answer.
 2. A press on an unselected object replaces the object selection with it and
@@ -282,14 +281,14 @@ for itself.
 
 ### 7.3 Handles and resize (Move)
 
-Exactly one selected object shows handles. A box, oval or widget shows `◆`
+Exactly one selected object shows handles. A box or widget shows `◆`
 one cell outside each corner and `■` one cell outside each side midpoint; a
 line shows `◆` on its two resolved ends instead of a rect. Hit-testing is
 Chebyshev distance ≤ 1 (exact handle first, nearest otherwise), and a cell
 inside the object's rect is never a handle.
 
 - Rect handles resize with the opposite corner/edge fixed, clamped to the
-  object's minimum (box/oval 2×2, widgets by `widgets::min_size`); `Shift`
+  object's minimum (box 2×2, widgets by `widgets::min_size`); `Shift`
   square-constrains corners. A single-row widget kind locks the vertical
   axis.
 - A resize from a W/N edge translates the object's descendants by the origin
@@ -298,7 +297,7 @@ inside the object's rect is never a handle.
   every update; release commits one `nodes_before` entry (an unchanged rect
   commits nothing).
 - A line-end handle drags that end. Releasing on (or one cell outside) a
-  box/oval/widget edge attaches it (`Attached { node, side, offset }`);
+  box/widget edge attaches it (`Attached { node, side, offset }`);
   releasing anywhere else leaves it free at the cursor.
 - No handle ever sits on, or commits to, the object's own cells.
 
@@ -371,7 +370,7 @@ old files stay characters until one is run.
 
 `LineEnd` is `Free { x, y }` or `Attached { node, side, offset }` (§ model-api).
 The shape Line tool attaches an end whose stroke starts or ends on (or one
-cell outside) a box/oval/widget edge; an end dragged onto an edge attaches,
+cell outside) a box/widget edge; an end dragged onto an edge attaches,
 an end dragged off detaches. The stored end is the *side plus offset*; the
 drawn cell is one cell outside that border, resolved at render time, so moving
 or resizing the target re-routes the line. The renderer turns the elbow along
@@ -414,7 +413,7 @@ Limits and scope:
 
 ### 9.1 Derived node junctions
 
-Shape nodes (boxes, ovals, lines) meet each other in the render walk, not in
+Shape nodes (boxes and lines) meet each other in the render walk, not in
 the document: `render::render_frame` derives the junction glyphs per layer
 after drawing that layer's nodes, so nothing here is ever stored. The same
 `connect` / `connection_glyph` tables as §9 are used.
@@ -425,7 +424,7 @@ after drawing that layer's nodes, so nothing here is ever stored. The same
 - **Crossings.** Two lines crossing on the same cell normalize to `┼` (a T
   join when one ends there: `┬ ┴ ├ ┤`).
 - **Lines are shapes.** A line end that touches (is adjacent to, or lands on)
-  a box/oval/line perimeter binds on that perimeter cell: the perimeter gains
+  a box/line perimeter binds on that perimeter cell: the perimeter gains
   the arm facing the line and becomes `├ ┤ ┬ ┴` (or part of `┼`). A line end
   that merely points at another line's middle binds the same way.
 - **Borders merge.** Light borders that abut merge exactly like the pencil's
@@ -847,8 +846,8 @@ app rescans the library. Deleting a widget uses `style::remove_widget`
 
 ## 14. Object interiors
 
-A box, an oval or a container widget owns a canvas inside itself
-(`Body::interior_inset`, model-api §6.1): a box/oval and the `window`,
+A box or a container widget owns a canvas inside itself
+(`Body::interior_inset`, model-api §6.1): a box and the `window`,
 `dialog` and `tabs` widgets inset one cell for their border, a `group` insets
 when its `border` prop is `box`, and a `custom:*` widget takes its whole rect.
 Interior cells are stored in `Node.cels`, per frame, in coords local to the

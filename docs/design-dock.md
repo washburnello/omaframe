@@ -123,7 +123,7 @@ Notes:
   (colour only, never an outline).
 - Row anatomy: expander `▾` expanded / `▸` folded (only when the row has
   children), eye `F06E`/`F070`, then the layer name, or on an object a kind
-  glyph (folder, box, oval, line, `▦` widget) and the object name. The red
+  glyph (folder, box, line, `▦` widget) and the object name. The red
   `x` sits on the content's last two cells: layers as today (active,
   unprotected row only), objects on every row. Object `x` deletes the object
   and its descendants; both use the two-step arm.
@@ -256,7 +256,7 @@ Notes:
   REVERSED + red spacer block while armed); onion skin `F24D` (clone/ghost
   copy) in the title bar, `accent` while on and `dark_foreground` while off;
   tree expanders `▾` expanded / `▸` folded / `›` past the indent cap; object
-  kind glyphs folder (`assets/nerd.txt`), box `F096`, oval `○`, line `EF0F`,
+  kind glyphs folder (`assets/nerd.txt`), box `F096`, line `EF0F`,
   widget `▦`.
 - Dialog: folder glyph for dirs + sidebar places (`assets/nerd.txt`,
   `D` fallback); file rows are bare names; `+Folder`, `Cancel`,
@@ -371,11 +371,11 @@ Notes:
     drag moves exactly those cells. Every selected cell renders REVERSED.
     Select never shows handles and never picks words, boxes or objects.
   - **Move** selects objects by id: the deepest node under the pointer
-    (box/oval/line/widget art or interior area), topmost in z-order,
+    (box/line/widget art or interior area), topmost in z-order,
     Shift toggles objects, a band from empty space takes objects fully
     inside. Every selected object's own art cells render REVERSED.
 - Handles (Move only, exactly one object selected) are screen-space chrome:
-  a box/oval/widget shows `◆` at each outside corner and `■` at each outside
+  a box/widget shows `◆` at each outside corner and `■` at each outside
   side midpoint (`accent` fg, BOLD); a line shows `◆` on its two resolved
   ends instead of a rect. A hovered handle is a solid accent block (`accent`
   bg, `background` fg). They are overlays: drawn over whatever that cell
@@ -498,7 +498,7 @@ Notes:
   `frame 03/08 · 12 fps · loop` in the hint role.
 - Hover hints: on the Select and Move tools, when no message is live and no
   modal/overlay is open, the line carries the hover pick —
-  `box 9×5 · drag`, `oval 4×3 · drag`, `line · drag`,
+  `box 9×5 · drag`, `line · drag`,
   `Widget button 8×1 · drag`, `handle · drag to resize`,
   `line end · drag to attach or detach`, `12 cells · drag`,
   `2 objects · drag`. Nothing shows when nothing is hovered. A draggable

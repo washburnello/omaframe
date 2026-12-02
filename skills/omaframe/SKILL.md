@@ -51,7 +51,7 @@ one cel per frame.
 
 `nodes` holds the layer's objects, nested: a child lives in its parent's
 `nodes` array. Array order is z-order, so a child always follows its parent.
-A folder groups; boxes/ovals/lines are shapes; widgets are live kit objects.
+A folder groups; boxes/lines are shapes; widgets are live kit objects.
 All four share one id space (ids start at 1 and are unique in the document).
 
 Cell: `{x, y, ch, fg, bg}`.
@@ -148,8 +148,6 @@ glyphs into `cels` for an object — write the object.
 - `box` draws its outline with `style` = `light` (default), `heavy`,
   `double`, `rounded` or `ascii`. A `1×1` box draws nothing; `N×1`/`1×N`
   draws a bare run.
-- `oval` draws the slope-picked light ring (`─`/`│`, no corners) over
-  `{x, y, w, h}`; `style` is accepted but the ring is light in this phase.
 - `line` draws between `a` and `b`:
   `{"type":"line","id":7,"a":{"x":22,"y":4},"b":{"attach":3,"side":"r","offset":1},
     "arrow":true,"route":"auto","style":"light"}`
@@ -191,7 +189,7 @@ how you put content in a box or container without touching the layer:
 
 | Object | Interior | Local `(0,0)` at |
 |---|---|---|
-| `box`, `oval` | yes | `(x+1, y+1)` |
+| `box` | yes | `(x+1, y+1)` |
 | widget `window`, `dialog`, `tabs` | yes | `(x+1, y+1)` |
 | widget `group` (`border: "box"`) | yes | `(x+1, y+1)` |
 | widget `group` (other borders) | yes | `(x, y)` — the whole rect |
@@ -292,7 +290,7 @@ a key is per frame index, so inserting frames later does not shift it.
 Edit the JSON (or the file via the app). Widgets are objects inside their
 layer's `nodes` tree: move/resize their `{x, y, w, h}` or change `props`; do
 not add their art to `cels`/cells. Content drawn *inside* an object belongs in
-that object's own `cels`, never on a layer (§2.2). The same holds for `box`, `oval` and
+that object's own `cels`, never on a layer (§2.2). The same holds for `box` and
 `line` nodes: move them by editing `{x, y, w, h}` (or a line's `a`/`b`), never
 by repainting their outline chars. Node ids start at 1 and are unique across
 shapes, folders and widgets; children live in their parent's `nodes` array.

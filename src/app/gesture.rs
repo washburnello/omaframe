@@ -46,7 +46,7 @@ impl Default for ResizeAxes {
     }
 }
 
-/// The live selection's handles: a rect (box/oval/widget) or a line's two
+/// The live selection's handles: a rect (box/widget) or a line's two
 /// endpoint cells.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct HandleSet {
@@ -395,12 +395,12 @@ impl App {
         self.doc.node_family(entered).contains(&id)
     }
 
-    /// Where a node answers a pointer: its rect (box/oval/widget) or its drawn
+    /// Where a node answers a pointer: its rect (box/widget) or its drawn
     /// line cells.
     fn object_hit(&self, node: &Node, cell: (i32, i32)) -> bool {
         match &node.body {
             Body::Folder => false,
-            Body::Box { rect, .. } | Body::Oval { rect, .. } => rect.contains(cell.0, cell.1),
+            Body::Box { rect, .. } => rect.contains(cell.0, cell.1),
             Body::Widget(w) => w.rect.contains(cell.0, cell.1),
             Body::Line {
                 ends,
@@ -480,7 +480,6 @@ impl App {
                         format!("Widget {label} {}×{} · drag", w.rect.w, w.rect.h)
                     }
                     Body::Box { rect, .. } => format!("box {}×{} · drag", rect.w, rect.h),
-                    Body::Oval { rect, .. } => format!("oval {}×{} · drag", rect.w, rect.h),
                     Body::Folder => return None,
                 }
             }
@@ -527,12 +526,12 @@ impl App {
         }
     }
 
-    /// Drag-handle set: a single selected box, oval, widget or line.
+    /// Drag-handle set: a single selected box, widget or line.
     pub fn selection_handles(&self) -> Option<HandleSet> {
         let id = self.sel.single_object()?;
         let node = self.doc.node(id)?;
         match &node.body {
-            Body::Box { rect, .. } | Body::Oval { rect, .. } => {
+            Body::Box { rect, .. } => {
                 (!rect.is_empty()).then(|| HandleSet::rect(*rect, ResizeAxes::default()))
             }
             Body::Widget(w) => {
@@ -724,7 +723,7 @@ impl App {
             }
             let rect = match &node.body {
                 Body::Folder => continue,
-                Body::Box { rect, .. } | Body::Oval { rect, .. } => *rect,
+                Body::Box { rect, .. } => *rect,
                 Body::Widget(w) => w.rect,
                 Body::Line {
                     ends,
@@ -1589,7 +1588,7 @@ impl App {
                     return;
                 };
                 let r = match &kind.1 {
-                    Body::Box { .. } | Body::Oval { .. } => {
+                    Body::Box { .. } => {
                         Self::resize_rect_fixed(&start, handle, target, shift, 2, 2, false)
                     }
                     Body::Widget(w) => {
@@ -1718,7 +1717,7 @@ impl App {
         self.doc.node(id).map(|n| (n.id, n.body.clone()))
     }
 
-    /// The end an object attaches to at `cell`: the nearest box/oval/widget
+    /// The end an object attaches to at `cell`: the nearest box/widget
     /// edge within one cell (on the edge or just outside it). `exclude` is the
     /// line itself (and its subtree), which must never attach to itself.
     pub fn attach_target(&self, cell: (i32, i32), exclude: u32) -> Option<(u32, Side, i32)> {

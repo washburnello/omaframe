@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "omaframe wireframe",
-  "description": "Schema for .oframe wireframe files (version 4). A fixed cell grid with stacked layers, each layer holding one cel per frame and a nested object tree (folders, boxes, ovals, lines and widgets share one id space), plus a document timeline, embedded widget styles and a dark/light preview hint.",
+  "description": "Schema for .oframe wireframe files (version 4). A fixed cell grid with stacked layers, each layer holding one cel per frame and a nested object tree (folders, boxes, lines and widgets share one id space), plus a document timeline, embedded widget styles and a dark/light preview hint.",
   "type": "object",
   "required": ["version", "name", "grid", "layers"],
   "additionalProperties": false,
@@ -167,7 +167,7 @@
         "attach": {
           "type": "integer",
           "minimum": 1,
-          "description": "Id of the target object (box, oval or widget)."
+          "description": "Id of the target object (box or widget)."
         },
         "side": {
           "enum": ["t", "r", "b", "l"],
@@ -260,7 +260,7 @@
     },
     "node": {
       "type": "object",
-      "description": "One object. Shapes, folders and widgets share one id space. Box/oval/widget use x,y,w,h; lines use a,b; widgets add kind/props/roles/style_set/anim. `cels` holds the interior canvas (one cel per frame) for objects that own one: box, oval, the window/dialog/tabs widgets, group and custom:*. Interior cells are local to the interior's top-left, so moving or resizing the object carries them; x/y/w/h stay absolute document coordinates.",
+      "description": "One object. Shapes, folders and widgets share one id space. Box/widget use x,y,w,h; lines use a,b; widgets add kind/props/roles/style_set/anim. `cels` holds the interior canvas (one cel per frame) for objects that own one: box, the window/dialog/tabs widgets, group and custom:*. Interior cells are local to the interior's top-left, so moving or resizing the object carries them; x/y/w/h stay absolute document coordinates.",
       "required": ["id", "type"],
       "additionalProperties": false,
       "properties": {
@@ -270,8 +270,8 @@
           "description": "Stable id, unique across every node in the document (0 is reserved). Selection uses it."
         },
         "type": {
-          "enum": ["folder", "box", "oval", "line", "widget"],
-          "description": "Object kind: folder (grouping only), box or oval (shape rect + glyph style), line (two ends + arrow/route), widget (live kit object)."
+          "enum": ["folder", "box", "line", "widget"],
+          "description": "Object kind: folder (grouping only), box (shape rect + glyph style), line (two ends + arrow/route), widget (live kit object)."
         },
         "name": {
           "type": "string",
@@ -311,7 +311,7 @@
         },
         "style": {
           "type": "string",
-          "description": "Shape glyph set: light (default), heavy, double, rounded or ascii. Boxes honour it; an oval outline is the light ring and a line draws light glyphs, so other names are kept for a later styled set."
+          "description": "Shape glyph set: light (default), heavy, double, rounded or ascii. Boxes honour it; a line draws light glyphs, so other names are kept for a later styled set."
         },
         "kind": {
           "type": "string",
@@ -341,7 +341,7 @@
         },
         "cels": {
           "type": "array",
-          "description": "Interior canvas, one cel per frame, same grammar as a layer's cels, in coordinates local to the interior's top-left (rect plus the border inset: x+1,y+1 for box/oval and window/dialog/tabs, x,y for a group without a box border and for custom:*). Rendered clipped to the interior rect intersected with every ancestor interior, after the object's own art and before its children. Shrinking the object clips these cells without deleting them. Only box, oval, window, dialog, tabs, group and custom:* draw an interior; omitted means none.",
+          "description": "Interior canvas, one cel per frame, same grammar as a layer's cels, in coordinates local to the interior's top-left (rect plus the border inset: x+1,y+1 for box and window/dialog/tabs, x,y for a group without a box border and for custom:*). Rendered clipped to the interior rect intersected with every ancestor interior, after the object's own art and before its children. Shrinking the object clips these cells without deleting them. Only box, window, dialog, tabs, group and custom:* draw an interior; omitted means none.",
           "items": {"$ref": "#/$defs/cel"}
         },
         "nodes": {
@@ -353,7 +353,7 @@
       "allOf": [
         {
           "if": {
-            "properties": {"type": {"enum": ["box", "oval", "widget"]}},
+            "properties": {"type": {"enum": ["box", "widget"]}},
             "required": ["type"]
           },
           "then": {"required": ["x", "y", "w", "h"]}

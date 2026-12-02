@@ -5,8 +5,7 @@
 //! from that frame's nodes, in z-order:
 //!
 //! - `Folder` draws nothing (it only carries children).
-//! - `Box`/`Oval` rasterize their outline with [`crate::draw::draw_box`] /
-//!   [`crate::draw::draw_ellipse`] (`style` names the box glyph set).
+//! - `Box` rasterizes its outline with [`crate::draw::draw_box`]
 //! - `Line` routes its two ends with [`crate::draw::draw_line`] and puts an
 //!   arrowhead on its far end.
 //! - `Widget` renders the kit art with its props sampled at the frame.
@@ -72,9 +71,6 @@ pub fn render_frame(
             Body::Folder => {}
             Body::Box { rect, style } => {
                 stamp(target, owned, &draw::draw_box(*rect, box_style(style)), clip);
-            }
-            Body::Oval { rect, .. } => {
-                stamp(target, owned, &draw::draw_ellipse(*rect), clip);
             }
             Body::Line {
                 ends,
@@ -271,7 +267,7 @@ pub fn intersect_rects(a: Rect, b: Rect) -> Rect {
     Rect::from_points(x0, y0, x1, y1)
 }
 
-/// Glyph set for a box/oval `style` string; an unknown or empty name is the
+/// Glyph set for a box `style` string; an unknown or empty name is the
 /// light set (the file default).
 fn box_style(name: &str) -> BoxStyle {
     match name.trim().to_ascii_lowercase().as_str() {

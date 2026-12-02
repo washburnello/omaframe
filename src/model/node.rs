@@ -534,7 +534,6 @@ pub enum Body {
     /// Grouping node: no art of its own, holds children.
     Folder,
     Box { rect: Rect, style: String },
-    Oval { rect: Rect, style: String },
     Line {
         ends: [LineEnd; 2],
         arrow: bool,
@@ -545,10 +544,10 @@ pub enum Body {
 }
 
 impl Body {
-    /// The body's rect for box/oval/widget; `None` for folder and line.
+    /// The body's rect for box/widget; `None` for folder and line.
     pub fn rect(&self) -> Option<Rect> {
         match self {
-            Self::Box { rect, .. } | Self::Oval { rect, .. } => Some(*rect),
+            Self::Box { rect, .. } => Some(*rect),
             Self::Widget(w) => Some(w.rect),
             Self::Folder | Self::Line { .. } => None,
         }
@@ -556,20 +555,20 @@ impl Body {
 
     pub fn rect_mut(&mut self) -> Option<&mut Rect> {
         match self {
-            Self::Box { rect, .. } | Self::Oval { rect, .. } => Some(rect),
+            Self::Box { rect, .. } => Some(rect),
             Self::Widget(w) => Some(&mut w.rect),
             Self::Folder | Self::Line { .. } => None,
         }
     }
 
     /// Top-left inset of this body's interior canvas, or `None` when it has
-    /// none. Boxes, ovals and the window/dialog/tabs containers inset one
+    /// none. Boxes and the window/dialog/tabs containers inset one
     /// cell for their border; a group insets when its border prop is `box`
     /// and takes its whole rect otherwise, and a freeform `custom:*` widget
     /// has no border to skip.
     pub fn interior_inset(&self) -> Option<(i32, i32)> {
         match self {
-            Self::Box { .. } | Self::Oval { .. } => Some((1, 1)),
+            Self::Box { .. } => Some((1, 1)),
             Self::Widget(w) => match w.kind.as_str() {
                 "window" | "dialog" | "tabs" => Some((1, 1)),
                 "group" => Some(if w.text("border") == Some("box") {
@@ -661,7 +660,7 @@ impl Node {
         Self::empty(id, layer, Body::Folder)
     }
 
-    /// A shape node (box, oval or line) with no interior content.
+    /// A shape node (box or line) with no interior content.
     pub fn shape(id: u32, layer: usize, body: Body) -> Self {
         Self::empty(id, layer, body)
     }
@@ -703,12 +702,12 @@ impl Node {
         self.widget_body().map_or("", |w| w.kind.as_str())
     }
 
-    /// Box/oval/widget rect; an empty rect at the origin for folder and line.
+    /// Box/widget rect; an empty rect at the origin for folder and line.
     pub fn rect(&self) -> Rect {
         self.body.rect().unwrap_or_default()
     }
 
-    /// Writable rect for box/oval/widget bodies.
+    /// Writable rect for box/widget bodies.
     pub fn rect_mut(&mut self) -> Option<&mut Rect> {
         self.body.rect_mut()
     }

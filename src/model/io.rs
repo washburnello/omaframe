@@ -500,14 +500,10 @@ fn tracks_from_wire(f: &FileNode) -> Result<Tracks, ModelError> {
 fn file_body(f: &FileNode) -> Result<Body, ModelError> {
     match f.node_type.as_str() {
         "folder" => Ok(Body::Folder),
-        "box" | "oval" => {
+        "box" => {
             let rect = node_rect(f)?;
             let style = shape_style(f.style.as_ref());
-            Ok(if f.node_type == "box" {
-                Body::Box { rect, style }
-            } else {
-                Body::Oval { rect, style }
-            })
+            Ok(Body::Box { rect, style })
         }
         "line" => {
             let (Some(a), Some(b)) = (f.a.as_ref(), f.b.as_ref()) else {
@@ -951,15 +947,6 @@ fn node_to_file(
         Body::Box { rect, style } => {
             validate_rect("box", rect.w, rect.h)?;
             f.node_type = "box".to_string();
-            f.x = Some(rect.x);
-            f.y = Some(rect.y);
-            f.w = Some(rect.w);
-            f.h = Some(rect.h);
-            f.style = Some(style.clone());
-        }
-        Body::Oval { rect, style } => {
-            validate_rect("oval", rect.w, rect.h)?;
-            f.node_type = "oval".to_string();
             f.x = Some(rect.x);
             f.y = Some(rect.y);
             f.w = Some(rect.w);

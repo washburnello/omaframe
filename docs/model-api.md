@@ -297,7 +297,6 @@ pub struct Node {
 pub enum Body {
     Folder,
     Box  { rect: Rect, style: String },
-    Oval { rect: Rect, style: String },
     Line { ends: [LineEnd; 2], arrow: bool, style: String, route: Route },
     Widget(WidgetBody),
 }
@@ -413,7 +412,7 @@ registry in `src/widgets/` and is never written into cels.
 - `Ent::Widget { id, rect }` references the stable id, so undo/redo and
   pruning can never point at a shifted Vec index. A pick resolves the
   innermost widget (deepest child, newest on a tie) on a visible layer.
-- Zero-size box/oval/widget bodies, duplicate ids and id 0 are loud load
+- Zero-size box/widget bodies, duplicate ids and id 0 are loud load
   errors. A v3 `parent` that does not precede its child is one too; v4
   nesting makes parentage structural (children are inside their parent).
 - Rendering clamps `w`/`h` at `MAX_BAKE_DIM` (256) and caps list walks, so a
@@ -426,7 +425,7 @@ Some bodies own a drawable canvas inside themselves:
 
 | Body | Interior | Inset |
 |---|---|---|
-| `Box`, `Oval` | yes | `(1, 1)` |
+| `Box` | yes | `(1, 1)` |
 | widget `window`, `dialog`, `tabs` | yes | `(1, 1)` |
 | widget `group` | yes | `(1, 1)` when its `border` prop is `box`, else `(0, 0)` |
 | widget `custom:*` | yes | `(0, 0)` |
@@ -458,8 +457,6 @@ in z-order into the layer's overlay:
 - `Folder` draws nothing; it only carries children.
 - `Box` → `draw::draw_box(rect, style)`: `style` is `light` (default),
   `heavy`, `double`, `rounded` or `ascii`; an unknown name is `light`.
-- `Oval` → `draw::draw_ellipse(rect)`: the slope-picked light ring, no
-  corners. The stored `style` is kept for a styled oval glyph set later.
 - `Line` → both ends resolve against the document first (`LineEnd::resolve`):
   a free end is its cell, an attached end is one cell outside its target's
   side at the stored offset. The renderer walks orthogonal waypoints between
@@ -633,7 +630,7 @@ Field rules:
   zero-width entries are dropped on load (they compose as absent).
 - `nodes` is optional per layer/object. Ids are unique across the whole
   document and must be >= 1; nesting is parentage, so a parent always precedes
-  its descendants. Box/oval/widget bodies need `x,y,w,h` (at least 1x1);
+  its descendants. Box/widget bodies need `x,y,w,h` (at least 1x1);
   lines need `a`,`b`; widgets need `kind`. `style` names a shape glyph set
   (`light` default); `route` is `auto` (default), `horizontal` or `vertical`
   (the v4 spellings `orthogonal`/`straight` load as `auto`).
@@ -650,7 +647,7 @@ Field rules:
   property to `{keys, interp}`; keys sort by frame on load. `cels` on a node
   is its interior canvas, same grammar as a layer's (one entry per frame, a
   cell array or `"hold"`), holding coordinates local to the interior (§6.1).
-  Only box, oval, `window`, `dialog`, `tabs`, `group` and `custom:*` bodies
+  Only box, `window`, `dialog`, `tabs`, `group` and `custom:*` bodies
   draw one; on another body the cel is kept but never rendered.
 - `styles` is an optional map of full style definitions for the non-built-in
   styles the document uses; embedded copies are document truth and take

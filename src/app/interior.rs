@@ -1,4 +1,4 @@
-//! Object interiors: entering a box, oval or container so tools paint on its
+//! Object interiors: entering a box or container so tools paint on its
 //! own canvas, the breadcrumb path, and the document/local cell mapping.
 //!
 //! `entered` is a session path of node ids, outermost first — never saved.
@@ -279,7 +279,6 @@ impl App {
         }
         match &node.body {
             omaframe::model::Body::Box { .. } => "box".to_string(),
-            omaframe::model::Body::Oval { .. } => "oval".to_string(),
             omaframe::model::Body::Widget(w) => w.kind.clone(),
             omaframe::model::Body::Folder => "folder".to_string(),
             omaframe::model::Body::Line { .. } => "line".to_string(),

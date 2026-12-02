@@ -168,7 +168,6 @@ fn kind_glyph(node: &Node) -> String {
     match &node.body {
         Body::Folder => fs_glyphs().0,
         Body::Box { .. } => "\u{F096}".to_string(),
-        Body::Oval { .. } => "○".to_string(),
         Body::Line { .. } => "\u{EF0F}".to_string(),
         Body::Widget(_) => "▦".to_string(),
     }
